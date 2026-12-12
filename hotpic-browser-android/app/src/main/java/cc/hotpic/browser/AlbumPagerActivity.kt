@@ -254,11 +254,13 @@ class AlbumPagerActivity : Activity() {
 
         fun bind(entry: AlbumCard, position: Int) {
             card = entry
+            filter = FILTER_ALL
             title.text = entry.title
             title.visibility = View.GONE
             subtitle.text = if (entry.count > 0) getString(R.string.count_items, entry.count) else "Album ${position + 1}"
-            buildChips(entry.count)
             val cached = Repository.cached(entry.url)
+            payload = cached
+            buildChips(entry.count)
             if (cached != null && cached.items.isNotEmpty()) {
                 apply(cached)
             } else {
