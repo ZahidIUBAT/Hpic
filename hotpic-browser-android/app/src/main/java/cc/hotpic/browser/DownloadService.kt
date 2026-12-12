@@ -189,10 +189,10 @@ class DownloadService : Service() {
                             val now = System.currentTimeMillis()
                             if (now - lastMessage.get() >= 700) {
                                 lastMessage.set(now)
+                                val ofTotal = if (total > 0) "/${formatBytes(total)}" else ""
                                 publish(
                                     "${completed.get()}/${downloadable.size} processed \u00b7 " +
-                                        "#${index + 1} ${formatBytes(loaded)}" +
-                                        if (total > 0) "/${formatBytes(total)}" else ""
+                                        "#${index + 1} ${formatBytes(loaded)}$ofTotal"
                                 )
                             }
                         }
