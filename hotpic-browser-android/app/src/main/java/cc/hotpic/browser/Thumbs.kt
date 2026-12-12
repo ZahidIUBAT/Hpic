@@ -22,6 +22,14 @@ object ImageLog {
         record("ok", url)
     }
 
+    fun start(url: String) {
+        record("start", url)
+    }
+
+    fun cancel(url: String) {
+        record("cancel", url)
+    }
+
     fun skip(reason: String) {
         record("skip: $reason", "")
     }
@@ -70,7 +78,7 @@ object ImageLog {
  */
 object Thumbs {
 
-    fun load(view: ImageView, primary: String?, alternate: String?, referer: String) {
+    fun load(view: ImageView, primary: String?, alternate: String?, referer: String, size: Int = 0) {
         val candidates = ArrayList<String>(2)
         if (!primary.isNullOrBlank()) candidates.add(primary)
         if (!alternate.isNullOrBlank() && alternate != primary) candidates.add(alternate)
@@ -78,25 +86,33 @@ object Thumbs {
             ImageLog.skip(if (primary.isNullOrBlank()) "no url" else "duplicate")
             return
         }
-        attempt(view, candidates, 0, referer)
+        attempt(view, candidates, 0, referer, size)
     }
 
-    private fun attempt(view: ImageView, candidates: List<String>, index: Int, referer: String) {
+    private fun attempt(
+        view: ImageView,
+        candidates: List<String>,
+        index: Int,
+        referer: String,
+        size: Int
+    ) {
         val url = candidates[index]
-        val request = ImageRequest.Builder(view.context)
+        ImageLog.start(url)
+        val builder = ImageRequest.Builder(view.context)
             .data(url)
             .addHeader("Referer", referer)
             .crossfade(true)
             .placeholder(R.drawable.bg_photo_placeholder)
             .error(R.drawable.bg_photo_placeholder)
             .listener(
+                onCancel = { _ -> ImageLog.cancel(url) },
                 onSuccess = { _, _ -> ImageLog.ok(url) },
                 onError = { _, result ->
                     ImageLog.fail(url, result.throwable)
-                    if (index + 1 < candidates.size) attempt(view, candidates, index + 1, referer)
+                    if (index + 1 < candidates.size) attempt(view, candidates, index + 1, referer, size)
                 }
             )
-            .build()
-        view.load(request)
+        if (size > 0) builder.size(size)
+        view.load(builder.build())
     }
 }

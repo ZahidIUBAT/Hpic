@@ -313,6 +313,7 @@ class AlbumPagerActivity : Activity() {
             requested = false
             token++
             filter = FILTER_ALL
+            if (gridAdapter.count > 0) hideState()
             title.text = entry.title
             title.visibility = View.GONE
             subtitle.text = if (entry.count > 0) getString(R.string.count_items, entry.count) else "Album ${position + 1}"

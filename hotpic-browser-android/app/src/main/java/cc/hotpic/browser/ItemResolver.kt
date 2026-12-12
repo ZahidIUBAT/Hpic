@@ -39,8 +39,10 @@ object ItemResolver {
         val isVideoRoute = VIDEO_ROUTE.containsMatchIn(itemUrl)
         val candidates = ArrayList<Candidate>(10)
 
+        val itemId = itemUrl.trimEnd('/').substringAfterLast('/')
+
         // 1. The site's own download button: the canonical file.
-        val button = document.selectFirst("#download-button[data-media]")
+        val button = document.selectFirst("#download-button[data-media], [data-media][data-extension], .download-button[data-media]")
         if (button != null) {
             val raw = button.attr("data-media")
             val extension = button.attr("data-extension").removePrefix(".").lowercase(Locale.US)
@@ -69,7 +71,26 @@ object ItemResolver {
             video.attr("data-src").takeIf { it.isNotBlank() }?.let { candidates.add(Candidate(it, score - 3)) }
         }
 
-        // 4. Structured data and the share metadata.
+        // 4. Player configuration. Video pages keep the file in a data-* attribute or in
+        // inline JS rather than in a <video> tag, so scan both.
+        for (node in document.select("[data-media],[data-file],[data-video],[data-mp4],[data-hls],[data-source]")) {
+            for (attribute in DATA_ATTRIBUTES) {
+                val value = node.attr(attribute).trim()
+                if (value.isNotEmpty() && MEDIA_EXTENSION.containsMatchIn(value)) {
+                    candidates.add(Candidate(value, 112))
+                }
+            }
+        }
+        for (script in document.select("script:not([src])")) {
+            val code = script.data()
+            if (code.isBlank() || code.length > 400_000) continue
+            val owned = code.contains(itemId, ignoreCase = true)
+            for (match in MEDIA_URL.findAll(code)) {
+                candidates.add(Candidate(match.groupValues[1], if (owned) 108 else 92))
+            }
+        }
+
+        // 5. Structured data and the share metadata.
         for (script in document.select("script[type=application/ld+json]")) {
             for (match in CONTENT_URL.findAll(script.data())) {
                 candidates.add(Candidate(match.groupValues[1], 100))
@@ -125,6 +146,15 @@ object ItemResolver {
         "src", "data-src", "data-original", "data-full", "data-large", "data-image", "data-url"
     )
     private val VIDEO_ROUTE = Regex("^https?://[^/]+/v(?:ideo)?/", RegexOption.IGNORE_CASE)
+    private val DATA_ATTRIBUTES = listOf(
+        "data-media", "data-file", "data-video", "data-mp4", "data-hls", "data-source", "content"
+    )
+    private val MEDIA_EXTENSION = Regex("\\.(?:mp4|m3u8|webm|mov)(?:[?#]|$)", RegexOption.IGNORE_CASE)
+    // Absolute or protocol-relative media URLs quoted inside inline scripts.
+    private val MEDIA_URL = Regex(
+        "(?:https?:)?//[^\"'\\s<>]+?\\.(?:mp4|m3u8|webm|mov)(?:\\?[^\"'\\s<>]*)?",
+        RegexOption.IGNORE_CASE
+    )
     private val HAS_EXTENSION = Regex("\\.[a-z0-9]{2,5}(?:[?#]|$)", RegexOption.IGNORE_CASE)
     private val THUMB_PATH = Regex("/thumb(?:nail)?s?/", RegexOption.IGNORE_CASE)
     private val JUNK_PATH = Regex(

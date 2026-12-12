@@ -39,7 +39,12 @@ class MediaGridAdapter(
         val columns = if (grid.numColumns > 0) grid.numColumns else 3
         val available = grid.width - grid.paddingLeft - grid.paddingRight
         val cell = if (available > 0) available / columns else 110
-        view.layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cell)
+        val params = view.layoutParams
+        if (params == null || params.height != cell) {
+            // Assigning this on every bind asks the grid to lay out again, which
+            // re-binds every cell and cancels the image requests in flight.
+            view.layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cell)
+        }
 
         val thumb = view.findViewById<ImageView>(R.id.thumb)
         val play = view.findViewById<ImageView>(R.id.kindIcon)
@@ -50,7 +55,8 @@ class MediaGridAdapter(
         label.visibility = View.VISIBLE
 
         val image = item.thumbUrl() ?: if (item.isVideo) null else item.url
-        Thumbs.load(thumb, image, Trust.originalVariant(image), referer())
+        val side = if (cell > 0) cell else 220
+        Thumbs.load(thumb, image, Trust.originalVariant(image), referer(), side)
 
         view.setOnClickListener { onClick(position) }
         view.setOnLongClickListener {
