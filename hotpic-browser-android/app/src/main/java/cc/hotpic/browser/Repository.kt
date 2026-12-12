@@ -25,6 +25,7 @@ object Repository {
     private const val FEED_SCROLL_LIMIT = 8
     private const val ALBUM_CACHE_SIZE = 24
     private const val MAX_ITEMS_TO_RESOLVE = 400
+    private const val ENGINE_FALLBACK_MS = 30000L
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -284,27 +285,89 @@ object Repository {
             startResolving(url, cached)
             return
         }
-        val engine = engine ?: run {
-            callback(null)
-            return
-        }
         val queue = waiting[url]
         if (queue != null) {
             queue.add(callback)
             return
         }
         waiting[url] = mutableListOf(callback)
-        engine.request(url, 1, SiteEngine.PRIORITY_HIGH) { page ->
-            val payload = page?.let { albumFrom(it) }
-            if (payload != null) {
-                albums[url] = payload
-                albums[payload.pageUrl] = payload
-                prefetchImages(payload.items, 12, payload.pageUrl)
+        val referer = feedUrl
+
+        // Album pages are server-rendered, so read the HTML directly: no WebView
+        // navigation slot to wait for, no 22 s engine timeout to sit through.
+        resolver.execute {
+            val fetched = try {
+                AlbumFetcher.fetch(url, referer)
+            } catch (error: Throwable) {
+                CrashGuard.note("album-fetch-failed")
+                null
             }
-            val callbacks = waiting.remove(url) ?: mutableListOf()
-            for (entry in callbacks) entry(payload)
-            if (payload != null) startResolving(url, payload)
+            handler.post {
+                val payload = fetched?.let { payloadFrom(url, it) }
+                if (payload != null && payload.items.isNotEmpty()) {
+                    deliver(url, payload)
+                    return@post
+                }
+                // Nothing usable in the HTML: fall back to the engine, in case the
+                // page is rendered by script after all.
+                val engine = engine
+                if (engine == null) {
+                    deliver(url, null)
+                    return@post
+                }
+                CrashGuard.note("album-engine-fallback")
+                var answered = false
+                val watchdog = Runnable {
+                    if (answered) return@Runnable
+                    answered = true
+                    CrashGuard.note("album-engine-timeout")
+                    deliver(url, null)
+                }
+                handler.postDelayed(watchdog, ENGINE_FALLBACK_MS)
+                engine.request(url, 1, SiteEngine.PRIORITY_HIGH) { page ->
+                    if (answered) return@request
+                    answered = true
+                    handler.removeCallbacks(watchdog)
+                    val built = page?.let { albumFrom(it) }
+                    deliver(url, if (built != null && built.items.isNotEmpty()) built else null)
+                }
+            }
         }
+    }
+
+    private fun deliver(url: String, payload: AlbumPayload?) {
+        if (payload != null) {
+            albums[url] = payload
+            albums[payload.pageUrl] = payload
+            prefetchImages(payload.items, 12, payload.pageUrl)
+        }
+        val callbacks = waiting.remove(url) ?: mutableListOf()
+        for (entry in callbacks) entry(payload)
+        if (payload != null) startResolving(url, payload)
+    }
+
+    private fun payloadFrom(url: String, fetched: AlbumFetcher.Fetched): AlbumPayload {
+        val items = ArrayList<MediaItem>(fetched.links.size + fetched.media.size)
+        for (link in fetched.links) {
+            items.add(
+                MediaItem(
+                    url = link.thumb ?: link.page,
+                    kind = link.kind,
+                    poster = link.thumb,
+                    page = link.page,
+                    title = link.title,
+                    provisional = true
+                )
+            )
+        }
+        if (items.isEmpty()) {
+            items.addAll(fetched.media)
+        }
+        return AlbumPayload(
+            title = fetched.title.ifBlank { "HotPic album" },
+            pageUrl = url,
+            items = items
+        )
     }
 
     /** Count of resolved item pages, e.g. 12 to 60, while an album is being read. */

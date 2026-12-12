@@ -434,8 +434,20 @@ class DownloadService : Service() {
         activeCalls.clear()
     }
 
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    /**
+     * Toasts need a Looper. Download workers are plain threads, so hop to the main
+     * thread; calling Toast.makeText off-main throws on Android 11+.
+     */
     private fun toast(message: String) {
-        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+        mainHandler.post {
+            try {
+                android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_SHORT).show()
+            } catch (error: Throwable) {
+                // A toast is a nicety, never a reason to crash.
+            }
+        }
     }
 
     private fun parse(json: String?): List<MediaItem> {

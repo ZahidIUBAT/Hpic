@@ -324,7 +324,7 @@ class AlbumPagerActivity : Activity() {
                 if (loaded == null || loaded.items.isEmpty()) {
                     statePanel.visibility = View.VISIBLE
                     progress.visibility = View.GONE
-                    message.text = "This album didn't expose any media. Pull to retry."
+                    message.text = getString(R.string.album_failed)
                     newChipsEnabled(true)
                 } else {
                     apply(loaded)

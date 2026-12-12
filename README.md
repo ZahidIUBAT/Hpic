@@ -17,7 +17,9 @@ every pixel you touch is drawn by the app.
 
 ## What it does
 
-Album grids only carry thumbnails, so the app reads every `/i/<id>` and `/v/<id>`
+Album pages are read as plain HTML (server-rendered, so nothing waits on the hidden
+WebView), which is why albums open even while the engine is busy elsewhere. Their
+grids only carry thumbnails, so the app reads every `/i/<id>` and `/v/<id>`
 item page the grid links to and pulls the real file from the download button, the
 main image or the video player. Media that HotPic lists on its own host under
 `/uploads/` is fetched from the CDN mirror (`cdn3.kiwi99.space`) with the album page
@@ -68,7 +70,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.2.0-release.apk` from
+1. Grab `HotPicBrowser-1.2.1-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

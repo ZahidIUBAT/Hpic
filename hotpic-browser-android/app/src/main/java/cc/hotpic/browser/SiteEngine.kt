@@ -188,7 +188,12 @@ class SiteEngine(val webView: WebView) {
                 // late injection covers reloads that clear the context.
                 inject()
                 val job = active ?: return
-                if (settling) return
+                if (settling) {
+                    // A settle is already on its way; make sure one really runs even
+                    // if the earlier callback was cancelled.
+                    handler.postDelayed({ settle(job) }, SETTLE_MS)
+                    return
+                }
                 settling = true
                 handler.removeCallbacks(timeout)
                 handler.postDelayed({ settle(job) }, SETTLE_MS)
@@ -374,7 +379,8 @@ class SiteEngine(val webView: WebView) {
 
     private fun finish(job: Job, page: Page?) {
         if (active !== job) return
-        handler.removeCallbacksAndMessages(null)
+        handler.removeCallbacks(timeout)
+        settling = false
         active = null
         loadedUrl = if (page != null) job.url else loadedUrl
         job.callback(page)
@@ -383,7 +389,8 @@ class SiteEngine(val webView: WebView) {
 
     private fun failActive(message: String) {
         val job = active ?: return
-        handler.removeCallbacksAndMessages(null)
+        handler.removeCallbacks(timeout)
+        settling = false
         active = null
         job.callback(null)
         pump()
