@@ -88,6 +88,9 @@ object AlbumProbe {
         text.append("json-ld blocks: ").append(jsonLd.size).append(", media urls: ").append(urls.size).append('\n')
         for (url in urls.take(6)) text.append("  ").append(url).append('\n')
 
+        text.append("\n== item pages ==\n")
+        text.append(ResolveLog.summary())
+
         text.append("\n== images ==\n")
         text.append(ImageLog.summary())
 

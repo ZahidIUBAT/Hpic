@@ -3,129 +3,157 @@ package cc.hotpic.browser
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.util.Collections
 import java.util.Locale
 
 /**
- * Reads one HotPic item page and returns the real file behind it.
+ * Reads one HotPic item page (`/i/<id>` or `/v/<id>`) and returns the real file.
  *
- * Album grids only carry thumbnails: every entry links to `/i/<id>` (picture) or
- * `/v/<id>` (video), and the file itself lives on that page —
- * `#download-button[data-media]`, `#main-image` or the `<video data-jid>` player.
- * This is the same order of trust the site's own downloader script uses.
- *
- * Blocking, so it runs on a small background pool; never call it from the UI thread.
+ * Which node holds the file differs per page type and per site version, so every known
+ * source is tried in order of trust, and whatever was found is reported in [ResolveLog]
+ * so a page that yields nothing can be diagnosed from the device.
  */
 object ItemResolver {
 
-    /**
-     * @param itemUrl the `/i/…` or `/v/…` page.
-     * @param referer the album page that listed it (the CDN checks this referer).
-     */
     fun resolve(itemUrl: String, referer: String): MediaItem? {
         if (!Trust.isSiteUrl(itemUrl)) return null
-        val html = fetch(itemUrl, referer) ?: return null
+        val result = Http.get(itemUrl, referer)
+        if (result == null) {
+            ResolveLog.note(itemUrl, "no answer")
+            return null
+        }
+        if (result.code !in 200..299) {
+            ResolveLog.note(itemUrl, "HTTP ${result.code}")
+            return null
+        }
+        if (!result.body.contains("<html", ignoreCase = true)) {
+            ResolveLog.note(itemUrl, "not html (${result.contentType})")
+            return null
+        }
         val document = try {
-            Jsoup.parse(html, itemUrl)
+            Jsoup.parse(result.body, itemUrl)
         } catch (error: Throwable) {
+            ResolveLog.note(itemUrl, "parse failed")
             return null
         }
         val isVideoRoute = VIDEO_ROUTE.containsMatchIn(itemUrl)
-        val candidates = ArrayList<Candidate>(8)
+        val candidates = ArrayList<Candidate>(10)
 
         // 1. The site's own download button: the canonical file.
         val button = document.selectFirst("#download-button[data-media]")
         if (button != null) {
             val raw = button.attr("data-media")
             val extension = button.attr("data-extension").removePrefix(".").lowercase(Locale.US)
-            var url = raw
-            if (extension.isNotEmpty() && !HAS_EXTENSION.containsMatchIn(raw)) {
-                url = "$raw.$extension"
-            }
-            candidates.add(Candidate(url, 120))
+            val url = if (extension.isNotEmpty() && !HAS_EXTENSION.containsMatchIn(raw)) "$raw.$extension" else raw
+            candidates.add(Candidate(url, 130))
         }
+        document.selectFirst("a[download][href]")?.let { candidates.add(Candidate(it.attr("href"), 120)) }
 
-        // 2. The primary media element.
-        if (isVideoRoute) {
-            val videos = document.select("video")
-            for (video in videos) {
-                val jid = video.attr("data-jid")
-                val matches = jid.isNotEmpty() && itemUrl.contains(jid)
-                if (jid.isNotEmpty() && !matches) continue
-                candidates.add(Candidate(video.attr("src"), if (matches) 130 else 110))
-                for (source in video.select("source[src]")) {
-                    candidates.add(Candidate(source.attr("src"), if (matches) 125 else 105))
-                }
-            }
-        } else {
-            document.selectFirst("#main-image")?.let { candidates.add(Candidate(it.attr("src"), 130)) }
-            document.selectFirst(".image-outer img, .show-image img")?.let {
-                candidates.add(Candidate(it.attr("src"), 120))
+        // 2. The primary media element. Lazy loaders keep the real path in data-* first.
+        val mainNodes = document.select("#main-image, .image-outer img, .show-image img, #media img, main img")
+        for (node in mainNodes) {
+            for (attribute in LAZY_ATTRIBUTES) {
+                val value = node.attr(attribute).trim()
+                if (value.isNotEmpty()) candidates.add(Candidate(value, 125))
             }
         }
 
-        // 3. Structured data on the item page.
+        // 3. Video players, preferring the one that belongs to this item id.
+        for (video in document.select("video")) {
+            val jid = video.attr("data-jid")
+            val own = jid.isEmpty() || itemUrl.contains(jid)
+            val score = if (own) 128 else 90
+            if (jid.isNotEmpty() && !own) continue
+            candidates.add(Candidate(video.attr("src"), score))
+            for (source in video.select("source[src]")) candidates.add(Candidate(source.attr("src"), score - 2))
+            video.attr("data-src").takeIf { it.isNotBlank() }?.let { candidates.add(Candidate(it, score - 3)) }
+        }
+
+        // 4. Structured data and the share metadata.
         for (script in document.select("script[type=application/ld+json]")) {
-            val text = script.data()
-            if (text.isBlank()) continue
-            for (match in CONTENT_URL.findAll(text)) {
+            for (match in CONTENT_URL.findAll(script.data())) {
                 candidates.add(Candidate(match.groupValues[1], 100))
             }
         }
+        document.selectFirst("meta[property=og:video], meta[property=og:video:url]")
+            ?.let { candidates.add(Candidate(it.attr("content"), 80)) }
+        document.selectFirst("meta[property=og:image], meta[name=twitter:image]")
+            ?.let { candidates.add(Candidate(it.attr("content"), 70)) }
 
-        // 4. Last resort: the item page's social metadata.
-        document.selectFirst("meta[property=og:video], meta[property=og:video:url]")?.let {
-            candidates.add(Candidate(it.attr("content"), 60))
+        val file = pick(candidates, isVideoRoute)
+        if (file == null) {
+            ResolveLog.note(itemUrl, "no file (${candidates.size} candidates, ${document.title().take(40)})")
+            return null
         }
-        document.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.let {
-            candidates.add(Candidate(it.attr("content"), 50))
-        }
-
-        val file = pick(candidates, isVideoRoute) ?: return null
-        if (file.kind != KIND_VIDEO) return file
-        return file.copy(poster = posterOf(document))
+        val poster = if (file.kind == KIND_VIDEO) posterOf(document) else null
+        ResolveLog.note(itemUrl, "ok ${file.kind} ${file.url.takeLast(48)}")
+        return file.copy(poster = poster)
     }
 
     /** A still for the player tile: the player's poster, else the page's share image. */
     private fun posterOf(document: Document): String? {
         val poster = document.selectFirst("video[poster]")?.attr("poster")
-        val meta = poster?.takeIf { it.isNotBlank() }
+        val raw = poster?.takeIf { it.isNotBlank() }
             ?: document.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.attr("content")
             ?: document.selectFirst("img[itemprop=thumbnailUrl]")?.attr("src")
             ?: return null
-        return canonicalMediaUrl(meta)
+        return canonicalMediaUrl(raw)
     }
 
     private fun pick(candidates: List<Candidate>, videoRoute: Boolean): MediaItem? {
         var best: MediaItem? = null
         var bestScore = -1
-        for (candidate in candidates.sortedByDescending { it.score }) {
+        for (candidate in candidates.filter { it.raw.isNotBlank() }.sortedByDescending { it.score }) {
             val canonical = canonicalMediaUrl(candidate.raw) ?: continue
             if (!Trust.isMediaUrl(canonical)) continue
-            val kind = detectMediaKind(canonical) ?: if (videoRoute) KIND_VIDEO else KIND_IMAGE
-            if (kind == KIND_IMAGE && THUMB_PATH.containsMatchIn(canonical)) continue
+            if (JUNK_PATH.containsMatchIn(canonical)) continue
+            if (THUMB_PATH.containsMatchIn(canonical)) continue
+            val kind = detectMediaKind(canonical) ?: continue
             if (videoRoute && kind == KIND_IMAGE) continue
+            if (!videoRoute && kind == KIND_VIDEO) continue
             if (candidate.score <= bestScore) continue
             best = MediaItem(url = canonical, kind = kind)
             bestScore = candidate.score
-            if (candidate.score >= 120) break
+            if (candidate.score >= 125) break
         }
         return best
     }
 
-    private fun fetch(url: String, referer: String): String? {
-        val result = Http.get(url, referer) ?: return null
-        if (result.code !in 200..299) return null
-        if (result.body.isEmpty() || !result.body.contains("<html", ignoreCase = true)) return null
-        return result.body
-    }
-
     private class Candidate(val raw: String, val score: Int)
 
+    private val LAZY_ATTRIBUTES = listOf(
+        "src", "data-src", "data-original", "data-full", "data-large", "data-image", "data-url"
+    )
     private val VIDEO_ROUTE = Regex("^https?://[^/]+/v(?:ideo)?/", RegexOption.IGNORE_CASE)
     private val HAS_EXTENSION = Regex("\\.[a-z0-9]{2,5}(?:[?#]|$)", RegexOption.IGNORE_CASE)
     private val THUMB_PATH = Regex("/thumb(?:nail)?s?/", RegexOption.IGNORE_CASE)
+    private val JUNK_PATH = Regex(
+        "/(?:static|assets|theme|themes|logo|logos|icon|icons|avatar|avatars|emoji|smilies|banner|sponsor|ads?)/",
+        RegexOption.IGNORE_CASE
+    )
     private val CONTENT_URL = Regex(
         "\"(?:contentUrl|contentURL)\"\\s*:\\s*\"([^\"]+)\"",
         RegexOption.IGNORE_CASE
     )
+}
+
+/** The last few item pages the app read, for the album probe. */
+object ResolveLog {
+
+    private const val MAX = 16
+    private val entries = Collections.synchronizedList(ArrayList<String>())
+
+    fun note(pageUrl: String, outcome: String) {
+        val id = pageUrl.substringAfterLast('/')
+        if (entries.size >= MAX) entries.removeAt(0)
+        entries.add("$id → $outcome")
+    }
+
+    fun summary(): String {
+        val recent = synchronized(entries) { entries.toList() }
+        if (recent.isEmpty()) return "no item pages read yet\n"
+        val text = StringBuilder()
+        for (line in recent) text.append("  ").append(line).append('\n')
+        return text.toString()
+    }
 }

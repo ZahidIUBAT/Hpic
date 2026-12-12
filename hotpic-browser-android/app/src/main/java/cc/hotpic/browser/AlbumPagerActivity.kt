@@ -127,6 +127,7 @@ class AlbumPagerActivity : Activity() {
                 append("engine error: ${Repository.initError ?: "none"}\n")
                 append("album cached: ${cached?.items?.size ?: 0} items\n")
                 append("resolved: ${progress?.let { "${it.first}/${it.second}" } ?: "n/a"}\n")
+                append(Repository.describe(url))
                 append("last stage: ${CrashGuard.previousStage ?: "n/a"}\n")
             }
             runOnUiThread { showProbe(report + appFacts) }

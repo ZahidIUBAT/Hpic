@@ -66,6 +66,7 @@ object Repository {
     private val resolved = HashSet<String>()
     private val progress = HashMap<String, Pair<Int, Int>>()
     private val albumListeners = CopyOnWriteArrayList<(String) -> Unit>()
+    private val galleryFiles = HashMap<String, List<String>>()
 
     fun init(context: Context) {
         if (engine != null) return
@@ -359,12 +360,20 @@ object Repository {
 
     private fun payloadFrom(url: String, fetched: AlbumFetcher.Fetched): AlbumPayload {
         val items = ArrayList<MediaItem>(fetched.links.size + fetched.media.size)
-        for (link in fetched.links) {
+        val files = fetched.media
+        // Keep the gallery record around: if an item page cannot be read, this is the
+        // file that album itself declared, so downloads still get full-size media.
+        galleryFiles[url] = files.map { it.url }
+        for ((index, link) in fetched.links.withIndex()) {
+            // The album's own gallery record already lists the files: use it when the
+            // grid only carries a link, so downloads work even if a page is unreadable.
+            val file = files.getOrNull(index)?.url
+            val poster = link.thumb ?: if (link.kind == KIND_IMAGE) file else null
             items.add(
                 MediaItem(
                     url = link.thumb ?: link.page,
                     kind = link.kind,
-                    poster = link.thumb,
+                    poster = poster,
                     page = link.page,
                     title = link.title,
                     provisional = true
@@ -384,6 +393,23 @@ object Repository {
     /** Count of resolved item pages, e.g. 12 to 60, while an album is being read. */
     fun loadProgress(url: String): Pair<Int, Int>? = progress[url]
 
+    /** Plain-text description of one cached album, for the album probe. */
+    fun describe(url: String): String {
+        val payload = albums[url] ?: return "album not cached\n"
+        val text = StringBuilder()
+        text.append("items: ").append(payload.items.size)
+        text.append(", with thumb: ").append(payload.items.count { it.poster != null })
+        text.append(", provisional: ").append(payload.items.count { it.provisional }).append('\n')
+        progress[url]?.let { text.append("resolving: ").append(it.first).append('/').append(it.second).append('\n') }
+        for (item in payload.items.take(8)) {
+            text.append("  ").append(item.kind).append(' ')
+                .append(if (item.provisional) "page" else "file")
+                .append(" poster=").append(item.poster != null)
+                .append(' ').append(item.url.takeLast(46)).append('\n')
+        }
+        return text.toString()
+    }
+
     fun addAlbumListener(listener: (String) -> Unit) {
         albumListeners.add(listener)
     }
@@ -395,7 +421,9 @@ object Repository {
     private fun startResolving(url: String, payload: AlbumPayload) {
         if (resolved.contains(url) || resolving.contains(url)) return
         val targets = payload.items
-            .filter { it.provisional && it.page != null }
+            .filter { item ->
+                item.page != null && (item.provisional || (item.kind == KIND_VIDEO && item.poster == null))
+            }
             .take(MAX_ITEMS_TO_RESOLVE)
         if (targets.isEmpty()) {
             resolved.add(url)
@@ -426,15 +454,24 @@ object Repository {
         resolved.add(url)
         progress.remove(url)
         val current = albums[url] ?: return
-        val updated = current.items.map { item ->
-            val pageUrl = item.page ?: return@map item
-            val hit = found[pageUrl] ?: return@map item
-            item.copy(
-                url = hit.url,
-                kind = hit.kind,
-                poster = item.poster ?: hit.poster,
-                provisional = false
-            )
+        val files = galleryFiles[url].orEmpty()
+        val updated = current.items.mapIndexed { index, item ->
+            val hit = item.page?.let { found[it] }
+            if (hit != null) {
+                return@mapIndexed item.copy(
+                    url = hit.url,
+                    kind = hit.kind,
+                    poster = item.poster ?: hit.poster,
+                    provisional = false
+                )
+            }
+            // Fall back to the file the album's own gallery record listed.
+            val file = files.getOrNull(index)
+            if (item.provisional && file != null && detectMediaKind(file) == item.kind) {
+                item.copy(url = file, provisional = false)
+            } else {
+                item
+            }
         }
         val payload = current.copy(items = updated)
         albums[url] = payload

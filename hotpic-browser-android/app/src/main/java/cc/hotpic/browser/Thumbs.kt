@@ -22,13 +22,17 @@ object ImageLog {
         record("ok", url)
     }
 
+    fun skip(reason: String) {
+        record("skip: $reason", "")
+    }
+
     fun fail(url: String, error: Throwable?) {
         val reason = error?.let { "${it.javaClass.simpleName}: ${it.message ?: ""}" } ?: "failed"
         record(reason.take(90), url)
     }
 
     private fun record(tag: String, url: String) {
-        val host = Trust.hostOf(url) ?: "?"
+        val host = if (url.isBlank()) "-" else Trust.hostOf(url) ?: "?"
         val key = "$host $tag"
         counts[key] = (counts[key] ?: 0) + 1
         if (entries.size >= MAX) entries.removeAt(0)
@@ -70,7 +74,10 @@ object Thumbs {
         val candidates = ArrayList<String>(2)
         if (!primary.isNullOrBlank()) candidates.add(primary)
         if (!alternate.isNullOrBlank() && alternate != primary) candidates.add(alternate)
-        if (candidates.isEmpty()) return
+        if (candidates.isEmpty()) {
+            ImageLog.skip(if (primary.isNullOrBlank()) "no url" else "duplicate")
+            return
+        }
         attempt(view, candidates, 0, referer)
     }
 
