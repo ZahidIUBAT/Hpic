@@ -1,11 +1,8 @@
 package cc.hotpic.browser
 
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 /**
  * Reads an album page over plain HTTP instead of driving the shared WebView engine.
@@ -24,15 +21,6 @@ object AlbumFetcher {
         val links: List<AlbumLink>,
         val media: List<MediaItem>
     )
-
-    private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-    }
 
     fun fetch(albumUrl: String, referer: String): Fetched? {
         if (!Trust.isSiteUrl(albumUrl)) return null
@@ -68,7 +56,9 @@ object AlbumFetcher {
             ?: document.selectFirst("#album-grid")
             ?: document.selectFirst(".album-grid")
             ?: document.selectFirst("#album-images")
+            ?: document.selectFirst(".album-images")
             ?: document.selectFirst(".album-gallery")
+            ?: document.selectFirst(".image-gallery")
             ?: return emptyList()
         val seen = HashSet<String>()
         val out = ArrayList<AlbumLink>(64)
@@ -139,22 +129,10 @@ object AlbumFetcher {
     }
 
     private fun get(url: String, referer: String): String? {
-        val request = Request.Builder()
-            .url(url)
-            .header("Referer", referer)
-            .header("User-Agent", SiteEngine.USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .build()
-        return try {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val text = response.body?.string() ?: return null
-                if (text.isEmpty() || !text.contains("<html", ignoreCase = true)) null else text
-            }
-        } catch (error: Throwable) {
-            null
-        }
+        val result = Http.get(url, referer) ?: return null
+        if (result.code !in 200..299) return null
+        if (result.body.isEmpty() || !result.body.contains("<html", ignoreCase = true)) return null
+        return result.body
     }
 
     private val ITEM_ROUTE = Regex(

@@ -52,15 +52,7 @@ class DownloadService : Service() {
     private var savedBytes = 0L
     private var totalBytes = 0L
 
-    private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-    }
+    private val client: OkHttpClient get() = Http.downloadClient
 
     override fun onCreate() {
         super.onCreate()

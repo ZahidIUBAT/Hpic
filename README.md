@@ -17,6 +17,10 @@ every pixel you touch is drawn by the app.
 
 ## What it does
 
+If an album cannot be read, its message is tappable and opens an **album probe**: the
+HTTP status, page title, which selectors matched, the links that were found and the
+start of the body, all copyable — so a broken album can be diagnosed without guessing.
+
 Album pages are read as plain HTML (server-rendered, so nothing waits on the hidden
 WebView), which is why albums open even while the engine is busy elsewhere. Their
 grids only carry thumbnails, so the app reads every `/i/<id>` and `/v/<id>`
@@ -70,7 +74,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.2.1-release.apk` from
+1. Grab `HotPicBrowser-1.2.2-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

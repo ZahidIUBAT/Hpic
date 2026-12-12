@@ -1,0 +1,109 @@
+package cc.hotpic.browser
+
+import android.webkit.CookieManager
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+/**
+ * Plain HTTP access to HotPic, sharing the hidden WebView's cookie jar.
+ *
+ * The site sets session cookies while the engine loads pages; without them a direct
+ * request can come back as a challenge or a redirect loop. Sharing [CookieManager]
+ * means the requests the app makes on its own look like the session that is already
+ * signed in.
+ */
+object Http {
+
+    class Result(
+        val code: Int,
+        val contentType: String,
+        val bytes: Int,
+        val body: String
+    ) {
+        val isHtml: Boolean get() = contentType.contains("html", ignoreCase = true) || body.contains("<html", true)
+    }
+
+    private val cookies = object : CookieJar {
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val raw = try {
+                CookieManager.getInstance().getCookie(url.toString())
+            } catch (error: Throwable) {
+                null
+            } ?: return emptyList()
+            if (raw.isBlank()) return emptyList()
+            return raw.split(";").mapNotNull { part ->
+                val trimmed = part.trim()
+                if (trimmed.isEmpty() || !trimmed.contains('=')) null else Cookie.parse(url, trimmed)
+            }
+        }
+
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            try {
+                val manager = CookieManager.getInstance()
+                for (cookie in cookies) manager.setCookie(url.toString(), cookie.toString())
+            } catch (error: Throwable) {
+                // Losing a cookie only costs a retry.
+            }
+        }
+    }
+
+    val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .cookieJar(cookies)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    val downloadClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .cookieJar(cookies)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    /** GET a page as text. Returns null on a transport or HTTP failure. */
+    fun get(url: String, referer: String, accept: String = HTML): Result? {
+        if (!Trust.isSiteUrl(url) && !Trust.isMediaUrl(url)) return null
+        val request = Request.Builder()
+            .url(url)
+            .header("Referer", referer)
+            .header("User-Agent", SiteEngine.USER_AGENT)
+            .header("Accept", accept)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body ?: return null
+                val bytes = body.bytes()
+                Result(
+                    code = response.code,
+                    contentType = response.header("Content-Type").orEmpty(),
+                    bytes = bytes.size,
+                    body = String(bytes, Charsets.UTF_8)
+                )
+            }
+        } catch (error: Throwable) {
+            null
+        }
+    }
+
+    fun cookiesFor(url: String): String {
+        return try {
+            CookieManager.getInstance().getCookie(url).orEmpty()
+        } catch (error: Throwable) {
+            ""
+        }
+    }
+
+    const val HTML = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+}

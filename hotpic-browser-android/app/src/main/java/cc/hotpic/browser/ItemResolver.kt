@@ -1,12 +1,9 @@
 package cc.hotpic.browser
 
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 /**
  * Reads one HotPic item page and returns the real file behind it.
@@ -19,15 +16,6 @@ import java.util.concurrent.TimeUnit
  * Blocking, so it runs on a small background pool; never call it from the UI thread.
  */
 object ItemResolver {
-
-    private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-    }
 
     /**
      * @param itemUrl the `/i/…` or `/v/…` page.
@@ -113,23 +101,10 @@ object ItemResolver {
     }
 
     private fun fetch(url: String, referer: String): String? {
-        val request = Request.Builder()
-            .url(url)
-            .header("Referer", referer)
-            .header("User-Agent", SiteEngine.USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .build()
-        return try {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val body = response.body ?: return null
-                val text = body.string()
-                if (text.isEmpty() || !text.contains("<html", ignoreCase = true)) null else text
-            }
-        } catch (error: Throwable) {
-            null
-        }
+        val result = Http.get(url, referer) ?: return null
+        if (result.code !in 200..299) return null
+        if (result.body.isEmpty() || !result.body.contains("<html", ignoreCase = true)) return null
+        return result.body
     }
 
     private class Candidate(val raw: String, val score: Int)

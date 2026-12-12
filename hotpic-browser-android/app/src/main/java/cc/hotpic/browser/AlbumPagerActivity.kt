@@ -107,13 +107,55 @@ class AlbumPagerActivity : Activity() {
         headerCounter.text = String.format(Locale.US, "%d / %d", position + 1, feed.size)
     }
 
+    /**
+     * Reads the album the same way the album screen does and shows what came back.
+     * The report is copyable, so a broken album can be reported with facts attached.
+     */
+    private fun diagnose(url: String) {
+        val cached = Repository.cached(url)
+        val progress = Repository.loadProgress(url)
+        toast("Reading album…")
+        Thread {
+            val report = try {
+                AlbumProbe.report(url, Repository.feedUrl)
+            } catch (error: Throwable) {
+                "probe failed: ${error.javaClass.simpleName}: ${error.message}"
+            }
+            val appFacts = buildString {
+                append("\n== app side ==\n")
+                append("engine ready: ${Repository.isReady}\n")
+                append("engine error: ${Repository.initError ?: "none"}\n")
+                append("album cached: ${cached?.items?.size ?: 0} items\n")
+                append("resolved: ${progress?.let { "${it.first}/${it.second}" } ?: "n/a"}\n")
+                append("last stage: ${CrashGuard.previousStage ?: "n/a"}\n")
+            }
+            runOnUiThread { showProbe(report + appFacts) }
+        }.start()
+    }
+
+    private fun showProbe(text: String) {
+        if (isFinishing) return
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(R.string.album_probe)
+            .setMessage(text.trim())
+            .setPositiveButton(R.string.close, null)
+            .setNeutralButton("Copy") { _, _ ->
+                val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("HotPic", text))
+                toast("Copied")
+            }
+            .show()
+    }
+
     private fun showMenu() {
         val card = feed.getOrNull(current) ?: return
         val options = arrayOf(
             "Copy album link",
             "Open album page in browser",
             "Save the cover",
-            "Reload album"
+            "Reload album",
+            "Diagnose this album"
         )
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setTitle(card.title)
@@ -126,6 +168,7 @@ class AlbumPagerActivity : Activity() {
                         val holder = adapter.holderAt(current)
                         holder?.reload()
                     }
+                    4 -> diagnose(card.url)
                 }
             }
             .show()
@@ -325,6 +368,7 @@ class AlbumPagerActivity : Activity() {
                     statePanel.visibility = View.VISIBLE
                     progress.visibility = View.GONE
                     message.text = getString(R.string.album_failed)
+                    message.setOnClickListener { diagnose(entry.url) }
                     newChipsEnabled(true)
                 } else {
                     apply(loaded)
