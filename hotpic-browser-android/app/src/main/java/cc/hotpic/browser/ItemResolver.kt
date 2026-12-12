@@ -154,6 +154,9 @@ object ItemResolver {
     private val LAZY_ATTRIBUTES = listOf(
         "src", "data-src", "data-original", "data-full", "data-large", "data-image", "data-url"
     )
+    private val DATA_ATTRIBUTES = listOf(
+        "data-media", "data-file", "data-video", "data-mp4", "data-hls", "data-source"
+    )
     private val VIDEO_ROUTE = Regex("""^https?://[^/]+/v(?:ideo)?/""", RegexOption.IGNORE_CASE)
     private val MEDIA_EXTENSION = Regex("""\.(?:mp4|m3u8|webm|mov)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
     /** Absolute or protocol-relative media URL quoted inside an inline script. */
