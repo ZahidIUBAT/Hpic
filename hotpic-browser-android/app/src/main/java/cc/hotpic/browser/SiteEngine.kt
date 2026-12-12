@@ -38,7 +38,8 @@ class SiteEngine(val webView: WebView) {
         val media: List<MediaItem>,
         val albums: List<AlbumCard>,
         val nav: Map<String, String>,
-        val pages: List<String>
+        val pages: List<String>,
+        val items: List<AlbumLink>
     ) {
         val isAlbum: Boolean get() = pageType == "album" || (media.isNotEmpty() && albums.isEmpty())
     }
@@ -291,6 +292,7 @@ class SiteEngine(val webView: WebView) {
         val albums = parseAlbums(json.optJSONArray("albums"))
         val nav = parseNav(json.optJSONObject("nav"))
         val pages = parseStrings(json.optJSONArray("pages")).filter { Trust.isSiteUrl(it) }
+        val items = parseItems(json.optJSONArray("items"))
         val url = json.optString("url").ifBlank { webView.url ?: Trust.HOME_URL }
         val title = json.optString("title").ifBlank { "HotPic" }
         val type = json.optString("pageType").ifBlank { if (media.isEmpty()) "list" else "album" }
@@ -311,7 +313,8 @@ class SiteEngine(val webView: WebView) {
             media = merged,
             albums = albums,
             nav = nav,
-            pages = pages
+            pages = pages,
+            items = if (items.isNotEmpty()) items else pages.map { AlbumLink(page = it) }
         )
     }
 
@@ -340,6 +343,20 @@ class SiteEngine(val webView: WebView) {
                 else -> ""
             }
             if (Trust.isSiteUrl(url)) out[key] = url
+        }
+        return out
+    }
+
+    private fun parseItems(array: JSONArray?): List<AlbumLink> {
+        if (array == null) return emptyList()
+        val seen = HashSet<String>()
+        val out = ArrayList<AlbumLink>(array.length())
+        for (index in 0 until array.length()) {
+            val link = AlbumLink.fromJson(array.optJSONObject(index)) ?: continue
+            if (!Trust.isSiteUrl(link.page)) continue
+            if (!seen.add(link.page)) continue
+            out.add(link)
+            if (out.size >= MAX_ITEMS) break
         }
         return out
     }
@@ -411,6 +428,7 @@ class SiteEngine(val webView: WebView) {
         private const val MAX_CAPTURE = 1200
         private const val MAX_ALBUMS = 200
         private const val MAX_PAGES = 400
+        private const val MAX_ITEMS = 1500
 
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +

@@ -36,6 +36,7 @@ class AlbumPagerActivity : Activity() {
     private lateinit var snap: PagerSnapHelper
 
     private var current = 0
+    private val albumUpdated: (String) -> Unit = { url -> adapter.onAlbumUpdated(url) }
 
     private val feed: List<AlbumCard>
         get() = AlbumBus.feed
@@ -86,6 +87,7 @@ class AlbumPagerActivity : Activity() {
         findViewById<ImageView>(R.id.btnMenu).setOnClickListener { showMenu() }
 
         Repository.prefetchAround(current)
+        Repository.addAlbumListener(albumUpdated)
     }
 
     override fun onResume() {
@@ -94,6 +96,7 @@ class AlbumPagerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        Repository.removeAlbumListener(albumUpdated)
         Repository.detach()
         super.onDestroy()
     }
@@ -211,6 +214,12 @@ class AlbumPagerActivity : Activity() {
         }
 
         fun holderAt(position: Int): PageHolder? = holders[position]
+
+        fun onAlbumUpdated(url: String) {
+            for (holder in holders.values) {
+                holder.onAlbumUpdated(url)
+            }
+        }
     }
 
     private inner class PageHolder(view: View) : RecyclerView.ViewHolder(view) {
@@ -230,9 +239,11 @@ class AlbumPagerActivity : Activity() {
         private var payload: AlbumPayload? = null
         private var filter = FILTER_ALL
         private var requested = false
+        private var token = 0
 
         private val gridAdapter = MediaGridAdapter(
             grid,
+            referer = { albumUrl() },
             onClick = { index ->
                 val items = visibleItems()
                 if (index in items.indices) {
@@ -255,6 +266,8 @@ class AlbumPagerActivity : Activity() {
 
         fun bind(entry: AlbumCard, position: Int) {
             card = entry
+            requested = false
+            token++
             filter = FILTER_ALL
             title.text = entry.title
             title.visibility = View.GONE
@@ -275,8 +288,22 @@ class AlbumPagerActivity : Activity() {
             val entry = card ?: return
             payload = null
             requested = false
+            token++
             showLoading(entry)
             load(entry)
+        }
+
+        /** The background item-page reader changed something for this album. */
+        fun onAlbumUpdated(url: String) {
+            val entry = card ?: return
+            if (entry.url != url && payload?.pageUrl != url) return
+            val fresh = Repository.cached(entry.url) ?: return
+            payload = fresh
+            if (fresh.items.isNotEmpty()) {
+                statePanel.visibility = View.GONE
+                applyFilter()
+            }
+            updateSubtitle()
         }
 
         private fun showLoading(entry: AlbumCard) {
@@ -290,8 +317,9 @@ class AlbumPagerActivity : Activity() {
         private fun load(entry: AlbumCard) {
             if (requested) return
             requested = true
+            val minted = token
             Repository.loadAlbum(entry.url) { loaded ->
-                if (card?.url != entry.url) return@loadAlbum
+                if (minted != token || card?.url != entry.url) return@loadAlbum
                 requested = false
                 if (loaded == null || loaded.items.isEmpty()) {
                     statePanel.visibility = View.VISIBLE
@@ -307,9 +335,21 @@ class AlbumPagerActivity : Activity() {
         private fun apply(loaded: AlbumPayload) {
             payload = loaded
             statePanel.visibility = View.GONE
-            subtitle.text = getString(R.string.count_items, loaded.items.size)
+            updateSubtitle()
             applyFilter()
             newChipsEnabled(true)
+        }
+
+        private fun updateSubtitle() {
+            val entry = card ?: return
+            val total = payload?.items?.size ?: 0
+            val progress = Repository.loadProgress(entry.url)
+            subtitle.text = when {
+                progress != null && progress.second > 0 ->
+                    getString(R.string.resolving_files, progress.first, progress.second)
+                total > 0 -> getString(R.string.count_items, total)
+                else -> "Album ${bindingAdapterPosition + 1}"
+            }
         }
 
         private fun applyFilter() {
@@ -370,7 +410,8 @@ class AlbumPagerActivity : Activity() {
         }
 
         private fun visibleItems(): List<MediaItem> {
-            val items = payload?.items ?: return emptyList()
+            val fresh = Repository.cached(card?.url) ?: payload
+            val items = fresh?.items ?: return emptyList()
             return when (filter) {
                 FILTER_PHOTOS -> items.filter { !it.isVideo }
                 FILTER_VIDEOS -> items.filter { it.isVideo }
@@ -378,12 +419,14 @@ class AlbumPagerActivity : Activity() {
             }
         }
 
-        private fun albumTitle(): String = payload?.title ?: card?.title ?: "HotPic album"
+        private fun albumTitle(): String =
+            Repository.cached(card?.url)?.title ?: payload?.title ?: card?.title ?: "HotPic album"
 
-        private fun albumUrl(): String = payload?.pageUrl ?: card?.url ?: Trust.HOME_URL
+        private fun albumUrl(): String =
+            Repository.cached(card?.url)?.pageUrl ?: payload?.pageUrl ?: card?.url ?: Trust.HOME_URL
 
         private fun startDownload(mode: Int) {
-            val items = payload?.items ?: emptyList()
+            val items = Repository.cached(card?.url)?.items ?: payload?.items ?: emptyList()
             val selected = when (mode) {
                 FILTER_PHOTOS -> items.filter { !it.isVideo }
                 FILTER_VIDEOS -> items.filter { it.isVideo }

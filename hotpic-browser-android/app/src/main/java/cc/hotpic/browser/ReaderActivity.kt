@@ -64,6 +64,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private lateinit var counterView: TextView
 
     private val handler = Handler(Looper.getMainLooper())
+    private val resolver = java.util.concurrent.Executors.newFixedThreadPool(2)
     private var items: List<MediaItem> = emptyList()
     private var index = 0
     private var player: ExoPlayer? = null
@@ -152,6 +153,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        resolver.shutdownNow()
         pager.adapter = null
         player?.release()
         player = null
@@ -247,8 +249,45 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         prefetchNeighbours(position)
     }
 
+    /**
+     * Album grids only give thumbnails; the real file is on the item page. Resolve it
+     * off the UI thread before showing or playing, and fall back to what we have.
+     */
+    private fun resolveItem(item: MediaItem, onReady: (MediaItem) -> Unit) {
+        val page = item.page
+        if (!item.provisional || page == null) {
+            onReady(item)
+            return
+        }
+        val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
+        try {
+            resolver.execute {
+                val hit = ItemResolver.resolve(page, referer)
+                val ready = if (hit != null) {
+                    item.copy(url = hit.url, kind = hit.kind, provisional = false)
+                } else {
+                    item
+                }
+                handler.post { onReady(ready) }
+            }
+        } catch (error: Throwable) {
+            // Activity is going away; show what we already have.
+            onReady(item)
+        }
+    }
+
     private fun prepare(item: MediaItem) {
+        loading.visibility = View.VISIBLE
+        val position = index
+        resolveItem(item) { ready ->
+            if (index != position) return@resolveItem
+            startPlayback(ready)
+        }
+    }
+
+    private fun startPlayback(item: MediaItem) {
         val built = player ?: return
+        loading.visibility = View.VISIBLE
         val exo = ExoItem.Builder().setUri(item.url)
         if (item.url.contains(".m3u8", ignoreCase = true)) {
             exo.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -516,22 +555,30 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private inner class PhotoHolder(view: View) : RecyclerView.ViewHolder(view) {
         private val photo: ZoomImageView = view.findViewById(R.id.photo)
+        private var boundUrl: String? = null
 
         fun bind(item: MediaItem) {
             photo.onTap = { toggleChrome() }
             photo.onDismiss = { finish() }
-            val request = ImageRequest.Builder(this@ReaderActivity)
-                .data(item.url)
-                .addHeader("Referer", AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL })
-                .target(photo)
-                .crossfade(180)
-                .build()
-            this@ReaderActivity.imageLoader.enqueue(request)
+            boundUrl = item.url
+            if (item.provisional) loading.visibility = View.VISIBLE
+            resolveItem(item) { ready ->
+                if (boundUrl != item.url) return@resolveItem
+                val request = ImageRequest.Builder(this@ReaderActivity)
+                    .data(ready.url)
+                    .addHeader("Referer", AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL })
+                    .target(photo)
+                    .crossfade(180)
+                    .build()
+                this@ReaderActivity.imageLoader.enqueue(request)
+                loading.visibility = View.GONE
+            }
         }
 
         fun clear() {
             photo.onTap = null
             photo.onDismiss = null
+            boundUrl = null
         }
     }
 

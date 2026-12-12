@@ -11,13 +11,34 @@ private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif"
 private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mov", "m4v", "mkv", "ts")
 private val STREAM_EXTENSIONS = setOf("m3u8", "mpd")
 
+/**
+ * The URL the app should actually request.
+ *
+ * HotPic lists `https://hotpic.cc/uploads/...` but that path is not served from the
+ * site host: the same file lives on the media CDN (`cdn3.kiwi99.space`). The site's own
+ * downloader script rewrites exactly this way, and keeps the original only as a fallback.
+ */
+fun canonicalMediaUrl(raw: String?): String? {
+    val value = raw?.trim().orEmpty().replace("&amp;", "&").replace("\\/", "/")
+    if (value.isEmpty()) return null
+    val withScheme = when {
+        value.startsWith("//") -> "https:$value"
+        value.startsWith("http://") -> "https://" + value.removePrefix("http://")
+        value.startsWith("https://") -> value
+        else -> return null
+    }
+    return Trust.cdnVariant(withScheme) ?: withScheme
+}
+
 /** One picture or video inside an album. */
 data class MediaItem(
     val url: String,
     val kind: String = KIND_IMAGE,
     val poster: String? = null,
     val page: String? = null,
-    val title: String? = null
+    val title: String? = null,
+    /** True while [url] is only the grid thumbnail; the item page still has to be read. */
+    val provisional: Boolean = false
 ) {
     val isVideo: Boolean get() = kind == KIND_VIDEO
 
@@ -91,19 +112,27 @@ data class MediaItem(
         if (!poster.isNullOrBlank()) json.put("poster", poster)
         if (!page.isNullOrBlank()) json.put("page", page)
         if (!title.isNullOrBlank()) json.put("title", title)
+        if (provisional) json.put("prov", true)
         return json
     }
 
     companion object {
         fun fromJson(json: JSONObject?): MediaItem? {
             if (json == null) return null
-            val url = json.optString("url").trim()
-            if (url.isEmpty()) return null
+            val url = canonicalMediaUrl(json.optString("url")) ?: return null
             val kind = if (json.optString("kind").equals(KIND_VIDEO, ignoreCase = true)) KIND_VIDEO else KIND_IMAGE
-            val poster = json.optString("poster").takeIf { it.isNotBlank() }
+            val poster = json.optString("poster").takeIf { it.isNotBlank() }?.let { canonicalMediaUrl(it) }
             val page = json.optString("page").takeIf { it.isNotBlank() }
             val title = json.optString("title").takeIf { it.isNotBlank() }
-            return MediaItem(url = url, kind = kind, poster = poster, page = page, title = title)
+            val provisional = json.optBoolean("prov", false)
+            return MediaItem(
+                url = url,
+                kind = kind,
+                poster = poster,
+                page = page,
+                title = title,
+                provisional = provisional
+            )
         }
 
         fun listFromJson(array: JSONArray?): List<MediaItem> {
@@ -157,8 +186,40 @@ data class AlbumCard(
             val url = json.optString("url")
             if (!Trust.isSiteUrl(url)) return null
             val title = json.optString("title").ifBlank { "Album" }
-            val cover = json.optString("cover").takeIf { it.isNotBlank() && Trust.isMediaUrl(it) }
+            val cover = canonicalMediaUrl(json.optString("cover"))
+                ?.takeIf { Trust.isMediaUrl(it) }
             return AlbumCard(url = url, title = title, cover = cover, count = json.optInt("count", 0))
+        }
+    }
+}
+
+/**
+ * One entry of an album grid: the item page plus the thumbnail shown for it.
+ * The real file URL only exists after that item page has been read.
+ */
+data class AlbumLink(
+    val page: String,
+    val thumb: String? = null,
+    val kind: String = KIND_IMAGE,
+    val title: String? = null
+) {
+    fun toJson(): JSONObject {
+        return JSONObject()
+            .put("page", page)
+            .put("thumb", thumb ?: "")
+            .put("kind", kind)
+            .put("title", title ?: "")
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject?): AlbumLink? {
+            if (json == null) return null
+            val page = json.optString("page").trim()
+            if (page.isEmpty()) return null
+            val thumb = canonicalMediaUrl(json.optString("thumb"))
+            val kind = if (json.optString("kind").equals(KIND_VIDEO, true)) KIND_VIDEO else KIND_IMAGE
+            val title = json.optString("title").takeIf { it.isNotBlank() }
+            return AlbumLink(page = page, thumb = thumb, kind = kind, title = title)
         }
     }
 }

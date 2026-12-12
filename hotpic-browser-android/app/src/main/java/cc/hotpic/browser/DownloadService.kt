@@ -210,14 +210,22 @@ class DownloadService : Service() {
             DownloadStore.failed(item.url, "Streaming playlist — play it instead")
             return false
         }
+        // The album grid only knows thumbnails; read the item page for the real file.
+        var source = item
+        if (item.provisional && item.page != null) {
+            val resolved = ItemResolver.resolve(item.page, referer)
+            if (resolved != null) {
+                source = item.copy(url = resolved.url, kind = resolved.kind, provisional = false)
+            }
+        }
         DownloadStore.activate(item.url)
-        val name = uniqueName(item, folder)
+        val name = uniqueName(source, folder)
         var target: Uri? = null
         var output: OutputStream? = null
         var ok = false
         val call = client.newCall(
             Request.Builder()
-                .url(item.url)
+                .url(source.url)
                 .header("Referer", referer)
                 .header("User-Agent", SiteEngine.USER_AGENT)
                 .header("Accept", "*/*")
@@ -225,7 +233,7 @@ class DownloadService : Service() {
                 .build()
         )
         try {
-            target = createTarget(item, folder, name)
+            target = createTarget(source, folder, name)
             val response = call.execute()
             response.use { res ->
                 if (!res.isSuccessful) {

@@ -21,7 +21,8 @@
   var IMG_EXT = /^(jpe?g|png|webp|gif|avif|bmp|heic)$/i;
   var VID_EXT = /^(mp4|webm|mov|m4v|mkv|ts)$/i;
   var STREAM_EXT = /^(m3u8|mpd)$/i;
-  var ITEM_PATH = /\/(?:photo|photos|picture|pictures|image|images|video|videos|watch|post|posts|p|pic|view)\//i;
+  // Item routes: /i/<id> and /v/<id> on the live site, plus the longer aliases.
+  var ITEM_PATH = /\/(?:i|x|v|image|photo|photos|picture|pictures|images|video|videos|watch|post|posts|p|pic|view)\/[A-Za-z0-9_-]{2,}/i;
   var ALBUM_PATH = /\/album\//i;
   var JUNK_PATH = /\/(?:static|assets|theme|themes|logo|logos|icon|icons|avatar|avatars|emoji|smilies|banner|banners|sponsor|ads?)\//i;
   var THUMB_HINT = /(?:thumb|thumbnail|small|tiny|preview|lowres)/i;
@@ -429,6 +430,52 @@
     return cleanTitle(document.title || 'HotPic');
   }
 
+  /**
+   * Album grids link to item pages and only show a thumbnail. That link list is the
+   * album's real table of contents, so the app reads each item page for the file.
+   */
+  function collectAlbumItems() {
+    if (!ALBUM_PATH.test(location.pathname)) return [];
+    var gallery = document.querySelector('main.hp-album-main .hp-album-grid') ||
+      document.querySelector('.hp-album-main .hp-album-grid') ||
+      document.querySelector('#album-grid, .album-grid, #album-images, .album-gallery');
+    if (!gallery) return [];
+    var out = [];
+    var seen = {};
+    var anchors = gallery.querySelectorAll('a[href]');
+    for (var i = 0; i < anchors.length && out.length < 1500; i++) {
+      var anchor = anchors[i];
+      var url = normalize(anchor.getAttribute('href'));
+      if (!url || !ITEM_PATH.test(url.pathname)) continue;
+      if (seen[url.pathname]) continue;
+      seen[url.pathname] = true;
+      var img = anchor.querySelector('img');
+      var thumb = null;
+      if (img) {
+        var nodes = [
+          img.getAttribute('data-src'),
+          img.getAttribute('data-original'),
+          img.getAttribute('data-lazy-src'),
+          img.currentSrc,
+          img.getAttribute('src'),
+          firstFromSrcset(img.getAttribute('srcset'))
+        ];
+        for (var c = 0; c < nodes.length; c++) {
+          if (!nodes[c]) continue;
+          var candidate = normalize(nodes[c]);
+          if (candidate) { thumb = candidate.href; break; }
+        }
+      }
+      out.push({
+        page: url.href,
+        thumb: thumb,
+        kind: /^\/(v|video)\//i.test(url.pathname) ? 'video' : 'image',
+        title: img ? (img.getAttribute('alt') || null) : null
+      });
+    }
+    return out;
+  }
+
   function collectMedia() {
     var store = makeStore();
     try { collectJsonLd(store); } catch (error) { }
@@ -450,9 +497,11 @@
     var now = Date.now();
     if (cache && now - cachedAt < 1200) return JSON.stringify(cache);
     var media = [];
+    var items = [];
     var albums = [];
     var nav = {};
     try { media = collectMedia(); } catch (error) { }
+    try { items = collectAlbumItems(); } catch (error) { }
     try { albums = collectAlbums(); } catch (error) { }
     try { nav = collectNav(); } catch (error) { }
 
@@ -500,6 +549,7 @@
       albums: albums,
       nav: nav,
       media: media,
+      items: items,
       pages: pages,
       albumUrl: location.href
     };

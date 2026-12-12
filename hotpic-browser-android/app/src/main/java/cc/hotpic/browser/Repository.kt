@@ -8,6 +8,10 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import coil.imageLoader
 import coil.request.ImageRequest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The app's memory of HotPic.
@@ -20,6 +24,7 @@ object Repository {
 
     private const val FEED_SCROLL_LIMIT = 8
     private const val ALBUM_CACHE_SIZE = 24
+    private const val MAX_ITEMS_TO_RESOLVE = 400
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -53,6 +58,13 @@ object Repository {
 
     private val waiting = HashMap<String, MutableList<(AlbumPayload?) -> Unit>>()
     private val prefetching = HashSet<String>()
+
+    /** Item pages are read off the main thread; six at a time is plenty. */
+    private val resolver = Executors.newFixedThreadPool(6)
+    private val resolving = HashSet<String>()
+    private val resolved = HashSet<String>()
+    private val progress = HashMap<String, Pair<Int, Int>>()
+    private val albumListeners = CopyOnWriteArrayList<(String) -> Unit>()
 
     fun init(context: Context) {
         if (engine != null) return
@@ -251,16 +263,25 @@ object Repository {
         return added
     }
 
-    /** Fetches one album's media, sharing the result with every caller. */
+    /**
+     * Fetches one album.
+     *
+     * The album grid only carries thumbnails, so the first callback is deliberately
+     * fast: every entry shows its picture straight away and the real file URLs are
+     * filled in by reading the item pages in the background. [loadProgress] reports
+     * that second phase so the album screen can show "resolving 12/60".
+     */
     fun loadAlbum(url: String?, callback: (AlbumPayload?) -> Unit) {
         CrashGuard.note("album-load")
         if (url == null || !Trust.isSiteUrl(url)) {
             callback(null)
             return
         }
-        albums[url]?.let {
+        val cached = albums[url]
+        if (cached != null) {
             prefetchNeighbours(url)
-            callback(it)
+            callback(cached)
+            startResolving(url, cached)
             return
         }
         val engine = engine ?: run {
@@ -278,11 +299,105 @@ object Repository {
             if (payload != null) {
                 albums[url] = payload
                 albums[payload.pageUrl] = payload
-                prefetchImages(payload.items, 10)
+                prefetchImages(payload.items, 12, payload.pageUrl)
             }
             val callbacks = waiting.remove(url) ?: mutableListOf()
             for (entry in callbacks) entry(payload)
+            if (payload != null) startResolving(url, payload)
         }
+    }
+
+    /** Count of resolved item pages, e.g. 12 to 60, while an album is being read. */
+    fun loadProgress(url: String): Pair<Int, Int>? = progress[url]
+
+    fun addAlbumListener(listener: (String) -> Unit) {
+        albumListeners.add(listener)
+    }
+
+    fun removeAlbumListener(listener: (String) -> Unit) {
+        albumListeners.remove(listener)
+    }
+
+    private fun startResolving(url: String, payload: AlbumPayload) {
+        if (resolved.contains(url) || resolving.contains(url)) return
+        val targets = payload.items
+            .filter { it.provisional && it.page != null }
+            .take(MAX_ITEMS_TO_RESOLVE)
+        if (targets.isEmpty()) {
+            resolved.add(url)
+            return
+        }
+        resolving.add(url)
+        progress[url] = 0 to targets.size
+        val total = targets.size
+        val done = AtomicInteger(0)
+        val found = ConcurrentHashMap<String, MediaItem>()
+        for (target in targets) {
+            val pageUrl = target.page ?: continue
+            resolver.execute {
+                val item = ItemResolver.resolve(pageUrl, url)
+                if (item != null) found[pageUrl] = item
+                val count = done.incrementAndGet()
+                handler.post {
+                    progress[url] = count to total
+                    if (count == total || count % 6 == 0) notifyAlbum(url)
+                    if (count >= total) finishResolving(url, found)
+                }
+            }
+        }
+    }
+
+    private fun finishResolving(url: String, found: Map<String, MediaItem>) {
+        resolving.remove(url)
+        resolved.add(url)
+        progress.remove(url)
+        val current = albums[url] ?: return
+        val updated = current.items.map { item ->
+            val pageUrl = item.page ?: return@map item
+            val hit = found[pageUrl] ?: return@map item
+            item.copy(url = hit.url, kind = hit.kind, provisional = false)
+        }
+        val payload = current.copy(items = updated)
+        albums[url] = payload
+        albums[payload.pageUrl] = payload
+        notifyAlbum(url)
+        prefetchImages(updated, 12, url)
+    }
+
+    private fun notifyAlbum(url: String) {
+        for (listener in albumListeners) {
+            try {
+                listener(url)
+            } catch (error: Throwable) {
+                // A screen may be gone; ignore it.
+            }
+        }
+    }
+
+    private fun albumFrom(page: SiteEngine.Page): AlbumPayload {
+        val items = ArrayList<MediaItem>(page.items.size + page.media.size)
+        if (page.items.isNotEmpty()) {
+            for (link in page.items) {
+                val thumb = link.thumb
+                items.add(
+                    MediaItem(
+                        url = thumb ?: link.page,
+                        kind = link.kind,
+                        poster = thumb,
+                        page = link.page,
+                        title = link.title,
+                        provisional = true
+                    )
+                )
+            }
+        } else {
+            items.addAll(page.media)
+        }
+        return AlbumPayload(
+            title = page.title.ifBlank { "HotPic album" },
+            pageUrl = page.url,
+            items = items
+        )
     }
 
     /** Quietly loads albums that the user is likely to swipe to next. */
@@ -298,7 +413,7 @@ object Repository {
                 if (payload.items.isEmpty()) return@request
                 albums[url] = payload
                 albums[payload.pageUrl] = payload
-                prefetchImages(payload.items, 6)
+                prefetchImages(payload.items, 6, payload.pageUrl)
             }
         }
     }
@@ -318,7 +433,7 @@ object Repository {
     }
 
     /** Warms Coil's cache so a grid appears without a spinner. */
-    fun prefetchImages(items: List<MediaItem>, limit: Int = 12) {
+    fun prefetchImages(items: List<MediaItem>, limit: Int = 12, referer: String = Trust.HOME_URL) {
         val context = appContext ?: return
         val loader = context.imageLoader
         val count = limit.coerceAtMost(items.size)
@@ -328,7 +443,7 @@ object Repository {
             if (!Trust.isMediaUrl(data)) continue
             val request = ImageRequest.Builder(context)
                 .data(data)
-                .addHeader("Referer", Trust.HOME_URL)
+                .addHeader("Referer", referer)
                 .build()
             loader.enqueue(request)
         }
@@ -347,14 +462,6 @@ object Repository {
             }
         }
         return true
-    }
-
-    private fun albumFrom(page: SiteEngine.Page): AlbumPayload {
-        return AlbumPayload(
-            title = page.title.ifBlank { "HotPic album" },
-            pageUrl = page.url,
-            items = page.media
-        )
     }
 
     private fun samePage(left: String, right: String): Boolean {

@@ -63,6 +63,22 @@ check('video poster kept', album.media.some((item) => item.kind === 'video' && i
 check('album title', album.title === 'Sunset collection');
 check('no duplicate media', new Set(albumUrls).size === albumUrls.length);
 
+// ------------------------------------------------------- album grid with item pages
+const grid = load('grid.html', 'https://hotpic.cc/album/4242');
+console.log('\ngrid album: ' + grid.items.length + ' item links');
+grid.items.forEach((item) => console.log(`  ${item.kind.padEnd(5)} ${item.page} thumb=${item.thumb}`));
+
+check('grid items found', grid.items.length === 3);
+check('grid item page', grid.items[0].page === 'https://hotpic.cc/i/4242aaa111');
+check('grid item thumb from data-src', (grid.items[0].thumb || '').includes('thumb_aaa111.webp'));
+check('grid item thumb from src', (grid.items[1].thumb || '').includes('thumb_bbb222.webp'));
+check('grid item thumb from data-lazy-src', (grid.items[2].thumb || '').includes('thumb_ccc333.webp'));
+check('grid item kind for video route', grid.items[2].kind === 'video');
+check('grid items deduplicated', new Set(grid.items.map((item) => item.page)).size === grid.items.length);
+check('grid item title kept', grid.items[0].title === 'First picture');
+check('related album links excluded', !grid.items.some((item) => item.page.includes('/album/')));
+check('grid page type', grid.pageType === 'album');
+
 // ----------------------------------------------------------------- list page
 const list = load('list.html', 'https://hotpic.cc/albums');
 console.log('\nlist page: ' + list.albums.length + ' albums, nav: ' + Object.keys(list.nav).join(', '));

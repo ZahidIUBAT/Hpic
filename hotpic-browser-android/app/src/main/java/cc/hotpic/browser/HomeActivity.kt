@@ -80,7 +80,7 @@ class HomeActivity : Activity() {
         navRow = findViewById(R.id.navRow)
         navScroll = findViewById(R.id.navScroll)
 
-        adapter = AlbumCardAdapter { index -> openAlbum(index) }
+        adapter = AlbumCardAdapter(referer = { Repository.feedUrl }) { index -> openAlbum(index) }
         feedView.layoutManager = GridLayoutManager(this, 2)
         feedView.adapter = adapter
         feedView.setHasFixedSize(false)

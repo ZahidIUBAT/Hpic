@@ -15,6 +15,7 @@ import java.util.Locale
 /** Grid of pictures and videos inside one album. */
 class MediaGridAdapter(
     private val grid: GridView,
+    private val referer: () -> String,
     private val onClick: (Int) -> Unit,
     private val onLongClick: (Int) -> Unit
 ) : BaseAdapter() {
@@ -52,7 +53,7 @@ class MediaGridAdapter(
 
         val request = ImageRequest.Builder(thumb.context)
             .data(item.thumbUrl() ?: item.url)
-            .addHeader("Referer", Trust.HOME_URL)
+            .addHeader("Referer", referer())
             .crossfade(true)
             .placeholder(R.drawable.bg_photo_placeholder)
             .error(R.drawable.bg_photo_placeholder)

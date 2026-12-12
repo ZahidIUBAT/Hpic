@@ -38,12 +38,16 @@ class HotPicApp : Application(), ImageLoaderFactory {
             .readTimeout(35, TimeUnit.SECONDS)
             .followRedirects(true)
             .addInterceptor { chain ->
-                val request = chain.request().newBuilder()
-                    .header("Referer", Trust.HOME_URL)
+                val original = chain.request()
+                val builder = original.newBuilder()
                     .header("User-Agent", userAgent)
                     .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
-                    .build()
-                chain.proceed(request)
+                // Callers set the Referer to the HotPic page that exposed the media;
+                // the CDN rejects a bare or site-root referer.
+                if (original.header("Referer").isNullOrBlank()) {
+                    builder.header("Referer", Trust.HOME_URL)
+                }
+                chain.proceed(builder.build())
             }
             .build()
 

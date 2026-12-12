@@ -10,7 +10,10 @@ import coil.load
 import coil.request.ImageRequest
 
 /** Home feed: one card per album, cover first. */
-class AlbumCardAdapter(private val onClick: (Int) -> Unit) :
+class AlbumCardAdapter(
+    private val referer: () -> String,
+    private val onClick: (Int) -> Unit
+) :
     RecyclerView.Adapter<AlbumCardAdapter.Holder>() {
 
     private val items = ArrayList<AlbumCard>()
@@ -63,7 +66,7 @@ class AlbumCardAdapter(private val onClick: (Int) -> Unit) :
             }
             val request = ImageRequest.Builder(cover.context)
                 .data(card.cover)
-                .addHeader("Referer", Trust.HOME_URL)
+                .addHeader("Referer", referer())
                 .crossfade(true)
                 .placeholder(R.drawable.bg_photo_placeholder)
                 .error(R.drawable.bg_photo_placeholder)
