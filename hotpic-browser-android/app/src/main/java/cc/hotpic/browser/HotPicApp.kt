@@ -34,8 +34,11 @@ class HotPicApp : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader {
         val client = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(35, TimeUnit.SECONDS)
+            // Thumbnails must fail fast: a blocked host otherwise holds a queue
+            // slot for half a minute and the grid stays blank.
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .addInterceptor { chain ->
                 val original = chain.request()

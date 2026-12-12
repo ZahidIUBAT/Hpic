@@ -79,14 +79,35 @@ object ImageLog {
 object Thumbs {
 
     fun load(view: ImageView, primary: String?, alternate: String?, referer: String, size: Int = 0) {
+        // A CDN that the device cannot reach must never win over the host that is
+        // already serving pages: try the site copy of the same path first.
         val candidates = ArrayList<String>(2)
-        if (!primary.isNullOrBlank()) candidates.add(primary)
-        if (!alternate.isNullOrBlank() && alternate != primary) candidates.add(alternate)
+        if (!primary.isNullOrBlank()) candidates.addAll(variants(primary))
+        if (!alternate.isNullOrBlank()) {
+            for (candidate in variants(alternate)) if (candidate !in candidates) candidates.add(candidate)
+        }
         if (candidates.isEmpty()) {
             ImageLog.skip(if (primary.isNullOrBlank()) "no url" else "duplicate")
             return
         }
+        val key = candidates.first()
+        if (view.tag == key) return
+        view.tag = key
         attempt(view, candidates, 0, referer, size)
+    }
+
+    /** Same path on the site host and on the media CDN, site host first. */
+    private fun variants(url: String): List<String> {
+        val out = ArrayList<String>(2)
+        val original = Trust.originalVariant(url)
+        if (original != null) {
+            out.add(original)
+            out.add(url)
+            return out
+        }
+        out.add(url)
+        Trust.cdnVariant(url)?.let { if (it != url) out.add(it) }
+        return out
     }
 
     private fun attempt(

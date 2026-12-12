@@ -343,8 +343,9 @@ class AlbumPagerActivity : Activity() {
             val entry = card ?: return
             if (entry.url != url && payload?.pageUrl != url) return
             val fresh = Repository.cached(entry.url) ?: return
+            val changed = fresh.items != payload?.items
             payload = fresh
-            if (fresh.items.isNotEmpty()) {
+            if (changed && fresh.items.isNotEmpty()) {
                 hideState()
                 applyFilter()
             }

@@ -26,6 +26,7 @@ object Repository {
     private const val ALBUM_CACHE_SIZE = 24
     private const val MAX_ITEMS_TO_RESOLVE = 400
     private const val ENGINE_FALLBACK_MS = 30000L
+    private const val MAX_ENGINE_RESOLVE = 24
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -463,6 +464,11 @@ object Repository {
         resolving.remove(url)
         resolved.add(url)
         progress.remove(url)
+        merge(url, found)
+        startEngineVideoPass(url)
+    }
+
+    private fun merge(url: String, found: Map<String, MediaItem>) {
         val current = albums[url] ?: return
         val files = galleryFiles[url].orEmpty()
         val updated = current.items.mapIndexed { index, item ->
@@ -488,6 +494,42 @@ object Repository {
         albums[payload.pageUrl] = payload
         notifyAlbum(url)
         prefetchImages(updated, 12, url)
+    }
+
+    /**
+     * Video pages build the file URL in script, so no static scan can see it. The
+     * hidden engine makes the same requests a browser would, and every media request
+     * it performs is captured - that is the last reliable way to get a video file.
+     */
+    private fun startEngineVideoPass(url: String) {
+        val engine = engine ?: return
+        val current = albums[url] ?: return
+        val pending = current.items
+            .filter { it.provisional && it.kind == KIND_VIDEO && it.page != null }
+            .take(MAX_ENGINE_RESOLVE)
+        if (pending.isEmpty()) return
+        val found = ConcurrentHashMap<String, MediaItem>()
+        val queue = ArrayDeque(pending)
+        CrashGuard.note("video-pass-${pending.size}")
+
+        fun step() {
+            val item = queue.removeFirstOrNull()
+            if (item == null) {
+                if (found.isNotEmpty()) merge(url, found)
+                return
+            }
+            val page = item.page
+            if (page == null) {
+                step()
+                return
+            }
+            engine.request(page, 0, SiteEngine.PRIORITY_HIGH) { result ->
+                val hit = result?.media?.firstOrNull { it.isVideo }
+                if (hit != null) found[page] = hit
+                handler.postDelayed({ step() }, 120)
+            }
+        }
+        step()
     }
 
     private fun notifyAlbum(url: String) {
