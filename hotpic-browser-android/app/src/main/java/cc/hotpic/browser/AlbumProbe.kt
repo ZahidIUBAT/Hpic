@@ -56,7 +56,7 @@ object AlbumProbe {
         text.append("\n== dom ==\n")
         text.append("title: ").append(document.title().take(80)).append('\n')
 
-        for ((label, selector) in SELECTORS) {
+        for (selector in SELECTORS) {
             val found = document.selectFirst(selector) != null
             text.append(selector).append(": ").append(if (found) "yes" else "no").append('\n')
         }
