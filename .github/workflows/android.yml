@@ -191,14 +191,25 @@ jobs:
           KEY_PASSWORD: ${{ steps.signing.outputs.key_password }}
         run: |
           set -euo pipefail
-          gradle --no-daemon --stacktrace \
+          log="$RUNNER_TEMP/gradle.log"
+          set +e
+          gradle --no-daemon --stacktrace --console=plain \
             -PappVersionName="$VERSION_NAME" \
             -PappVersionCode="$VERSION_CODE" \
             -PhotpicKeystoreFile="$KEYSTORE_FILE" \
             -PhotpicKeystorePassword="$KEYSTORE_PASSWORD" \
             -PhotpicKeyAlias="$KEY_ALIAS" \
             -PhotpicKeyPassword="$KEY_PASSWORD" \
-            assembleDebug assembleRelease
+            assembleDebug assembleRelease 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [[ "$status" -ne 0 ]]; then
+            # Logs are not always reachable from outside CI; surface the tail as an
+            # annotation so the failure is visible in the PR checks UI and API.
+            tail -n 120 "$log" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' > "$RUNNER_TEMP/tail.txt"
+            echo "::error::Gradle exited with $status%0A$(cat "$RUNNER_TEMP/tail.txt")"
+            exit "$status"
+          fi
 
       - name: Verify, rename and checksum
         shell: bash

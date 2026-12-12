@@ -6,14 +6,26 @@ plugins {
 // Optional signing setup. GitHub Actions (or a local build) can pass:
 //   -PhotpicKeystoreFile=signing/hotpic-ci-keystore.p12
 //   -PhotpicKeystorePassword=... -PhotpicKeyAlias=... -PhotpicKeyPassword=...
-// When no keystore is supplied the release build falls back to the debug key,
-// which keeps every build installable for personal sideloading.
-val keystorePath = providers.gradleProperty("hotpicKeystoreFile").orNull
-val keystorePassword = providers.gradleProperty("hotpicKeystorePassword").orNull.orEmpty()
-val keyAliasValue = providers.gradleProperty("hotpicKeyAlias").orNull.orEmpty()
-val keyPasswordValue = providers.gradleProperty("hotpicKeyPassword").orNull.let {
-    if (it.isNullOrBlank()) keystorePassword else it
+// When no keystore is supplied the release build uses the bundled sideload key, so
+// consecutive builds keep the same signature and install as updates.
+val customKeystore = providers.gradleProperty("hotpicKeystoreFile").orNull
+val customStorePassword = providers.gradleProperty("hotpicKeystorePassword").orNull.orEmpty()
+val customAlias = providers.gradleProperty("hotpicKeyAlias").orNull.orEmpty()
+val customKeyPassword = providers.gradleProperty("hotpicKeyPassword").orNull.let {
+    if (it.isNullOrBlank()) customStorePassword else it
 }
+
+// Fall back to the bundled sideload key so every local/CI release build is signed
+// with the same certificate and installs as an update over the previous one.
+val signedKeystore = if (customKeystore != null) {
+    rootProject.file(customKeystore)
+} else {
+    rootProject.file("signing/hotpic-ci-keystore.p12")
+}
+val signedStorePassword = if (customKeystore != null) customStorePassword else "hotpicci"
+val signedAlias = if (customKeystore != null) customAlias else "hotpic"
+val signedKeyPassword = if (customKeystore != null) customKeyPassword else "hotpicci"
+val hasSigningKey = signedKeystore.exists()
 
 android {
     namespace = "cc.hotpic.browser"
@@ -28,12 +40,12 @@ android {
     }
 
     signingConfigs {
-        if (keystorePath != null) {
+        if (hasSigningKey) {
             create("hotpic") {
-                storeFile = rootProject.file(keystorePath)
-                storePassword = keystorePassword
-                keyAlias = keyAliasValue
-                keyPassword = keyPasswordValue
+                storeFile = signedKeystore
+                storePassword = signedStorePassword
+                keyAlias = signedAlias
+                keyPassword = signedKeyPassword
             }
         }
     }
@@ -42,11 +54,7 @@ android {
         getByName("release") {
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = if (keystorePath != null) {
-                signingConfigs.getByName("hotpic")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = if (hasSigningKey) signingConfigs.getByName("hotpic") else null
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         getByName("debug") {
