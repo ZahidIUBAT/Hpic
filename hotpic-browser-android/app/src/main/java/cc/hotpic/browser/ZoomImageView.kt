@@ -72,7 +72,7 @@ class ZoomImageView @JvmOverloads constructor(
 
             override fun onScroll(
                 first: MotionEvent?,
-                current: MotionEvent?,
+                current: MotionEvent,
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
