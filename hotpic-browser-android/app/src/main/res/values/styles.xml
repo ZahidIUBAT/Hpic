@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">@color/hp_accent</item>
+        <item name="android:colorPrimary">@color/hp_accent</item>
+        <item name="android:colorPrimaryDark">@color/hp_surface</item>
+        <item name="android:windowBackground">@color/hp_bg</item>
+        <item name="android:statusBarColor">@color/hp_surface</item>
+        <item name="android:navigationBarColor">@color/hp_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:alertDialogTheme">@style/HotPicDialog</item>
+        <item name="android:windowContentTransitions">true</item>
+    </style>
+
+    <style name="AppTheme.Immersive" parent="AppTheme">
+        <item name="android:windowBackground">@color/hp_black</item>
+        <item name="android:statusBarColor">@color/hp_black</item>
+        <item name="android:navigationBarColor">@color/hp_black</item>
+        <item name="android:windowFullscreen">false</item>
+    </style>
+
+    <style name="HotPicDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/hp_accent</item>
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:textColorPrimary">@color/hp_text</item>
+        <item name="android:textColorSecondary">@color/hp_text_dim</item>
+        <item name="android:windowTitleStyle">@style/HotPicDialogTitle</item>
+    </style>
+
+    <style name="HotPicDialogTitle" parent="android:style/TextAppearance.Material.DialogWindowTitle">
+        <item name="android:textColor">@color/hp_text</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <style name="IconButton">
+        <item name="android:layout_width">44dp</item>
+        <item name="android:layout_height">44dp</item>
+        <item name="android:background">@drawable/bg_icon_button</item>
+        <item name="android:scaleType">centerInside</item>
+        <item name="android:padding">10dp</item>
+        <item name="android:tint">@color/hp_text</item>
+    </style>
+
+    <style name="PillButton" parent="android:style/Widget.Material.Button">
+        <item name="android:background">@drawable/bg_pill_primary</item>
+        <item name="android:textColor">@color/hp_white</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingLeft">12dp</item>
+        <item name="android:paddingRight">12dp</item>
+        <item name="android:paddingTop">0dp</item>
+        <item name="android:paddingBottom">0dp</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:insetLeft">0dp</item>
+        <item name="android:insetRight">0dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+    </style>
+
+    <style name="PillButton.Ghost">
+        <item name="android:background">@drawable/bg_pill_ghost</item>
+        <item name="android:textColor">@color/hp_text</item>
+    </style>
+
+    <style name="PillButton.Teal">
+        <item name="android:background">@drawable/bg_pill_teal</item>
+        <item name="android:textColor">@color/hp_black</item>
+    </style>
+
+    <style name="Chip">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">34dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingLeft">14dp</item>
+        <item name="android:paddingRight">14dp</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textColor">@color/hp_text</item>
+        <item name="android:background">@drawable/bg_chip</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+
+    <style name="NavItem">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">52dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:gravity">center</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:background">@drawable/bg_nav_item</item>
+        <item name="android:paddingTop">6dp</item>
+    </style>
+
+</resources>

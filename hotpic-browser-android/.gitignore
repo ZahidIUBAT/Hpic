@@ -1,0 +1,12 @@
+.gradle/
+.idea/
+local.properties
+build/
+**/build/
+*.iml
+*.hprof
+.DS_Store
+captures/
+*.apk
+*.aab
+!signing/*.p12

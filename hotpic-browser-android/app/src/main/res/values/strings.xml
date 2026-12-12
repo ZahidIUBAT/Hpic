@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HotPic Browser</string>
+    <string name="home">Home</string>
+    <string name="album">Album</string>
+    <string name="download">Download</string>
+    <string name="shield">Shield</string>
+    <string name="address_hint">hotpic.cc</string>
+    <string name="open_url">Open HotPic URL</string>
+    <string name="loading">Loading HotPic</string>
+    <string name="filter_on">Pop-ups and ads blocked</string>
+    <string name="album_zip">Download album</string>
+    <string name="full_album">Full album</string>
+    <string name="photos_only">Photos only</string>
+    <string name="videos_only">Videos only</string>
+    <string name="all">All</string>
+    <string name="photos">Photos</string>
+    <string name="videos">Videos</string>
+    <string name="empty_album">Nothing captured yet.\nScroll the album so the page loads its media, then tap Album again.</string>
+    <string name="empty_filter">No files of this type in the album</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="play">Play</string>
+    <string name="view">View</string>
+    <string name="copy_link">Copy link</string>
+    <string name="open_page">Open page</string>
+    <string name="resolve_hd">Resolve full resolution</string>
+    <string name="refresh">Refresh</string>
+    <string name="close">Close</string>
+    <string name="saved_notice">Saving with the system picker</string>
+    <string name="starting_download">Starting download</string>
+    <string name="downloads">Downloads</string>
+    <string name="shield_title">Shield &amp; filters</string>
+    <string name="about_title">About HotPic Browser</string>
+</resources>

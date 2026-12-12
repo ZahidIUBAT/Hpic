@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="hp_bg">#0A0A0E</color>
+    <color name="hp_surface">#121218</color>
+    <color name="hp_surface_high">#1B1B23</color>
+    <color name="hp_stroke">#2A2A35</color>
+    <color name="hp_accent">#FF3B6B</color>
+    <color name="hp_accent_soft">#3A1524</color>
+    <color name="hp_teal">#22D3A6</color>
+    <color name="hp_text">#F4F4F7</color>
+    <color name="hp_text_dim">#9A9AA8</color>
+    <color name="hp_text_faint">#6B6B78</color>
+    <color name="hp_black">#000000</color>
+    <color name="hp_white">#FFFFFF</color>
+    <color name="hp_scrim">#B3000000</color>
+    <color name="hp_transparent">#00000000</color>
+    <color name="hp_icon_bg">#12060B</color>
+    <color name="hp_chip">#1F1F29</color>
+    <color name="hp_chip_selected">#FF3B6B</color>
+</resources>

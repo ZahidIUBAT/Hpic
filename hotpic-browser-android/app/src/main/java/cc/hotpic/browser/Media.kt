@@ -1,0 +1,217 @@
+package cc.hotpic.browser
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+
+const val KIND_IMAGE = "image"
+const val KIND_VIDEO = "video"
+
+private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "bmp", "heic")
+private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mov", "m4v", "mkv", "ts")
+private val STREAM_EXTENSIONS = setOf("m3u8", "mpd")
+
+/** One picture or video inside an album. */
+data class MediaItem(
+    val url: String,
+    val kind: String = KIND_IMAGE,
+    val poster: String? = null,
+    val page: String? = null,
+    val title: String? = null
+) {
+    val isVideo: Boolean get() = kind == KIND_VIDEO
+
+    fun extension(): String {
+        val path = Trust.parse(url)?.path ?: ""
+        val raw = path.substringAfterLast('.', "").lowercase(Locale.US)
+        if (raw.isNotEmpty()) {
+            if (raw == "jpeg") return "jpg"
+            if (IMAGE_EXTENSIONS.contains(raw) || VIDEO_EXTENSIONS.contains(raw) || STREAM_EXTENSIONS.contains(raw)) {
+                return raw
+            }
+        }
+        return if (isVideo) "mp4" else "jpg"
+    }
+
+    fun mimeType(): String {
+        return when (extension()) {
+            "jpg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "avif" -> "image/avif"
+            "bmp" -> "image/bmp"
+            "heic" -> "image/heic"
+            "mp4" -> "video/mp4"
+            "m4v" -> "video/mp4"
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            "ts" -> "video/mp2t"
+            "m3u8" -> "application/vnd.apple.mpegurl"
+            "mpd" -> "application/dash+xml"
+            else -> if (isVideo) "video/mp4" else "image/jpeg"
+        }
+    }
+
+    fun isStreamManifest(): Boolean = STREAM_EXTENSIONS.contains(extension())
+
+    fun thumbUrl(): String? {
+        val candidate = poster
+        if (!candidate.isNullOrBlank() && Trust.isMediaUrl(candidate)) return candidate
+        if (!isVideo && Trust.isMediaUrl(url)) return url
+        return null
+    }
+
+    /** 001_name.jpg style name so the album keeps its original order in a ZIP. */
+    fun suggestedName(position: Int): String {
+        val source = title?.takeIf { it.isNotBlank() } ?: rawName()
+        var stem = sanitizeFileName(source)
+        val dot = stem.lastIndexOf('.')
+        if (dot > 0) stem = stem.substring(0, dot)
+        if (stem.isBlank()) stem = if (isVideo) "video" else "photo"
+        val numbered = String.format(Locale.US, "%03d_%s", position + 1, stem)
+        return (numbered + "." + extension()).take(140)
+    }
+
+    private fun rawName(): String {
+        val uri = Trust.parse(url) ?: return ""
+        val last = uri.lastPathSegment ?: return ""
+        return try {
+            android.net.Uri.decode(last)
+        } catch (error: Exception) {
+            last
+        }
+    }
+
+    fun toJson(): JSONObject {
+        val json = JSONObject()
+        json.put("url", url)
+        json.put("kind", kind)
+        if (!poster.isNullOrBlank()) json.put("poster", poster)
+        if (!page.isNullOrBlank()) json.put("page", page)
+        if (!title.isNullOrBlank()) json.put("title", title)
+        return json
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject?): MediaItem? {
+            if (json == null) return null
+            val url = json.optString("url").trim()
+            if (url.isEmpty()) return null
+            val kind = if (json.optString("kind").equals(KIND_VIDEO, ignoreCase = true)) KIND_VIDEO else KIND_IMAGE
+            val poster = json.optString("poster").takeIf { it.isNotBlank() }
+            val page = json.optString("page").takeIf { it.isNotBlank() }
+            val title = json.optString("title").takeIf { it.isNotBlank() }
+            return MediaItem(url = url, kind = kind, poster = poster, page = page, title = title)
+        }
+
+        fun listFromJson(array: JSONArray?): List<MediaItem> {
+            if (array == null) return emptyList()
+            val items = ArrayList<MediaItem>()
+            var index = 0
+            while (index < array.length() && items.size < 2000) {
+                val item = fromJson(array.optJSONObject(index))
+                if (item != null) items.add(item)
+                index++
+            }
+            return items
+        }
+    }
+}
+
+/** Everything the gallery needs to know about the page it was opened from. */
+data class AlbumPayload(
+    val title: String,
+    val pageUrl: String,
+    val items: List<MediaItem>
+) {
+    fun toJson(): JSONObject {
+        val array = JSONArray()
+        for (item in items) array.put(item.toJson())
+        return JSONObject()
+            .put("title", title)
+            .put("pageUrl", pageUrl)
+            .put("items", array)
+    }
+}
+
+/** Hand-off object between activities; avoids putting megabytes into an Intent. */
+object AlbumBus {
+    var pending: AlbumPayload? = null
+    var last: AlbumPayload? = null
+    var viewerItems: List<MediaItem> = emptyList()
+    var viewerIndex: Int = 0
+}
+
+object MediaMerge {
+
+    private val sizeSuffix = Regex("[-_](?:\\d{2,4})x(?:\\d{2,4})(?=\\.[a-z0-9]{2,5}$)", RegexOption.IGNORE_CASE)
+    private val thumbMarker = Regex("(?:thumb|thumbnail|small|tiny|preview|lowres|watermark)", RegexOption.IGNORE_CASE)
+    private val variantMarker = Regex("[-_](?:thumb|thumbnail|small|tiny|preview|lowres)(?=[-_.])", RegexOption.IGNORE_CASE)
+
+    /**
+     * Combines media found in the page (DOM/JSON-LD) with media the WebView
+     * actually requested. The first list wins when both describe the same file.
+     */
+    fun merge(primary: List<MediaItem>, extra: List<MediaItem>): List<MediaItem> {
+        val merged = LinkedHashMap<String, Pair<MediaItem, Int>>()
+        for (item in primary) add(merged, item)
+        for (item in extra) add(merged, item)
+        return merged.values.map { it.first }
+    }
+
+    private fun add(target: LinkedHashMap<String, Pair<MediaItem, Int>>, item: MediaItem) {
+        if (!Trust.isMediaUrl(item.url)) return
+        if (item.url.length > 2048) return
+        val key = keyOf(item)
+        val score = scoreOf(item)
+        val existing = target[key]
+        if (existing == null || score > existing.second) {
+            val poster = item.poster ?: existing?.first?.poster
+            val page = item.page ?: existing?.first?.page
+            val title = item.title ?: existing?.first?.title
+            target[key] = Pair(item.copy(poster = poster, page = page, title = title), maxOf(score, existing?.second ?: score))
+        }
+    }
+
+    private fun keyOf(item: MediaItem): String {
+        val path = Trust.parse(item.url)?.path ?: item.url
+        var name = path.substringAfterLast('/', path).lowercase(Locale.US)
+        name = sizeSuffix.replace(name, "")
+        name = variantMarker.replace(name, "")
+        return item.kind + "|" + name
+    }
+
+    private fun scoreOf(item: MediaItem): Int {
+        var score = 0
+        if (!item.page.isNullOrBlank()) score += 4
+        if (!item.poster.isNullOrBlank()) score += 2
+        val path = Trust.parse(item.url)?.path.orEmpty()
+        if (path.startsWith("/uploads/")) score += 3
+        if (thumbMarker.containsMatchIn(path)) score -= 5
+        if (item.url.startsWith("https://")) score += 1
+        return score
+    }
+}
+
+fun sanitizeFileName(input: String): String {
+    val cleaned = input
+        .replace(Regex("[\\\\/:*?\"<>|\\r\\n\\t]"), "_")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .trimEnd('.')
+    return cleaned.take(90)
+}
+
+/** Best-effort media kind from the URL extension (images and videos only). */
+fun detectMediaKind(url: String): String? {
+    if (!Trust.isMediaUrl(url)) return null
+    val path = Trust.parse(url)?.path?.lowercase(Locale.US) ?: return null
+    val ext = path.substringAfterLast('.', "")
+    return when (ext) {
+        "jpg", "jpeg", "png", "webp", "gif", "avif", "bmp", "heic" -> KIND_IMAGE
+        "mp4", "webm", "mov", "m4v", "mkv", "ts", "m3u8", "mpd" -> KIND_VIDEO
+        else -> null
+    }
+}

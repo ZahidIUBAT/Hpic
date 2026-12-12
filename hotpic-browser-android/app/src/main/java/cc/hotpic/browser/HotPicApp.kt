@@ -1,0 +1,61 @@
+package cc.hotpic.browser
+
+import android.app.Application
+import android.webkit.WebSettings
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+class HotPicApp : Application(), ImageLoaderFactory {
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
+    /** Same UA the WebView uses, so image CDNs treat us like the browser. */
+    val userAgent: String by lazy {
+        val base = try {
+            WebSettings.getDefaultUserAgent(this)
+        } catch (error: Throwable) {
+            "Mozilla/5.0 (Linux; Android)"
+        }
+        "$base HotPicBrowser/${BuildConfig.VERSION_NAME}"
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header("Referer", Trust.HOME_URL)
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
+                    .build()
+                chain.proceed(request)
+            }
+            .build()
+
+        return ImageLoader.Builder(this)
+            .okHttpClient(client)
+            .crossfade(true)
+            .build()
+    }
+
+    companion object {
+        @Volatile
+        var instance: HotPicApp? = null
+
+        fun userAgentOf(context: android.content.Context): String {
+            instance?.let { return it.userAgent }
+            return try {
+                WebSettings.getDefaultUserAgent(context)
+            } catch (error: Throwable) {
+                "Mozilla/5.0 (Linux; Android)"
+            }
+        }
+    }
+}

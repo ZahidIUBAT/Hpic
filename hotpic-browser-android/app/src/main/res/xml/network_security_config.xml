@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Everything is HTTPS-only, except the HotPic origins themselves in case a
+         mirror still serves plain HTTP for a legacy asset. -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">hotpic.cc</domain>
+        <domain includeSubdomains="true">hotpic3.cc</domain>
+        <domain includeSubdomains="true">kiwi99.space</domain>
+    </domain-config>
+</network-security-config>
