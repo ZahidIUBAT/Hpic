@@ -62,7 +62,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.1.3-release.apk` from
+1. Grab `HotPicBrowser-1.1.4-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
@@ -110,6 +110,8 @@ inputs.
 `.github/workflows/android.yml` runs on pushes to `main`, pull requests, `v*` tags and
 manual dispatch:
 
+* **layout check** — `tools/check-layouts.py` fails the build if a layout view has no
+  usable `layout_width`/`layout_height` (a missing one killed 1.1.0–1.1.3 at launch).
 * **js-tests** — jsdom suite for the page engine (`tools/extractor-test`), covering an
   album page, a home/list page and the scroll helper.
 * **build** — resolves the version, sets up JDK 17 + Gradle 8.9 + Android SDK 35,

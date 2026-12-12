@@ -66,6 +66,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Check layout parameters
+        shell: bash
+        run: python3 tools/check-layouts.py
+
       - name: Resolve version
         id: version
         shell: bash

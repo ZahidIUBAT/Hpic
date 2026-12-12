@@ -16,6 +16,8 @@
         <ImageView
             android:id="@+id/btnBack"
             style="@style/IconButton"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
             android:contentDescription="@string/back"
             android:src="@drawable/ic_back" />
 
@@ -32,6 +34,8 @@
         <ImageView
             android:id="@+id/btnFolder"
             style="@style/IconButton"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
             android:contentDescription="@string/open_folder"
             android:src="@drawable/ic_folder" />
     </LinearLayout>

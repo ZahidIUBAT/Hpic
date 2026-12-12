@@ -36,51 +36,34 @@ class HomeActivity : Activity() {
 
     private var loadingMore = false
     private var loadingFeed = false
-    private var showingCrash = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashGuard.note("home-create")
-        // If the last run died, show why right here: never finish() from onCreate,
-        // because the destroy path would run without any view being set up.
-        val previous = CrashGuard.takeUnseenReport(this)
-        if (previous != null) {
-            showCrashScreen(previous)
+        // The report lives in its own activity: the home view may have failed to
+        // inflate, and this activity must never call setContentView twice.
+        if (CrashGuard.takeUnseenReport(this) != null) {
+            openCrashScreen()
             return
         }
-        startSafely()
-    }
-
-    private fun startSafely() {
         try {
             startUi()
         } catch (error: Throwable) {
             CrashGuard.report(this, error)
-            showCrashScreen(CrashGuard.lastReport(this) ?: android.util.Log.getStackTraceString(error))
+            openCrashScreen()
         }
     }
 
-    /** Full-screen report with Copy / Try again, drawn inside this activity. */
-    private fun showCrashScreen(report: String) {
-        showingCrash = true
-        setContentView(R.layout.activity_crash)
-        findViewById<TextView>(R.id.report).text = report
-        findViewById<Button>(R.id.btnCopy).setOnClickListener {
-            val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                as android.content.ClipboardManager
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("HotPic crash", report))
-            toast("Report copied")
+    private fun openCrashScreen() {
+        try {
+            startActivity(Intent(this, CrashActivity::class.java))
+        } catch (ignored: Throwable) {
+            // Nothing else to try; at least the report is on disk.
         }
-        val retry = View.OnClickListener {
-            CrashGuard.clear(this)
-            startSafely()
-        }
-        findViewById<Button>(R.id.btnRetry).setOnClickListener(retry)
-        findViewById<Button>(R.id.btnClose).setOnClickListener(retry)
+        finish()
     }
 
     private fun startUi() {
-        showingCrash = false
         CrashGuard.note("home-layout")
         setContentView(R.layout.activity_home)
         CrashGuard.note("engine-init")
@@ -164,7 +147,7 @@ class HomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (showingCrash || !::feedView.isInitialized) return
+        if (!::feedView.isInitialized) return
         Repository.host(findViewById(R.id.engineHost))
         updateBlockChip()
         if (Repository.feed.isNotEmpty() && adapter.itemCount == 0) {
