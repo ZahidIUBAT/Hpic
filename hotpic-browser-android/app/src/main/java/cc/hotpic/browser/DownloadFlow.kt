@@ -44,6 +44,12 @@ object DownloadFlow {
     }
 
     fun startSingle(activity: Activity, item: MediaItem) {
+        if (item.isStreamManifest()) {
+            // HLS/DASH playlists are playable streams, not files: saving them would
+            // only produce a text playlist instead of a video.
+            activity.toast("Streaming video plays in the built-in player")
+            return
+        }
         singleItem = item
         singleReferer = item.page?.takeIf { Trust.isSiteUrl(it) } ?: Trust.HOME_URL
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {

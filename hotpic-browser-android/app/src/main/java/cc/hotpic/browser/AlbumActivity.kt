@@ -170,6 +170,7 @@ class AlbumActivity : Activity() {
             append(plural(baseItems.size, "file", "files"))
         }
 
+        albumLoading.visibility = View.GONE
         if (visible.isEmpty()) {
             albumEmpty.visibility = View.VISIBLE
             albumEmptyText.text = if (baseItems.isEmpty()) {
