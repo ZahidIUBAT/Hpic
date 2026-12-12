@@ -206,7 +206,12 @@ jobs:
           if [[ "$status" -ne 0 ]]; then
             # Logs are not always reachable from outside CI; surface the tail as an
             # annotation so the failure is visible in the PR checks UI and API.
-            tail -n 120 "$log" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' > "$RUNNER_TEMP/tail.txt"
+            {
+              echo "== compiler errors =="
+              grep -E '^e: |error:|Error:|error\[|Execution failed for task' "$log" | head -50
+              echo "== what went wrong =="
+              awk '/What went wrong/{flag=1} flag{print} /^\* Try:/{flag=0}' "$log" | head -40
+            } | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' > "$RUNNER_TEMP/tail.txt"
             echo "::error::Gradle exited with $status%0A$(cat "$RUNNER_TEMP/tail.txt")"
             exit "$status"
           fi
