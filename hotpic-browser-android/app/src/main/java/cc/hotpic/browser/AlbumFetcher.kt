@@ -145,15 +145,18 @@ object AlbumFetcher {
     }
 
     private val ITEM_ROUTE = Regex(
-        "^https?://[^/]+/(?:i|x|v|image|photo|picture|video|watch|post|pic|view)/[A-Za-z0-9_-]{2,}",
+        """^https?://[^/]+/(?:i|x|v|image|photo|picture|video|watch|post|pic|view)/[A-Za-z0-9_-]{2,}""",
         RegexOption.IGNORE_CASE
     )
-    private val VIDEO_ROUTE = Regex("^https?://[^/]+/(?:v|video|videos|watch)/", RegexOption.IGNORE_CASE)
+    private val VIDEO_ROUTE = Regex("""^https?://[^/]+/(?:v|video|videos|watch)/""", RegexOption.IGNORE_CASE)
     private val CONTENT_URL = Regex(
         "\"(?:contentUrl|contentURL|url)\"\\s*:\\s*\"([^\"]+)\"",
         RegexOption.IGNORE_CASE
     )
-    private val EXTENSION = Regex("\\.(?:jpe?g|png|webp|gif|avif|mp4|webm|mov|m3u8)(?:[?#]|$)", RegexOption.IGNORE_CASE)
+    private val EXTENSION = Regex(
+        """\.(?:jpe?g|png|webp|gif|avif|mp4|webm|mov|m3u8)(?:[?#]|$)""",
+        RegexOption.IGNORE_CASE
+    )
     private const val MAX_LINKS = 1500
     private const val MAX_MEDIA = 400
 }

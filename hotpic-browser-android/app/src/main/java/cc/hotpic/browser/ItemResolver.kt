@@ -17,6 +17,15 @@ object ItemResolver {
 
     fun resolve(itemUrl: String, referer: String): MediaItem? {
         if (!Trust.isSiteUrl(itemUrl)) return null
+        return try {
+            resolveUnsafe(itemUrl, referer)
+        } catch (error: Throwable) {
+            ResolveLog.note(itemUrl, "crash: ${error.javaClass.simpleName}")
+            null
+        }
+    }
+
+    private fun resolveUnsafe(itemUrl: String, referer: String): MediaItem? {
         val result = Http.get(itemUrl, referer)
         if (result == null) {
             ResolveLog.note(itemUrl, "no answer")
@@ -145,20 +154,17 @@ object ItemResolver {
     private val LAZY_ATTRIBUTES = listOf(
         "src", "data-src", "data-original", "data-full", "data-large", "data-image", "data-url"
     )
-    private val VIDEO_ROUTE = Regex("^https?://[^/]+/v(?:ideo)?/", RegexOption.IGNORE_CASE)
-    private val DATA_ATTRIBUTES = listOf(
-        "data-media", "data-file", "data-video", "data-mp4", "data-hls", "data-source", "content"
-    )
-    private val MEDIA_EXTENSION = Regex("\\.(?:mp4|m3u8|webm|mov)(?:[?#]|$)", RegexOption.IGNORE_CASE)
-    // Absolute or protocol-relative media URLs quoted inside inline scripts.
+    private val VIDEO_ROUTE = Regex("""^https?://[^/]+/v(?:ideo)?/""", RegexOption.IGNORE_CASE)
+    private val MEDIA_EXTENSION = Regex("""\.(?:mp4|m3u8|webm|mov)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
+    /** Absolute or protocol-relative media URL quoted inside an inline script. */
     private val MEDIA_URL = Regex(
-        "(?:https?:)?//[^\"'\\s<>]+?\\.(?:mp4|m3u8|webm|mov)(?:\\?[^\"'\\s<>]*)?",
+        """((?:https?:)?//[^"'\s<>]+?\.(?:mp4|m3u8|webm|mov)(?:\?[^"'\s<>]*)?)""",
         RegexOption.IGNORE_CASE
     )
-    private val HAS_EXTENSION = Regex("\\.[a-z0-9]{2,5}(?:[?#]|$)", RegexOption.IGNORE_CASE)
-    private val THUMB_PATH = Regex("/thumb(?:nail)?s?/", RegexOption.IGNORE_CASE)
+    private val HAS_EXTENSION = Regex("""\.[a-z0-9]{2,5}(?:[?#]|$)""", RegexOption.IGNORE_CASE)
+    private val THUMB_PATH = Regex("""/thumb(?:nail)?s?/""", RegexOption.IGNORE_CASE)
     private val JUNK_PATH = Regex(
-        "/(?:static|assets|theme|themes|logo|logos|icon|icons|avatar|avatars|emoji|smilies|banner|sponsor|ads?)/",
+        """/(?:static|assets|theme|themes|logo|logos|icon|icons|avatar|avatars|emoji|smilies|banner|sponsor|ads?)/""",
         RegexOption.IGNORE_CASE
     )
     private val CONTENT_URL = Regex(

@@ -437,13 +437,23 @@ object Repository {
         for (target in targets) {
             val pageUrl = target.page ?: continue
             resolver.execute {
-                val item = ItemResolver.resolve(pageUrl, url)
+                // A parsing fault on one page must never take the app down.
+                val item = try {
+                    ItemResolver.resolve(pageUrl, url)
+                } catch (error: Throwable) {
+                    ResolveLog.note(pageUrl, "crash: ${error.javaClass.simpleName}")
+                    null
+                }
                 if (item != null) found[pageUrl] = item
                 val count = done.incrementAndGet()
                 handler.post {
-                    progress[url] = count to total
-                    if (count == total || count % 6 == 0) notifyAlbum(url)
-                    if (count >= total) finishResolving(url, found)
+                    try {
+                        progress[url] = count to total
+                        if (count == total || count % 6 == 0) notifyAlbum(url)
+                        if (count >= total) finishResolving(url, found)
+                    } catch (error: Throwable) {
+                        CrashGuard.note("album-update-${error.javaClass.simpleName}")
+                    }
                 }
             }
         }

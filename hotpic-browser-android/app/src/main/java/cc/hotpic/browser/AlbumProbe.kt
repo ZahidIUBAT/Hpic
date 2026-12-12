@@ -106,7 +106,7 @@ object AlbumProbe {
     }
 
     private fun compact(raw: String): String {
-        return raw.replace(Regex("\\s+"), " ").trim()
+        return raw.replace(WHITESPACE, " ").trim()
     }
 
     private val SELECTORS = listOf(
@@ -125,9 +125,16 @@ object AlbumProbe {
     )
 
     private val ITEM_ROUTE = Regex(
-        "^https?://[^/]+/(?:i|x|v|image|photo|picture|video|watch|post|pic|view)/[A-Za-z0-9_-]{2,}",
+        """^https?://[^/]+/(?:i|x|v|image|photo|picture|video|watch|post|pic|view)/[A-Za-z0-9_-]{2,}""",
         RegexOption.IGNORE_CASE
     )
-    private val URL_PATTERN = Regex("\"(?:contentUrl|contentURL|url)\"\\s*:\\s*\"([^\"]+)\"")
-    private val EXTENSION = Regex("\\.(?:jpe?g|png|webp|gif|avif|mp4|webm|m3u8)(?:[?#]|$)", RegexOption.IGNORE_CASE)
+    private val URL_PATTERN = Regex(
+        "\"(?:contentUrl|contentURL|url)\"\\s*:\\s*\"([^\"]+)\"",
+        RegexOption.IGNORE_CASE
+    )
+    private val WHITESPACE = Regex("""\s+""")
+    private val EXTENSION = Regex(
+        """\.(?:jpe?g|png|webp|gif|avif|mp4|webm|m3u8)(?:[?#]|$)""",
+        RegexOption.IGNORE_CASE
+    )
 }
