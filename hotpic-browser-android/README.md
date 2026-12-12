@@ -1,58 +1,67 @@
-# HotPic Browser — Android client
+# HotPic — Android client
 
-Native Android app (Kotlin, no Compose) that turns HotPic album pages into a clean
-gallery, a downloader and a video player. See the [repository README](../README.md) for
-features and installation.
+Native Android app (Kotlin, no Compose) that reads hotpic.cc with a hidden engine and
+draws everything itself: album feed, album pages, player, downloads. See the
+[repository README](../README.md) for features and installation.
 
 ## Architecture in one minute
 
 ```
-                 ┌──────────────────────────────────────────┐
- Album page ───▶ │ MainActivity (WebView)                    │
-                 │  • document-start guard + extractor JS    │
-                 │  • AdBlocker / Trust request policy       │
-                 │  • records every media request            │
-                 └───────────────┬──────────────────────────┘
-                                 │  HotPicNative.post(json)
-                    (DOM + JSON-LD + captured requests)
-                                 ▼
-                 ┌──────────────────────────────────────────┐
-                 │ AlbumBus → AlbumActivity                  │
-                 │  • grid, All / Photos / Videos filters    │
-                 │  • Full / Photos / Videos ZIP             │
-                 │  • long-press: save, copy, resolve HD     │
-                 └──────┬─────────────────────┬──────────────┘
-                        │                     │
-              ViewerActivity          DownloadFlow → SAF
-       (ZoomImageView / Media3)              │
-                                    DownloadService (foreground)
+                 ┌───────────────────────────────────────────────┐
+   hotpic.cc ───▶│ SiteEngine (hidden WebView, never rendered)    │
+                 │  • document-start guard + page introspection   │
+                 │  • AdBlocker / Trust request policy            │
+                 │  • scroll harvesting for lazy/infinite lists   │
+                 └──────────────────┬────────────────────────────┘
+                                    │  __hotpicPage() -> JSON
+                                    ▼
+                 ┌───────────────────────────────────────────────┐
+                 │ Repository (main thread)                       │
+                 │  • home feed (AlbumCard list)                  │
+                 │  • album LRU + neighbour prefetching           │
+                 │  • thumbnail prefetch through Coil             │
+                 └──────┬───────────────────────┬─────────────────┘
+                        │                       │
+             HomeActivity               AlbumPagerActivity
+        (RecyclerView cover grid)   (ViewPager-style horizontal pager)
+                        │                       │
+                        │            ReaderActivity (photos + Media3)
+                        │                       │
+                DownloadsActivity ◀── DownloadStore ── DownloadService (per-file)
 ```
 
-* **`MainActivity`** is the only place that touches the network through a WebView. It
-  hands `AlbumPayload` objects to the gallery through the in-process `AlbumBus` so no
-  activity transaction ever carries megabytes of JSON.
-* **`hotpic-extract.js`** runs inside the page (top frame only, HotPic hosts only) and
-  posts a validated-by-construction payload to the `HotPicNative` bridge. Kotlin
-  re-validates every host with `Trust` before anything is shown or downloaded.
-* **`hotpic-guard.js`** is registered with `WebViewCompat.addDocumentStartJavaScript`, so
-  the pop-up stubs and CSS ad filter exist before the page's first script. When the
-  WebView does not support document-start scripts, both assets are injected on
-  `onPageStarted` instead.
-* **`DownloadService`** is a `dataSync` foreground service: six connections, HTTP Range
-  for videos, streamed to cache, store-only ZIP, cancel action.
-* **`ViewerActivity`** uses Media3/ExoPlayer for video (MP4/WebM/HLS/DASH) and a
-  hand-written `ZoomImageView` for photos.
+* **`SiteEngine`** is the only component that loads a web page, and it is never visible.
+  Its WebView is moved into a hidden host view of whichever screen is in front, because
+  layout-sensitive page scripts (lazy images, scroll handlers) need a real window. It
+  executes `hotpic-page.js` on every page and returns JSON; navigation is limited to
+  HotPic hosts and every request passes `AdBlocker`.
+* **`hotpic-page.js`** collects album cards (cover, title, count), the site's own nav
+  links, media (JSON-LD, DOM attributes, CSS backgrounds, inline JSON, meta/preload) and
+  item-page links, and merges thumbnail variants. `__hotpicScroll()` drives lazy loading.
+  `tools/extractor-test` covers it off-device.
+* **`Repository`** keeps the feed, an access-ordered album cache and in-flight request
+  sharing. `prefetchAround(index)` warms the neighbours so a swipe usually paints
+  instantly; Coil gets the first thumbnails ahead of time.
+* **`ReaderActivity`** owns a single ExoPlayer built with a
+  `DefaultHttpDataSource` carrying the HotPic `Referer`/UA (the CDN rejects bare
+  requests), and a `ZoomImageView` per photo page with pinch, double-tap and swipe-down.
+  `GestureOverlay` handles tap/double-tap/seek/brightness/volume on video.
+* **`DownloadService`** writes one file per item into `Download/HotPic/<album>/`
+  (MediaStore on Android 10+, plain folder before that), three workers in parallel, with
+  progress and cancellation; `DownloadStore` broadcasts its state to the Downloads screen.
+* **`BrowserActivity`** is a locked-down site view for pages without a native screen.
 
 ## Security / privacy model
 
 * Pages: only `*.hotpic.cc`, `*.hotpic3.cc`, `*.hotpic.com/.net`, `*.kiwi99.space`
   (`Trust.isSiteHost`). Everything else is cancelled at navigation time.
 * Media: HTTPS only, same host family, plus CDN hosts that actually served media during
-  this session and are not on the blocklist.
-* No file:// or content:// access for the WebView, no third-party cookies, mixed content
-  blocked, geolocation/camera/mic prompts denied.
-* The JS bridge exposes exactly one method (`post(String)`); it can only open the gallery
-  and never reads or writes files.
+  this session and are not on the blocklist. Every media request carries an app-supplied
+  referer and user agent.
+* No file:// or content:// access for the WebViews, no third-party cookies, mixed content
+  blocked, geolocation/camera/mic prompts denied, JS dialogs auto-dismissed.
+* The engine's JS bridge is a single no-op `post(String)`; the app reads page data by
+  evaluating its own script, not by trusting page callbacks.
 * Nothing is stored except the app's own cache while a download is in progress, and no
   credentials or login state are persisted by the app itself.
 
@@ -63,21 +72,22 @@ gradle assembleDebug
 gradle assembleRelease \
   -PhotpicKeystoreFile=signing/hotpic-ci-keystore.p12 \
   -PhotpicKeystorePassword=hotpicci -PhotpicKeyAlias=hotpic -PhotpicKeyPassword=hotpicci \
-  -PappVersionName=1.0.0 -PappVersionCode=1
+  -PappVersionName=1.1.0 -PappVersionCode=2
 ```
 
 * JDK 17, Gradle 8.9, Android SDK 35 (`platforms;android-35`, `build-tools;35.0.0`).
 * Release falls back to the debug signing key when no keystore property is supplied, so a
   local release build always installs.
-* `isMinifyEnabled` is false on purpose: the JavaScript bridge is reflection-based and
-  Media3/Coil are happier unshrunk. If you enable R8, keep the rules in
-  `app/proguard-rules.pro`.
+* `isMinifyEnabled` is false on purpose: JavaScript evaluation and Media3/Coil are happier
+  unshrunk. If you enable R8, keep the rules in `app/proguard-rules.pro`.
 * Version: `BUILD_VERSION.txt` (line 1 = `versionName`, line 2 = `versionCode`), overridable
   with `-PappVersionName` / `-PappVersionCode`.
+* Dependencies: AndroidX core/webkit/recyclerview/viewpager2/swiperefreshlayout, OkHttp,
+  Coil, Media3 (exoplayer, exoplayer-hls, ui).
 
 ## Testing
 
-The extractor is the only piece that can run off-device:
+The page engine is the only piece that can run off-device:
 
 ```bash
 cd ../tools/extractor-test
@@ -85,8 +95,11 @@ npm install
 node run.js
 ```
 
-`fixtures/album.html` is a synthetic album page covering JSON-LD, `data-*`, CSS
-backgrounds, inline JSON with escaped slashes, HLS manifests, thumbnails and junk images.
+* `fixtures/album.html` — synthetic album page: JSON-LD, `data-*`, CSS backgrounds,
+  inline JSON with escaped slashes, HLS manifest, OG image, thumbnails and junk images.
+* `fixtures/list.html` — synthetic home page: album cards (dedupe by URL, cover from
+  `src`/`data-src`, counts) and the site nav.
+
 CI runs this suite before building.
 
 ## Known device notes
@@ -94,6 +107,7 @@ CI runs this suite before building.
 * **Xiaomi / MIUI, Samsung One UI**: set battery usage to *Unrestricted* and allow
   autostart, otherwise long downloads can be frozen when the app leaves the foreground.
 * Android 13+ asks for notification permission; it is only needed for download progress.
+* Android 9 and older ask for storage permission once, before the first download.
 * The app is sideload-only (`cc.hotpic.browser`), so "Install unknown apps" must be
   allowed for whatever app opens the APK.
 

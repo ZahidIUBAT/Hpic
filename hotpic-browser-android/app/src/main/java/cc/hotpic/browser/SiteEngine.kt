@@ -274,7 +274,11 @@ class SiteEngine(val webView: WebView) {
         val keys = json.keys()
         while (keys.hasNext()) {
             val key = keys.next()
-            val url = json.optString(key)
+            val url = when (val value = json.opt(key)) {
+                is JSONObject -> value.optString("url")
+                is String -> value
+                else -> ""
+            }
             if (Trust.isSiteUrl(url)) out[key] = url
         }
         return out

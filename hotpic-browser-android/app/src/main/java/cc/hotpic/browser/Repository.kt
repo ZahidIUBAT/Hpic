@@ -123,7 +123,7 @@ object Repository {
                     feedLoading = false
                     callback(true, null)
                 } else {
-                    val next = home.nav["albums"] ?: home.nav["all"] ?: home.nav["latest"]
+                    val next = albumListLink(home.nav)
                     if (next == null) {
                         feedLoading = false
                         feedError = "No albums found on the home page."
@@ -162,6 +162,17 @@ object Repository {
         } else {
             engine.request(feedUrl, feedScrolls, SiteEngine.PRIORITY_HIGH, onPage)
         }
+    }
+
+    /** The site's own link to the full album list, under whatever name it uses. */
+    private fun albumListLink(nav: Map<String, String>): String? {
+        val preferred = listOf(
+            "albums", "album", "all", "latest", "recent", "new", "gallery", "popular", "explore"
+        )
+        for (key in preferred) {
+            nav[key]?.let { return it }
+        }
+        return nav.entries.firstOrNull { it.key.contains("album") }?.value
     }
 
     private fun install(cards: List<AlbumCard>, title: String, url: String, links: Map<String, String>) {
