@@ -249,7 +249,7 @@ class DownloadService : Service() {
                         if (now - lastUpdate > 300) {
                             lastUpdate = now
                             DownloadStore.progress(item.url, written, length)
-                            noteBytes(read)
+                            noteBytes(read.toLong())
                         }
                     }
                 }

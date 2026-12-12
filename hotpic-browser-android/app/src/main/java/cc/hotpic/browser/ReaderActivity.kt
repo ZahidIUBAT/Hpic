@@ -323,7 +323,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         val built = player
         val playing = built?.isPlaying == true
         btnPlay.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
-        val holder = pager.findViewHolderForAdapterPosition(index)
+        val holder = (pager.getChildAt(0) as? RecyclerView)?.findViewHolderForAdapterPosition(index)
         if (holder is VideoHolder) holder.setPlaying(playing)
     }
 
@@ -440,7 +440,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     override fun onDoubleTap(x: Float) {
         val built = player ?: return
         if (!isVideoAt(index)) return
-        val delta = if (x < width / 2f) -10000 else 10000
+        val delta = if (x < pager.width / 2f) -10000 else 10000
         val target = (built.currentPosition + delta).coerceIn(0, built.duration.coerceAtLeast(0))
         built.seekTo(target)
         showHud(if (delta < 0) "« 10s" else "10s »")
@@ -519,24 +519,13 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         fun bind(item: MediaItem) {
             photo.onTap = { toggleChrome() }
             photo.onDismiss = { finish() }
-            photo.setImageDrawable(null)
             val request = ImageRequest.Builder(this@ReaderActivity)
                 .data(item.url)
                 .addHeader("Referer", AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL })
+                .target(photo)
                 .crossfade(180)
                 .build()
-            loading.visibility = View.VISIBLE
-            this@ReaderActivity.imageLoader.enqueue(
-                request,
-                onSuccess = { result ->
-                    photo.setImageDrawable(result.drawable)
-                    loading.visibility = View.GONE
-                },
-                onError = {
-                    loading.visibility = View.GONE
-                    toast("This picture couldn't be loaded")
-                }
-            )
+            this@ReaderActivity.imageLoader.enqueue(request)
         }
 
         fun clear() {
