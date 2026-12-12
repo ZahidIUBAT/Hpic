@@ -155,6 +155,11 @@ object Thumbs {
             ImageLog.fail(url, "not a media host")
             return null
         }
+        val diskKey = "thumb:$url"
+        DiskCache.readBytes(diskKey)?.let { bytes ->
+            val cached = decode(bytes, sizePx)
+            if (cached != null) return cached
+        }
         val response = try {
             Http.imageClient.newCall(Http.imageRequest(url, referer)).execute()
         } catch (error: Throwable) {
@@ -184,6 +189,7 @@ object Thumbs {
                 return null
             }
             val bitmap = decode(bytes, sizePx)
+            if (bitmap != null) DiskCache.writeBytes(diskKey, bytes)
             if (bitmap == null) {
                 ImageLog.fail(url, "decode ${bytes.size}b ${type.take(16)}")
             } else {

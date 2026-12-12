@@ -357,22 +357,17 @@ class HomeActivity : Activity() {
         }
     }
 
-    /** Every navigation link the site offers, in one list. */
+    /** Opens the native Browse screen: every section the site exposes. */
     private fun showCategories() {
-        val links = Repository.nav.entries.toList()
-        if (links.isEmpty()) {
-            toast("The site did not expose any categories")
-            return
-        }
-        val labels = links.map { it.key.replaceFirstChar { c -> c.uppercase() } }.toTypedArray()
-        AlertDialog.Builder(this, R.style.HotPicDialog)
-            .setTitle("Categories")
-            .setItems(labels) { _, which ->
-                val entry = links[which]
-                openNav(entry.key, entry.value)
-            }
-            .setNegativeButton(R.string.close, null)
-            .show()
+        startActivityForResult(Intent(this, BrowseActivity::class.java), REQUEST_BROWSE)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_BROWSE) return
+        if (resultCode != RESULT_OK) return
+        val url = data?.getStringExtra(BrowseActivity.EXTRA_URL) ?: return
+        openNav(url.substringAfter("hotpic.cc").trim('/').ifBlank { "Browse" }, url)
     }
 
     private fun showDiagnostics() {
@@ -435,3 +430,5 @@ class HomeActivity : Activity() {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
     }
 }
+
+private const val REQUEST_BROWSE = 41

@@ -57,6 +57,11 @@
             android:theme="@style/AppTheme.Immersive" />
 
         <activity
+            android:name=".BrowseActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <activity
             android:name=".CrashActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />

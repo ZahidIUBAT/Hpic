@@ -69,6 +69,9 @@ object Repository {
     private val progress = HashMap<String, Pair<Int, Int>>()
     private val albumListeners = CopyOnWriteArrayList<(String) -> Unit>()
     private val galleryFiles = HashMap<String, List<String>>()
+    /** Search route learned from the site's own form, filled lazily. */
+    @Volatile
+    private var searchTemplate: String? = null
 
     fun init(context: Context) {
         if (engine != null) return
@@ -224,9 +227,36 @@ object Repository {
         feed.clear()
         merge(cards)
         prefetchCovers()
+        prefetchAlbums()
+        if (searchTemplate == null) resolver.execute { rememberSearchTemplate() }
         if (title.isNotBlank()) feedTitle = title
         feedUrl = if (url.isNotBlank()) url else Trust.HOME_URL
         nav = links
+    }
+
+    /** Fetches the first few albums in the background: opening them then costs nothing. */
+    private fun prefetchAlbums(limit: Int = 3) {
+        val targets = feed.take(limit).map { it.url }.filter { !albums.containsKey(it) }
+        val referer = feedUrl
+        for (url in targets) {
+            if (!prefetching.add(url)) continue
+            resolver.execute {
+                val fetched = try {
+                    AlbumFetcher.fetch(url, referer)
+                } catch (error: Throwable) {
+                    null
+                }
+                handler.post {
+                    prefetching.remove(url)
+                    if (fetched == null || albums.containsKey(url)) return@post
+                    val payload = payloadFrom(url, fetched)
+                    if (payload.items.isEmpty()) return@post
+                    albums[url] = payload
+                    AlbumCache.write(payload)
+                    prefetchImages(payload.items, 18, url)
+                }
+            }
+        }
     }
 
     /** Warms the first screenful of covers so the grid paints as it scrolls in. */
@@ -240,10 +270,12 @@ object Repository {
     }
 
     /**
-     * Runs the site's own search and installs the result as the feed.
+     * Runs a search and installs the result as the feed.
      *
-     * The action URL and field name are read from the site's search form once, so a
-     * change of route on their side does not break the app.
+     * The site is tag based, so there is no single known search route: every plausible
+     * one is tried in order and the first page that actually lists albums wins. When
+     * none does, the error text names the URLs that were tried, which makes the next
+     * fix obvious instead of guesswork.
      */
     fun search(query: String, callback: (Boolean, String?) -> Unit) {
         val engine = engine ?: run {
@@ -257,65 +289,78 @@ object Repository {
         }
         CrashGuard.note("search")
         resolver.execute {
-            val url = searchUrlFor(trimmed)
-            handler.post {
-                engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
-                    if (page == null) {
-                        callback(false, "Search did not answer.")
-                        return@request
-                    }
-                    if (page.albums.isEmpty()) {
-                        callback(false, "No albums for \"$trimmed\"")
-                        return@request
-                    }
-                    install(page.albums, "Search: $trimmed", page.url, page.nav)
-                    callback(true, null)
-                }
+            val candidates = searchCandidates(trimmed)
+            handler.post { trySearch(engine, candidates, trimmed, 0, ArrayList(), callback) }
+        }
+    }
+
+    private fun trySearch(
+        engine: SiteEngine,
+        candidates: List<String>,
+        query: String,
+        index: Int,
+        tried: MutableList<String>,
+        callback: (Boolean, String?) -> Unit
+    ) {
+        if (index >= candidates.size) {
+            val list = tried.joinToString("\n") { it.substringAfter("hotpic.cc") }
+            callback(false, "Nothing found for \"$query\".\nTried:\n$list")
+            return
+        }
+        val url = candidates[index]
+        tried.add(url)
+        engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
+            if (page != null && page.albums.isNotEmpty()) {
+                install(page.albums, "Search: $query", page.url, page.nav)
+                callback(true, null)
+            } else {
+                trySearch(engine, candidates, query, index + 1, tried, callback)
             }
         }
     }
 
-    @Volatile
-    private var searchTemplate: String? = null
-
-    private fun searchUrlFor(query: String): String {
+    /** Every plausible way this site might answer a query, best first. */
+    private fun searchCandidates(query: String): List<String> {
         val encoded = try {
             java.net.URLEncoder.encode(query, "UTF-8")
         } catch (error: Throwable) {
             query
         }
-        val template = searchTemplate ?: detectSearchTemplate().also { searchTemplate = it }
-        return template.replace("%s", encoded)
+        val slug = query.trim().lowercase().replace(Regex("\\s+"), "-")
+        val out = LinkedHashSet<String>()
+        searchTemplate?.let { template -> out.add(template.replace("%s", encoded)) }
+        out.add("https://hotpic.cc/search?q=$encoded")
+        out.add("https://hotpic.cc/search/?q=$encoded")
+        out.add("https://hotpic.cc/search/$encoded")
+        out.add("https://hotpic.cc/s?q=$encoded")
+        out.add("https://hotpic.cc/t/$encoded")
+        out.add("https://hotpic.cc/t/$slug")
+        return out.toList()
     }
 
-    /** Finds the search form on the site's own front page. */
-    private fun detectSearchTemplate(): String {
+    /** The site's search form, read once from the front page. */
+    private fun rememberSearchTemplate() {
+        if (searchTemplate != null) return
         val home = try {
             Http.get(feedUrl, Trust.HOME_URL)?.body
         } catch (error: Throwable) {
             null
-        }
-        if (home != null) {
-            try {
-                val document = Jsoup.parse(home, feedUrl)
-                val form = document.selectFirst("form[action~=(?i)search], form[action~=(?i)find], form#search")
-                if (form != null) {
-                    var action = form.absUrl("action")
-                    if (action.isEmpty()) action = form.attr("action")
-                    val field = form.selectFirst("input[name]")?.attr("name")?.ifBlank { null } ?: "q"
-                    if (action.startsWith("http")) return "$action?$field=%s"
+        } ?: return
+        try {
+            val document = Jsoup.parse(home, feedUrl)
+            val form = document.selectFirst("form[action~=(?i)search], form[action~=(?i)find], form#search")
+            if (form != null) {
+                var action = form.absUrl("action")
+                if (action.isEmpty()) action = form.attr("action")
+                val field = form.selectFirst("input[name]")?.attr("name")?.ifBlank { null } ?: "q"
+                if (action.startsWith("http")) {
+                    searchTemplate = if (action.contains("?")) "$action&$field=%s" else "$action?$field=%s"
+                    return
                 }
-                document.selectFirst("a[href~=(?i)search]")?.let { anchor ->
-                    val href = anchor.absUrl("href")
-                    if (href.startsWith("http") && !href.contains("search?", ignoreCase = true)) {
-                        return "$href?q=%s"
-                    }
-                }
-            } catch (error: Throwable) {
-                // Fall through to the default route.
             }
+        } catch (error: Throwable) {
+            // Fall back to the fixed candidates.
         }
-        return "https://hotpic.cc/search?q=%s"
     }
 
     /** Loads an arbitrary site page (a navigation chip, a random album list). */
@@ -378,6 +423,15 @@ object Repository {
             startResolving(url, cached)
             return
         }
+        AlbumCache.read(url)?.let { stored ->
+            albums[url] = stored
+            albums[stored.pageUrl] = stored
+            prefetchNeighbours(url)
+            callback(stored)
+            prefetchImages(stored.items, 24, stored.pageUrl)
+            startResolving(url, stored)
+            return
+        }
         val queue = waiting[url]
         if (queue != null) {
             queue.add(callback)
@@ -432,6 +486,7 @@ object Repository {
         if (payload != null) {
             albums[url] = payload
             albums[payload.pageUrl] = payload
+            AlbumCache.write(payload)
             prefetchImages(payload.items, 30, payload.pageUrl)
         }
         val callbacks = waiting.remove(url) ?: mutableListOf()
@@ -573,6 +628,7 @@ object Repository {
         val payload = current.copy(items = updated)
         albums[url] = payload
         albums[payload.pageUrl] = payload
+        AlbumCache.write(payload)
         notifyAlbum(url)
         prefetchImages(updated, 12, url)
     }

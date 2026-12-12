@@ -234,7 +234,15 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun isVideoAt(position: Int): Boolean = items.getOrNull(position)?.isVideo == true
 
+    /** Only the page the user is looking at may own the player's surface. */
+    private fun attachPlayer(position: Int) {
+        val built = player ?: return
+        val holder = pager.findViewHolderForAdapterPosition(position) as? VideoHolder ?: return
+        holder.attach(built)
+    }
+
     private fun onPageChanged(position: Int) {
+        index = position
         counterView.text = String.format(Locale.US, "%d / %d", position + 1, items.size)
         val item = items.getOrNull(position)
         if (item == null) {
@@ -242,6 +250,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             return
         }
         if (item.isVideo) {
+            attachPlayer(position)
             prepare(item)
             chromeBottom.visibility = if (controlsVisible) View.VISIBLE else View.GONE
             loading.visibility = View.VISIBLE
@@ -577,11 +586,17 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         private val badge: ImageView = view.findViewById(R.id.videoBadge)
 
         fun bind(item: MediaItem) {
-            playerView.player = player
             playerView.useController = false
             playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             gestures.listener = this@ReaderActivity
+            // Bind happens for preloaded neighbours too; only the visible page takes
+            // the surface, otherwise the picture lands on an offscreen view.
+            if (bindingAdapterPosition == index) attach(player)
             setPlaying(player?.isPlaying == true)
+        }
+
+        fun attach(p: androidx.media3.exoplayer.ExoPlayer?) {
+            if (playerView.player !== p) playerView.player = p
         }
 
         fun setPlaying(playing: Boolean) {
