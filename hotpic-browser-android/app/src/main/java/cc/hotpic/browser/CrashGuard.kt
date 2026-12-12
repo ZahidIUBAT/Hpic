@@ -16,6 +16,7 @@ import java.util.Locale
 object CrashGuard {
 
     private const val FILE_NAME = "last-crash.txt"
+    private const val SHOWN_NAME = "last-crash.shown"
 
     @Volatile
     private var installed = false
@@ -62,6 +63,25 @@ object CrashGuard {
         }
     }
 
+    /**
+     * Returns the report only the first time after a crash, so a one-off failure
+     * does not keep blocking the app every launch. The text stays available from
+     * the Diagnostics dialog afterwards.
+     */
+    fun takeUnseenReport(context: Context): String? {
+        return try {
+            val file = File(context.filesDir, FILE_NAME)
+            val shown = File(context.filesDir, SHOWN_NAME)
+            if (!file.exists()) return null
+            if (shown.exists() && shown.lastModified() >= file.lastModified()) return null
+            val text = file.readText()
+            shown.writeText("1")
+            if (text.isBlank()) null else text
+        } catch (error: Throwable) {
+            null
+        }
+    }
+
     fun lastReport(context: Context): String? {
         return try {
             val file = File(context.filesDir, FILE_NAME)
@@ -76,6 +96,7 @@ object CrashGuard {
     fun clear(context: Context) {
         try {
             File(context.filesDir, FILE_NAME).delete()
+            File(context.filesDir, SHOWN_NAME).delete()
         } catch (error: Throwable) {
             // Nothing to do.
         }

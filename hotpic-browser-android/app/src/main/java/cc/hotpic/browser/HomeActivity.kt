@@ -40,7 +40,7 @@ class HomeActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // If the last run died, show why before touching the engine again.
-        if (CrashGuard.lastReport(this) != null) {
+        if (CrashGuard.takeUnseenReport(this) != null) {
             startActivity(Intent(this, CrashActivity::class.java))
             finish()
             return
@@ -325,6 +325,7 @@ class HomeActivity : Activity() {
             append("WebView: $webView\n")
             append("Engine ready: ${Repository.isReady}\n")
             append("Engine error: ${Repository.initError ?: "none"}\n")
+            append("Last crash: ${CrashGuard.lastReport(this)?.let { "saved" } ?: "none"} (menu → Diagnostics → Copy)\n")
             append("Feed albums: ${Repository.feed.size}\n")
             append("Blocked requests: ${AdBlocker.blockCount.get()}\n")
             append("Blocked pop-ups: ${AdBlocker.popupCount.get()}\n")

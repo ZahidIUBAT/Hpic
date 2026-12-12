@@ -62,7 +62,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.1.0-release.apk` from
+1. Grab `HotPicBrowser-1.1.2-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
@@ -75,6 +75,19 @@ ones. The key lives in `hotpic-browser-android/signing/hotpic-ci-keystore.p12` (
 `hotpicci`, alias `hotpic`) and is **only** meant for this kind of personal sideload
 distribution — supply your own keystore through repository secrets for anything else
 (see below).
+
+## If the app doesn't start
+
+1. Install the **release** APK (`HotPicBrowser-<version>-release.apk`). The debug APKs
+   that CI also produces are signed with a throwaway key, so Android refuses to install
+   them over an existing build ("App not installed", or an icon that does nothing). If you
+   are unsure, uninstall the old copy first.
+2. If it closes during startup, **open it once more**: it shows *HotPic closed
+   unexpectedly* with the stack trace and a **Copy report** button. Paste that text where
+   the problem is being discussed — it contains the app version, Android version, device
+   model, engine state and the full stack.
+3. **Menu → Diagnostics** always has the version, Android, the WebView package, whether the
+   engine started, and whether a crash report is saved (with a Copy button).
 
 ## Build it yourself
 
@@ -151,6 +164,7 @@ hotpic-browser-android/
     HomeActivity.kt                   native album feed
     AlbumPagerActivity.kt             swipeable album pages, filters, downloads
     ReaderActivity.kt                 photo pager + Media3 player + gestures
+    CrashGuard.kt / CrashActivity.kt  last-crash capture and on-device report
     DownloadsActivity.kt              live per-file download progress
     BrowserActivity.kt                locked-down site view for odd pages
     SiteEngine.kt                     hidden WebView engine and its request policy
