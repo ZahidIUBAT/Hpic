@@ -11,8 +11,14 @@ class HotPicApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
-        DownloadStore.attach(this)
+        // First thing in the process: catch a crash and keep it on disk.
+        CrashGuard.install(this)
+        try {
+            instance = this
+            DownloadStore.attach(this)
+        } catch (error: Throwable) {
+            CrashGuard.report(this, error)
+        }
     }
 
     /** Same UA the WebView uses, so image CDNs treat us like the browser. */

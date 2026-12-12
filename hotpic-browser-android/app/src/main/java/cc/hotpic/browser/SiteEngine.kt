@@ -3,7 +3,12 @@ package cc.hotpic.browser
 import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import android.webkit.WebResourceRequest
@@ -77,17 +82,68 @@ class SiteEngine(val webView: WebView) {
         settings.loadsImagesAutomatically = false
         settings.blockNetworkImage = true
         settings.mediaPlaybackRequiresUserGesture = false
+        settings.javaScriptCanOpenWindowsAutomatically = false
+        settings.setSupportMultipleWindows(false)
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.setGeolocationEnabled(false)
+        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         settings.userAgentString = USER_AGENT
         webView.setBackgroundColor(0x00000000)
         webView.addJavascriptInterface(Bridge(), "HotPicNative")
 
-        // The guard runs before any page script, the same way the browser does it.
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            try {
-                WebViewCompat.addDocumentStartJavaScript(webView, guardScript, setOf("*"))
-            } catch (error: Exception) {
-                // Older WebView: the native filter still does the blocking.
+        // A page that calls alert()/confirm() must never be able to pop a dialog:
+        // this WebView is off-screen and must stay completely passive.
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                result?.cancel()
+                return true
             }
+
+            override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                result?.cancel()
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?
+            ): Boolean {
+                result?.cancel()
+                return true
+            }
+
+            override fun onShowFileChooser(
+                view: WebView?,
+                filePathCallback: android.webkit.ValueCallback<Array<android.net.Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                filePathCallback?.onReceiveValue(null)
+                return true
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                request?.deny()
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+                callback?.invoke(origin, false, false)
+            }
+        }
+
+        // The guard runs before any page script, the same way the browser does it.
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(webView, guardScript, setOf("*"))
+            }
+        } catch (error: Throwable) {
+            // Older or broken WebView: the native filter still does the blocking.
         }
         webView.webViewClient = object : WebViewClient() {
 
@@ -102,9 +158,10 @@ class SiteEngine(val webView: WebView) {
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
-                val url = request?.url?.toString() ?: return null
-                if (AdBlocker.isBlocked(request!!.url)) {
-                    AdBlocker.recordBlock(request.url.host)
+                val uri = request?.url ?: return null
+                val url = uri.toString()
+                if (AdBlocker.isBlocked(uri)) {
+                    AdBlocker.recordBlock(uri.host)
                     return emptyResponse()
                 }
                 val kind = detectMediaKind(url)
@@ -321,8 +378,11 @@ class SiteEngine(val webView: WebView) {
     }
 
     private fun inject() {
-        if (pageScript.isNotEmpty()) {
+        if (pageScript.isEmpty()) return
+        try {
             webView.evaluateJavascript(pageScript, null)
+        } catch (error: Throwable) {
+            // A destroyed WebView or a hostile page; the job will time out anyway.
         }
     }
 

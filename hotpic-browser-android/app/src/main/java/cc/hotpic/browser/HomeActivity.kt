@@ -39,6 +39,22 @@ class HomeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // If the last run died, show why before touching the engine again.
+        if (CrashGuard.lastReport(this) != null) {
+            startActivity(Intent(this, CrashActivity::class.java))
+            finish()
+            return
+        }
+        try {
+            startUi()
+        } catch (error: Throwable) {
+            CrashGuard.report(this, error)
+            startActivity(Intent(this, CrashActivity::class.java))
+            finish()
+        }
+    }
+
+    private fun startUi() {
         setContentView(R.layout.activity_home)
         Repository.init(this)
         DownloadStore.attach(this)
@@ -79,7 +95,14 @@ class HomeActivity : Activity() {
         Repository.host(findViewById(R.id.engineHost))
 
         if (!Repository.isReady) {
-            showStatus("This device can't run the HotPic engine.", retry = false)
+            showStatus(
+                "The web engine couldn't start on this device.\n${Repository.initError ?: ""}".trim(),
+                retry = true
+            )
+            btnRetry.text = "Open site view"
+            btnRetry.setOnClickListener {
+                startActivity(Intent(this, BrowserActivity::class.java))
+            }
             return
         }
         handleIntent(intent)
@@ -246,6 +269,7 @@ class HomeActivity : Activity() {
             getString(R.string.browser_title),
             getString(R.string.shield_title),
             getString(R.string.refresh),
+            getString(R.string.diagnostics),
             getString(R.string.about_title)
         )
         AlertDialog.Builder(this, R.style.HotPicDialog)
@@ -258,7 +282,8 @@ class HomeActivity : Activity() {
                         adapter.submit(emptyList())
                         loadFeed(refresh = true)
                     }
-                    4 -> showAbout()
+                    4 -> showDiagnostics()
+                    5 -> showAbout()
                 }
             }
             .show()
@@ -282,6 +307,38 @@ class HomeActivity : Activity() {
             .setNeutralButton("Reset") { _, _ ->
                 AdBlocker.resetStats()
                 updateBlockChip()
+            }
+            .show()
+    }
+
+    private fun showDiagnostics() {
+        val webView = try {
+            val info = androidx.webkit.WebViewCompat.getCurrentWebViewPackage(this)
+            if (info == null) "not installed" else "${info.packageName} ${info.versionName}"
+        } catch (error: Throwable) {
+            "unknown"
+        }
+        val text = buildString {
+            append("HotPic ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
+            append("Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})\n")
+            append("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n")
+            append("WebView: $webView\n")
+            append("Engine ready: ${Repository.isReady}\n")
+            append("Engine error: ${Repository.initError ?: "none"}\n")
+            append("Feed albums: ${Repository.feed.size}\n")
+            append("Blocked requests: ${AdBlocker.blockCount.get()}\n")
+            append("Blocked pop-ups: ${AdBlocker.popupCount.get()}\n")
+            append("Downloads running: ${DownloadStore.activeCount()}\n")
+        }
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(R.string.diagnostics)
+            .setMessage(text.trim())
+            .setPositiveButton(R.string.close, null)
+            .setNeutralButton("Copy") { _, _ ->
+                val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("HotPic", text))
+                toast("Copied")
             }
             .show()
     }

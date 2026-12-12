@@ -51,4 +51,9 @@
     <string name="browser_title">Site</string>
     <string name="open_app">Open in app</string>
     <string name="count_items">%1$d files</string>
+    <string name="crash_title">HotPic closed unexpectedly</string>
+    <string name="crash_hint">This is the report from the last crash. Tap Copy and paste it into the chat so it can be fixed.</string>
+    <string name="copy_report">Copy report</string>
+    <string name="try_again">Try again</string>
+    <string name="diagnostics">Diagnostics</string>
 </resources>

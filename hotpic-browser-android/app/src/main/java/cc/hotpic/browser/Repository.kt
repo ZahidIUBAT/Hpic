@@ -1,5 +1,6 @@
 package cc.hotpic.browser
 
+import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -27,6 +28,11 @@ object Repository {
 
     private var appContext: Context? = null
 
+    /** Human readable reason the engine could not be created, if any. */
+    @Volatile
+    var initError: String? = null
+        private set
+
     val feed = ArrayList<AlbumCard>()
     var feedTitle: String = "HotPic"
         private set
@@ -51,8 +57,14 @@ object Repository {
     fun init(context: Context) {
         if (engine != null) return
         appContext = context.applicationContext
-        SiteEngine.warmHosts()
-        engine = SiteEngine(WebView(context.applicationContext))
+        try {
+            SiteEngine.warmHosts()
+            engine = SiteEngine(WebView(context))
+            initError = null
+        } catch (error: Throwable) {
+            engine = null
+            initError = "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
+        }
     }
 
     /**
@@ -62,7 +74,23 @@ object Repository {
      * page scripts (lazy loading, scroll handlers); it is always invisible.
      */
     fun host(container: ViewGroup) {
-        val view = engine?.webView ?: return
+        var current = engine
+        val owner = current?.webView?.context as? Activity
+        if (owner != null && owner.isDestroyed) {
+            // The screen that created the engine is gone; its WebView must go too.
+            current?.destroy()
+            engine = null
+            try {
+                current = SiteEngine(WebView(container.context))
+                engine = current
+                initError = null
+            } catch (error: Throwable) {
+                engine = null
+                current = null
+                initError = "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
+            }
+        }
+        val view = current?.webView ?: return
         (view.parent as? ViewGroup)?.removeView(view)
         container.removeAllViews()
         view.alpha = 0f
