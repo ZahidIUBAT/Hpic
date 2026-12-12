@@ -325,7 +325,7 @@ class HomeActivity : Activity() {
             append("WebView: $webView\n")
             append("Engine ready: ${Repository.isReady}\n")
             append("Engine error: ${Repository.initError ?: "none"}\n")
-            append("Last crash: ${CrashGuard.lastReport(this)?.let { "saved" } ?: "none"} (menu → Diagnostics → Copy)\n")
+            append("Last crash: ${if (CrashGuard.lastReport(this@HomeActivity) != null) "saved" else "none"} (Copy copies the report)\n")
             append("Feed albums: ${Repository.feed.size}\n")
             append("Blocked requests: ${AdBlocker.blockCount.get()}\n")
             append("Blocked pop-ups: ${AdBlocker.popupCount.get()}\n")
