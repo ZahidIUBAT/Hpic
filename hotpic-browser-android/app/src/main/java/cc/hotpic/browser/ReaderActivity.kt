@@ -77,6 +77,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashGuard.note("reader-screen")
         setContentView(R.layout.activity_reader)
         items = AlbumBus.readerItems
         if (items.isEmpty()) {

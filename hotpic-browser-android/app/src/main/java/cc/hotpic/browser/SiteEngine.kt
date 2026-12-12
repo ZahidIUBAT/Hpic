@@ -70,7 +70,9 @@ class SiteEngine(val webView: WebView) {
     val currentUrl: String? get() = loadedUrl
 
     init {
+        CrashGuard.note("engine-create")
         configure()
+        CrashGuard.note("engine-configured")
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -202,6 +204,7 @@ class SiteEngine(val webView: WebView) {
     }
 
     fun request(url: String, scrolls: Int = 0, priority: Int = PRIORITY_HIGH, callback: (Page?) -> Unit) {
+        CrashGuard.note("engine-load")
         if (!Trust.isSiteUrl(url)) {
             callback(null)
             return

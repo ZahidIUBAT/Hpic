@@ -36,26 +36,54 @@ class HomeActivity : Activity() {
 
     private var loadingMore = false
     private var loadingFeed = false
+    private var showingCrash = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // If the last run died, show why before touching the engine again.
-        if (CrashGuard.takeUnseenReport(this) != null) {
-            startActivity(Intent(this, CrashActivity::class.java))
-            finish()
+        CrashGuard.note("home-create")
+        // If the last run died, show why right here: never finish() from onCreate,
+        // because the destroy path would run without any view being set up.
+        val previous = CrashGuard.takeUnseenReport(this)
+        if (previous != null) {
+            showCrashScreen(previous)
             return
         }
+        startSafely()
+    }
+
+    private fun startSafely() {
         try {
             startUi()
         } catch (error: Throwable) {
             CrashGuard.report(this, error)
-            startActivity(Intent(this, CrashActivity::class.java))
-            finish()
+            showCrashScreen(CrashGuard.lastReport(this) ?: android.util.Log.getStackTraceString(error))
         }
     }
 
+    /** Full-screen report with Copy / Try again, drawn inside this activity. */
+    private fun showCrashScreen(report: String) {
+        showingCrash = true
+        setContentView(R.layout.activity_crash)
+        findViewById<TextView>(R.id.report).text = report
+        findViewById<Button>(R.id.btnCopy).setOnClickListener {
+            val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("HotPic crash", report))
+            toast("Report copied")
+        }
+        val retry = View.OnClickListener {
+            CrashGuard.clear(this)
+            startSafely()
+        }
+        findViewById<Button>(R.id.btnRetry).setOnClickListener(retry)
+        findViewById<Button>(R.id.btnClose).setOnClickListener(retry)
+    }
+
     private fun startUi() {
+        showingCrash = false
+        CrashGuard.note("home-layout")
         setContentView(R.layout.activity_home)
+        CrashGuard.note("engine-init")
         Repository.init(this)
         DownloadStore.attach(this)
 
@@ -114,11 +142,13 @@ class HomeActivity : Activity() {
             showStatus(getString(R.string.loading_feed), retry = false)
             loadFeed(refresh = true)
         }
+        CrashGuard.note("ready")
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (!::feedView.isInitialized) return
         handleIntent(intent)
     }
 
@@ -134,6 +164,7 @@ class HomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (showingCrash || !::feedView.isInitialized) return
         Repository.host(findViewById(R.id.engineHost))
         updateBlockChip()
         if (Repository.feed.isNotEmpty() && adapter.itemCount == 0) {
@@ -144,7 +175,7 @@ class HomeActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        refresh.isRefreshing = false
+        if (::refresh.isInitialized) refresh.isRefreshing = false
         Repository.detach()
     }
 
@@ -325,6 +356,7 @@ class HomeActivity : Activity() {
             append("WebView: $webView\n")
             append("Engine ready: ${Repository.isReady}\n")
             append("Engine error: ${Repository.initError ?: "none"}\n")
+            append("Previous run stopped at: ${CrashGuard.previousStage ?: "finished cleanly"}\n")
             append("Last crash: ${if (CrashGuard.lastReport(this@HomeActivity) != null) "saved" else "none"} (Copy copies the report)\n")
             append("Feed albums: ${Repository.feed.size}\n")
             append("Blocked requests: ${AdBlocker.blockCount.get()}\n")

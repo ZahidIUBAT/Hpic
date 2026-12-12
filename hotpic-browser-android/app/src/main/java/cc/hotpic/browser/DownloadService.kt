@@ -64,6 +64,7 @@ class DownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashGuard.note("download-service")
         DownloadStore.attach(this)
         ensureChannel()
     }

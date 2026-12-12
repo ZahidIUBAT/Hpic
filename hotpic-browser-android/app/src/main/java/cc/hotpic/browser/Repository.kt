@@ -56,6 +56,7 @@ object Repository {
 
     fun init(context: Context) {
         if (engine != null) return
+        CrashGuard.note("repository-init")
         appContext = context.applicationContext
         try {
             SiteEngine.warmHosts()
@@ -252,6 +253,7 @@ object Repository {
 
     /** Fetches one album's media, sharing the result with every caller. */
     fun loadAlbum(url: String?, callback: (AlbumPayload?) -> Unit) {
+        CrashGuard.note("album-load")
         if (url == null || !Trust.isSiteUrl(url)) {
             callback(null)
             return

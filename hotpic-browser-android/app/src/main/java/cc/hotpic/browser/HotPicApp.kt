@@ -13,6 +13,7 @@ class HotPicApp : Application(), ImageLoaderFactory {
         super.onCreate()
         // First thing in the process: catch a crash and keep it on disk.
         CrashGuard.install(this)
+        CrashGuard.note("app-start")
         try {
             instance = this
             DownloadStore.attach(this)

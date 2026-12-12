@@ -42,6 +42,7 @@ class AlbumPagerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashGuard.note("album-screen")
         setContentView(R.layout.activity_album_pager)
         Repository.init(this)
         DownloadStore.attach(this)
