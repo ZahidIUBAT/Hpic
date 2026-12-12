@@ -32,9 +32,11 @@ class BrowseActivity : Activity() {
         val list = findViewById<ListView>(R.id.sections)
         list.adapter = adapter
         list.setOnItemClickListener { _, _, position, _ ->
-            val section = adapter.sections.getOrNull(position) ?: return
-            setResult(RESULT_OK, Intent().putExtra(EXTRA_URL, section.url))
-            finish()
+            val section = adapter.sections.getOrNull(position)
+            if (section != null) {
+                setResult(RESULT_OK, Intent().putExtra(EXTRA_URL, section.url))
+                finish()
+            }
         }
         adapter.sections = buildSections()
     }

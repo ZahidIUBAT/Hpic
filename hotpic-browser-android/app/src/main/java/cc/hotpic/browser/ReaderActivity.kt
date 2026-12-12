@@ -237,7 +237,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     /** Only the page the user is looking at may own the player's surface. */
     private fun attachPlayer(position: Int) {
         val built = player ?: return
-        val holder = pager.findViewHolderForAdapterPosition(position) as? VideoHolder ?: return
+        val recycler = pager.getChildAt(0) as? androidx.recyclerview.widget.RecyclerView ?: return
+        val holder = recycler.findViewHolderForAdapterPosition(position) as? VideoHolder ?: return
         holder.attach(built)
     }
 
