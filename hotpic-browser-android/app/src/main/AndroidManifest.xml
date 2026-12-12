@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:name=".HotPicApp"
@@ -21,7 +24,7 @@
         android:usesCleartextTraffic="false">
 
         <activity
-            android:name=".MainActivity"
+            android:name=".HomeActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="true"
             android:launchMode="singleTop"
@@ -42,15 +45,27 @@
         </activity>
 
         <activity
-            android:name=".AlbumActivity"
+            android:name=".AlbumPagerActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"
+            android:exported="false" />
+
+        <activity
+            android:name=".ReaderActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:supportsPictureInPicture="true"
+            android:theme="@style/AppTheme.Immersive" />
+
+        <activity
+            android:name=".DownloadsActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
 
         <activity
-            android:name=".ViewerActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"
+            android:name=".BrowserActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="false"
-            android:theme="@style/AppTheme.Immersive" />
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".DownloadService"

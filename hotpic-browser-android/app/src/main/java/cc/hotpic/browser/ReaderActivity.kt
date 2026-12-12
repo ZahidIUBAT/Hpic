@@ -1,0 +1,587 @@
+package cc.hotpic.browser
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.PictureInPictureParams
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Rational
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.SeekBar
+import android.widget.TextView
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
+import coil.imageLoader
+import coil.request.ImageRequest
+import java.util.Locale
+import androidx.media3.common.MediaItem as ExoItem
+
+/**
+ * The app's own player: photo pager and video player in one surface.
+ *
+ * Pictures zoom with a pinch, double-tap and swipe down to close. Videos use
+ * Media3 with the HotPic referer, so the CDN serves them, and support tap to
+ * reveal controls, double-tap to jump, sideways drag to seek and vertical drag
+ * for brightness/volume.
+ */
+class ReaderActivity : Activity(), GestureOverlay.Listener {
+
+    private lateinit var pager: ViewPager2
+    private lateinit var adapter: ReaderAdapter
+    private lateinit var chromeTop: View
+    private lateinit var chromeBottom: LinearLayout
+    private lateinit var hud: TextView
+    private lateinit var loading: ProgressBar
+    private lateinit var seekBar: SeekBar
+    private lateinit var timeLabel: TextView
+    private lateinit var btnPlay: ImageView
+    private lateinit var btnSpeed: TextView
+    private lateinit var btnPip: ImageView
+    private lateinit var titleView: TextView
+    private lateinit var counterView: TextView
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var items: List<MediaItem> = emptyList()
+    private var index = 0
+    private var player: ExoPlayer? = null
+    private var videoAspect: Rational? = null
+    private var controlsVisible = true
+    private var gestureSeekBase = -1L
+    private var gestureVolumeBase = -1
+    private var gestureBrightnessBase = -1f
+    private var speed = 1f
+    private var dragging = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_reader)
+        items = AlbumBus.readerItems
+        if (items.isEmpty()) {
+            finish()
+            return
+        }
+        index = AlbumBus.readerIndex.coerceIn(0, items.size - 1)
+
+        pager = findViewById(R.id.pager)
+        chromeTop = findViewById(R.id.chromeTop)
+        chromeBottom = findViewById(R.id.chromeBottom)
+        hud = findViewById(R.id.hud)
+        loading = findViewById(R.id.loading)
+        seekBar = findViewById(R.id.seek)
+        timeLabel = findViewById(R.id.time)
+        btnPlay = findViewById(R.id.btnPlay)
+        btnSpeed = findViewById(R.id.btnSpeed)
+        btnPip = findViewById(R.id.btnPip)
+        titleView = findViewById(R.id.readerTitle)
+        counterView = findViewById(R.id.readerCounter)
+
+        titleView.text = AlbumBus.readerTitle.ifBlank { "HotPic album" }
+        buildPlayer()
+
+        adapter = ReaderAdapter()
+        pager.adapter = adapter
+        pager.offscreenPageLimit = 1
+        pager.setCurrentItem(index, false)
+        pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) {
+                index = position
+                onPageChanged(position)
+            }
+        })
+
+        findViewById<ImageView>(R.id.btnBack).setOnClickListener { finish() }
+        findViewById<ImageView>(R.id.btnSave).setOnClickListener { saveCurrent() }
+        findViewById<ImageView>(R.id.btnMore).setOnClickListener { showMenu() }
+        btnPlay.setOnClickListener { togglePlay() }
+        btnSpeed.setOnClickListener { cycleSpeed() }
+        btnPip.setOnClickListener { enterPip() }
+        btnPip.visibility = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) View.VISIBLE else View.GONE
+
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                if (fromUser) player?.seekTo(progress.toLong())
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar) {
+                dragging = true
+            }
+
+            override fun onStopTrackingTouch(bar: SeekBar) {
+                dragging = false
+            }
+        })
+
+        onPageChanged(index)
+        handler.post(ticker)
+        if (!isVideoAt(index)) scheduleHide()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isVideoAt(index)) player?.playWhenReady = true
+    }
+
+    override fun onPause() {
+        if (!isInPictureInPictureMode) player?.pause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        pager.adapter = null
+        player?.release()
+        player = null
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        DownloadFlow.handleResult(this, requestCode, grantResults)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            chromeTop.visibility = View.GONE
+            chromeBottom.visibility = View.GONE
+            hud.visibility = View.GONE
+        } else {
+            chromeTop.visibility = View.VISIBLE
+            applyChrome()
+        }
+    }
+
+    // ------------------------------------------------------------------ player
+
+    private fun buildPlayer() {
+        val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
+        val headers = HashMap<String, String>()
+        headers["Referer"] = referer
+        headers["User-Agent"] = SiteEngine.USER_AGENT
+        headers["Accept"] = "*/*"
+        headers["Accept-Language"] = "en-US,en;q=0.9"
+
+        val http = DefaultHttpDataSource.Factory()
+            .setDefaultRequestProperties(headers)
+            .setUserAgent(SiteEngine.USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(20000)
+            .setReadTimeoutMs(30000)
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15000, 60000, 1000, 2000)
+            .build()
+
+        val built = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setLoadControl(loadControl)
+            .build()
+        built.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                updatePlayUi()
+                updateLoading()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                updatePlayUi()
+                if (isPlaying) scheduleHide() else handler.removeCallbacks(hideChrome)
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoAspect = Rational(videoSize.width, videoSize.height)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                updateLoading()
+                toast("Playback failed — the link may have expired")
+            }
+        })
+        player = built
+    }
+
+    private fun isVideoAt(position: Int): Boolean = items.getOrNull(position)?.isVideo == true
+
+    private fun onPageChanged(position: Int) {
+        counterView.text = String.format(Locale.US, "%d / %d", position + 1, items.size)
+        val item = items.getOrNull(position)
+        if (item == null) {
+            finish()
+            return
+        }
+        if (item.isVideo) {
+            prepare(item)
+            chromeBottom.visibility = if (controlsVisible) View.VISIBLE else View.GONE
+            loading.visibility = View.VISIBLE
+        } else {
+            player?.pause()
+            chromeBottom.visibility = View.GONE
+            loading.visibility = View.GONE
+            if (!controlsVisible) applyChrome()
+        }
+        prefetchNeighbours(position)
+    }
+
+    private fun prepare(item: MediaItem) {
+        val built = player ?: return
+        val exo = ExoItem.Builder().setUri(item.url)
+        if (item.url.contains(".m3u8", ignoreCase = true)) {
+            exo.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        built.setMediaItem(exo.build())
+        built.prepare()
+        built.playWhenReady = true
+    }
+
+    private fun prefetchNeighbours(position: Int) {
+        val context = this
+        val loader = context.imageLoader
+        for (offset in listOf(1, -1, 2)) {
+            val neighbour = items.getOrNull(position + offset) ?: continue
+            if (neighbour.isVideo) continue
+            val request = ImageRequest.Builder(context)
+                .data(neighbour.url)
+                .addHeader("Referer", AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL })
+                .build()
+            loader.enqueue(request)
+        }
+        if (position + 1 < items.size) {
+            val next = items[position + 1]
+            if (!next.isVideo) {
+                val request = ImageRequest.Builder(context)
+                    .data(next.url)
+                    .addHeader("Referer", AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL })
+                    .build()
+                loader.enqueue(request)
+            }
+        }
+    }
+
+    private fun togglePlay() {
+        val built = player ?: return
+        if (built.isPlaying) built.pause() else {
+            if (built.playbackState == Player.STATE_IDLE || built.playbackState == Player.STATE_ENDED) {
+                val item = items.getOrNull(index)
+                if (item != null) prepare(item)
+            } else {
+                built.play()
+            }
+        }
+        updatePlayUi()
+    }
+
+    private fun cycleSpeed() {
+        speed = when (speed) {
+            1f -> 1.25f
+            1.25f -> 1.5f
+            1.5f -> 2f
+            2f -> 0.5f
+            else -> 1f
+        }
+        player?.setPlaybackSpeed(speed)
+        btnSpeed.text = if (speed == speed.toInt().toFloat()) "${speed.toInt()}x" else "${speed}x"
+    }
+
+    private fun enterPip() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val aspect = videoAspect ?: Rational(16, 9)
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(aspect)
+            .build()
+        try {
+            enterPictureInPictureMode(params)
+        } catch (error: Exception) {
+            toast("Picture in picture isn't available")
+        }
+    }
+
+    private fun updatePlayUi() {
+        val built = player
+        val playing = built?.isPlaying == true
+        btnPlay.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        val holder = pager.findViewHolderForAdapterPosition(index)
+        if (holder is VideoHolder) holder.setPlaying(playing)
+    }
+
+    private fun updateLoading() {
+        val built = player ?: return
+        val busy = built.playbackState == Player.STATE_BUFFERING || built.playbackState == Player.STATE_IDLE
+        loading.visibility = if (busy && isVideoAt(index)) View.VISIBLE else View.GONE
+    }
+
+    private fun updateProgress() {
+        val built = player ?: return
+        if (!isVideoAt(index)) return
+        val duration = built.duration.coerceAtLeast(0)
+        if (duration > 0 && !dragging && seekBar.max != duration.toInt()) {
+            seekBar.max = duration.toInt()
+        }
+        if (!dragging) {
+            seekBar.progress = built.currentPosition.coerceIn(0, seekBar.max.toLong()).toInt()
+        }
+        timeLabel.text = "${format(built.currentPosition)} / ${format(duration)}"
+        updateLoading()
+    }
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            updateProgress()
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    // ------------------------------------------------------------------ chrome
+
+    private fun toggleChrome() {
+        controlsVisible = !controlsVisible
+        applyChrome()
+    }
+
+    private fun applyChrome() {
+        chromeTop.visibility = if (controlsVisible) View.VISIBLE else View.GONE
+        val video = isVideoAt(index)
+        chromeBottom.visibility = if (controlsVisible && video) View.VISIBLE else View.GONE
+        if (controlsVisible) scheduleHide() else handler.removeCallbacks(hideChrome)
+    }
+
+    private fun scheduleHide() {
+        handler.removeCallbacks(hideChrome)
+        if (isVideoAt(index)) handler.postDelayed(hideChrome, 3500)
+    }
+
+    private val hideChrome = Runnable {
+        if (player?.isPlaying == true) {
+            controlsVisible = false
+            chromeTop.visibility = View.GONE
+            chromeBottom.visibility = View.GONE
+        }
+    }
+
+    private fun showHud(text: String) {
+        hud.text = text
+        hud.visibility = View.VISIBLE
+        handler.removeCallbacks(hideHud)
+        handler.postDelayed(hideHud, 900)
+    }
+
+    private val hideHud = Runnable { hud.visibility = View.GONE }
+
+    private fun saveCurrent() {
+        val item = items.getOrNull(index) ?: return
+        if (item.isStreamManifest()) {
+            toast("Streaming videos can't be saved as a file")
+            return
+        }
+        DownloadFlow.start(
+            this,
+            "${AlbumBus.readerTitle} – file",
+            AlbumBus.readerPageUrl,
+            listOf(item)
+        )
+    }
+
+    private fun showMenu() {
+        val item = items.getOrNull(index) ?: return
+        val options = arrayOf("Copy link", "Open item page", "Open album page")
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("HotPic", item.url))
+                        toast("Copied")
+                    }
+                    1 -> item.page?.let { openBrowser(it) } ?: toast("No page link for this item")
+                    2 -> openBrowser(AlbumBus.readerPageUrl)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun openBrowser(url: String) {
+        if (!Trust.isSiteUrl(url)) {
+            toast("That link isn't on HotPic")
+            return
+        }
+        startActivity(Intent(this, BrowserActivity::class.java).putExtra(BrowserActivity.EXTRA_URL, url))
+    }
+
+    // ------------------------------------------------------------------ gestures
+
+    override fun onTap() {
+        toggleChrome()
+    }
+
+    override fun onDoubleTap(x: Float) {
+        val built = player ?: return
+        if (!isVideoAt(index)) return
+        val delta = if (x < width / 2f) -10000 else 10000
+        val target = (built.currentPosition + delta).coerceIn(0, built.duration.coerceAtLeast(0))
+        built.seekTo(target)
+        showHud(if (delta < 0) "« 10s" else "10s »")
+    }
+
+    override fun onSeek(totalMs: Long, finished: Boolean) {
+        val built = player ?: return
+        if (gestureSeekBase < 0) gestureSeekBase = built.currentPosition
+        val target = (gestureSeekBase + totalMs).coerceIn(0, built.duration.coerceAtLeast(0))
+        if (!finished) {
+            showHud("${format(target)}  (${if (totalMs >= 0) "+" else "−"}${Math.abs(totalMs / 1000)}s)")
+        } else {
+            built.seekTo(target)
+            gestureSeekBase = -1
+            hideHud.run()
+        }
+    }
+
+    override fun onVolume(deltaPercent: Float, finished: Boolean) {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (gestureVolumeBase < 0) gestureVolumeBase = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val target = (gestureVolumeBase + (deltaPercent * max)).toInt().coerceIn(0, max)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        showHud("Volume ${(target * 100 / max.coerceAtLeast(1))}%")
+        if (finished) gestureVolumeBase = -1
+    }
+
+    override fun onBrightness(deltaPercent: Float, finished: Boolean) {
+        val attributes = window.attributes
+        val current = if (attributes.screenBrightness < 0f) 0.5f else attributes.screenBrightness
+        if (gestureBrightnessBase < 0) gestureBrightnessBase = current
+        val target = (gestureBrightnessBase + deltaPercent).coerceIn(0.05f, 1f)
+        attributes.screenBrightness = target
+        window.attributes = attributes
+        showHud("Brightness ${(target * 100).toInt()}%")
+        if (finished) gestureBrightnessBase = -1f
+    }
+
+    // ------------------------------------------------------------------ adapter
+
+    private inner class ReaderAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+        override fun getItemCount(): Int = items.size
+
+        override fun getItemViewType(position: Int): Int {
+            return if (items[position].isVideo) TYPE_VIDEO else TYPE_PHOTO
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val inflater = LayoutInflater.from(parent.context)
+            return if (viewType == TYPE_VIDEO) {
+                VideoHolder(inflater.inflate(R.layout.item_reader_video, parent, false))
+            } else {
+                PhotoHolder(inflater.inflate(R.layout.item_reader_photo, parent, false))
+            }
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            val item = items[position]
+            when (holder) {
+                is PhotoHolder -> holder.bind(item)
+                is VideoHolder -> holder.bind(item)
+            }
+        }
+
+        override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+            if (holder is VideoHolder) holder.release()
+            if (holder is PhotoHolder) holder.clear()
+        }
+    }
+
+    private inner class PhotoHolder(view: View) : RecyclerView.ViewHolder(view) {
+        private val photo: ZoomImageView = view.findViewById(R.id.photo)
+
+        fun bind(item: MediaItem) {
+            photo.onTap = { toggleChrome() }
+            photo.onDismiss = { finish() }
+            photo.setImageDrawable(null)
+            val request = ImageRequest.Builder(this@ReaderActivity)
+                .data(item.url)
+                .addHeader("Referer", AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL })
+                .crossfade(180)
+                .build()
+            loading.visibility = View.VISIBLE
+            this@ReaderActivity.imageLoader.enqueue(
+                request,
+                onSuccess = { result ->
+                    photo.setImageDrawable(result.drawable)
+                    loading.visibility = View.GONE
+                },
+                onError = {
+                    loading.visibility = View.GONE
+                    toast("This picture couldn't be loaded")
+                }
+            )
+        }
+
+        fun clear() {
+            photo.onTap = null
+            photo.onDismiss = null
+        }
+    }
+
+    private inner class VideoHolder(view: View) : RecyclerView.ViewHolder(view) {
+        private val playerView: PlayerView = view.findViewById(R.id.player)
+        private val gestures: GestureOverlay = view.findViewById(R.id.gestures)
+        private val badge: ImageView = view.findViewById(R.id.videoBadge)
+
+        fun bind(item: MediaItem) {
+            playerView.player = player
+            playerView.useController = false
+            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            gestures.listener = this@ReaderActivity
+            setPlaying(player?.isPlaying == true)
+        }
+
+        fun setPlaying(playing: Boolean) {
+            badge.visibility = if (playing) View.GONE else View.VISIBLE
+        }
+
+        fun release() {
+            playerView.player = null
+            gestures.listener = null
+        }
+    }
+
+    private fun format(millis: Long): String {
+        if (millis <= 0) return "0:00"
+        val totalSeconds = millis / 1000
+        val minutes = totalSeconds / 60
+        val seconds = totalSeconds % 60
+        return String.format(Locale.US, "%d:%02d", minutes, seconds)
+    }
+
+    private fun toast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        private const val TYPE_PHOTO = 0
+        private const val TYPE_VIDEO = 1
+    }
+}

@@ -1,130 +1,107 @@
 package cc.hotpic.browser
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.net.Uri
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
-import org.json.JSONObject
 
 /**
- * Owns the "pick a destination, then hand off to the download service" dance so
- * the browser and the gallery share exactly the same code path.
+ * Small front door for downloads: asks for the legacy storage permission when
+ * needed, then hands the file list to [DownloadService], which saves every
+ * picture and video separately into a folder of its own.
  */
 object DownloadFlow {
 
-    const val REQUEST_ZIP = 8101
-    const val REQUEST_SINGLE = 8102
+    const val REQUEST_STORAGE = 8109
 
-    private var zipItems: List<MediaItem> = emptyList()
-    private var zipReferer: String = Trust.HOME_URL
-    private var zipTitle: String = "HotPic album"
-    private var singleItem: MediaItem? = null
-    private var singleReferer: String = Trust.HOME_URL
+    private var pendingAlbum: String? = null
+    private var pendingReferer: String = Trust.HOME_URL
+    private var pendingItems: List<MediaItem> = emptyList()
+    private var needsStorage = false
 
-    fun startZip(activity: Activity, payload: AlbumPayload, items: List<MediaItem>) {
-        if (items.isEmpty()) {
+    val isBusy: Boolean get() = DownloadStore.albumInProgress != null
+
+    fun start(activity: Activity, album: String, referer: String, items: List<MediaItem>): Boolean {
+        val files = items.filter { !it.isStreamManifest() }
+        if (files.isEmpty()) {
             activity.toast("Nothing to download here")
-            return
+            return false
         }
-        zipItems = items
-        zipReferer = payload.pageUrl
-        zipTitle = payload.title.ifBlank { "HotPic album" }
-        val stem = sanitizeFileName(zipTitle).ifBlank { "HotPic album" }.take(60)
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/zip"
-            putExtra(Intent.EXTRA_TITLE, "$stem.zip")
+        if (isBusy) {
+            activity.toast("A download is already running")
+            return false
         }
-        try {
-            activity.startActivityForResult(intent, REQUEST_ZIP)
-        } catch (error: Exception) {
-            activity.toast("No system file picker available")
+        pendingAlbum = album.ifBlank { "HotPic album" }
+        pendingReferer = referer.takeIf { Trust.isSiteUrl(it) } ?: Trust.HOME_URL
+        pendingItems = files
+        val missing = ArrayList<String>(2)
+        needsStorage = needsStoragePermission(activity)
+        if (needsStorage) missing.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsAllowed(activity)) {
+            missing.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-    }
-
-    fun startSingle(activity: Activity, item: MediaItem) {
-        if (item.isStreamManifest()) {
-            // HLS/DASH playlists are playable streams, not files: saving them would
-            // only produce a text playlist instead of a video.
-            activity.toast("Streaming video plays in the built-in player")
-            return
-        }
-        singleItem = item
-        singleReferer = item.page?.takeIf { Trust.isSiteUrl(it) } ?: Trust.HOME_URL
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = item.mimeType()
-            putExtra(Intent.EXTRA_TITLE, item.suggestedName(0))
-        }
-        try {
-            activity.startActivityForResult(intent, REQUEST_SINGLE)
-        } catch (error: Exception) {
-            activity.toast("No system file picker available")
-        }
-    }
-
-    /** Returns true when the result belonged to the download flow. */
-    fun handleResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != REQUEST_ZIP && requestCode != REQUEST_SINGLE) return false
-        val uri = data?.data
-        if (resultCode != Activity.RESULT_OK || uri == null) {
-            clear()
+        if (missing.isEmpty()) {
+            launch(activity)
             return true
         }
-        if (requestCode == REQUEST_ZIP) {
-            val items = zipItems
-            if (items.isEmpty()) {
-                activity.toast("Nothing to download")
-            } else {
-                launch(activity, uri, items, zipReferer, zipTitle, zip = true)
-            }
-        } else {
-            val item = singleItem
-            if (item == null) {
-                activity.toast("Nothing to download")
-            } else {
-                launch(activity, uri, listOf(item), singleReferer, "HotPic file", zip = false)
-            }
-        }
-        clear()
+        activity.requestPermissions(missing.toTypedArray(), REQUEST_STORAGE)
         return true
     }
 
-    private fun launch(
-        activity: Activity,
-        output: Uri,
-        items: List<MediaItem>,
-        referer: String,
-        title: String,
-        zip: Boolean
-    ) {
+    fun handleResult(activity: Activity, requestCode: Int, grantResults: IntArray): Boolean {
+        if (requestCode != REQUEST_STORAGE) return false
+        val storageGranted = !needsStorage || (
+            grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            )
+        if (!storageGranted) {
+            activity.toast("Storage permission is needed to save files")
+            clear()
+            return true
+        }
+        launch(activity)
+        return true
+    }
+
+    private fun needsStoragePermission(activity: Activity): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return false
+        return ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) != PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun notificationsAllowed(activity: Activity): Boolean {
+        return ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun launch(activity: Activity) {
+        val album = pendingAlbum
+        val items = pendingItems
+        if (album == null || items.isEmpty()) {
+            clear()
+            return
+        }
         val array = JSONArray()
-        items.forEachIndexed { index, item ->
-            val row = JSONObject()
-            row.put("url", item.url)
-            row.put("kind", item.kind)
-            row.put("name", item.suggestedName(index))
-            array.put(row)
-        }
-        val intent = Intent(activity, DownloadService::class.java).apply {
-            action = DownloadService.ACTION_START
-            putExtra(DownloadService.EXTRA_OUTPUT_URI, output.toString())
-            putExtra(DownloadService.EXTRA_REFERER, referer)
-            putExtra(DownloadService.EXTRA_TITLE, title)
-            putExtra(DownloadService.EXTRA_ITEMS_JSON, array.toString())
-            putExtra(DownloadService.EXTRA_ZIP, zip)
-        }
-        try {
-            ContextCompat.startForegroundService(activity, intent)
-            activity.toast(if (zip) "Album download started" else "Download started")
-        } catch (error: Exception) {
-            activity.toast("Could not start the downloader: ${error.message ?: "unknown error"}")
-        }
+        for (item in items) array.put(item.toJson())
+        val intent = Intent(activity, DownloadService::class.java)
+            .setAction(DownloadService.ACTION_START)
+            .putExtra(DownloadService.EXTRA_TITLE, album)
+            .putExtra(DownloadService.EXTRA_REFERER, pendingReferer)
+            .putExtra(DownloadService.EXTRA_ITEMS, array.toString())
+        ContextCompat.startForegroundService(activity, intent)
+        activity.toast("Saving ${items.size} file${if (items.size == 1) "" else "s"}…")
+        clear()
     }
 
     private fun clear() {
-        zipItems = emptyList()
-        singleItem = null
+        pendingAlbum = null
+        pendingItems = emptyList()
+        pendingReferer = Trust.HOME_URL
     }
 }

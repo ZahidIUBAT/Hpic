@@ -8,6 +8,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.widget.ImageView
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -23,6 +24,9 @@ class ZoomImageView @JvmOverloads constructor(
 
     var onTap: ((Float) -> Unit)? = null
 
+    /** Swipe down on an unzoomed picture asks the viewer to close. */
+    var onDismiss: (() -> Unit)? = null
+
     /** When true the picture fills the view (crop) instead of fitting inside it. */
     var fill: Boolean = false
         set(value) {
@@ -36,6 +40,8 @@ class ZoomImageView @JvmOverloads constructor(
     private var translateX = 0f
     private var translateY = 0f
     private var laidOut = false
+    private var dragY = 0f
+    private var dismissing = false
 
     private val scaleDetector = ScaleGestureDetector(
         context,
@@ -76,7 +82,15 @@ class ZoomImageView @JvmOverloads constructor(
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
-                if (scale <= 1.02f) return false
+                if (scale <= 1.02f) {
+                    // Not zoomed: let sideways swipes page, take vertical swipes.
+                    if (abs(distanceY) <= abs(distanceX)) return false
+                    dragY -= distanceY
+                    dismissing = true
+                    translationY = dragY
+                    alpha = (1f - abs(dragY) / (height.coerceAtLeast(1) * 1.6f)).coerceIn(0.35f, 1f)
+                    return true
+                }
                 translateX -= distanceX
                 translateY -= distanceY
                 applyTransform()
@@ -87,6 +101,13 @@ class ZoomImageView @JvmOverloads constructor(
                 onTap?.invoke(event.x)
                 return true
             }
+
+            override fun onFling(
+                first: MotionEvent?,
+                current: MotionEvent,
+                velocityX: Float,
+                velocityY: Float
+            ): Boolean = false
         }
     )
 
@@ -96,12 +117,29 @@ class ZoomImageView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (scale > 1.02f) {
+            // While zoomed the picture keeps the gesture; the pager must stand down.
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_UP) {
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (dismissing) settleDrag()
             performClick()
         }
         return true
+    }
+
+    private fun settleDrag() {
+        dismissing = false
+        val threshold = height * 0.22f
+        if (abs(dragY) > threshold) {
+            onDismiss?.invoke()
+            // Leave the picture where it is; the viewer is closing anyway.
+        } else {
+            animate().translationY(0f).alpha(1f).setDuration(180).start()
+            dragY = 0f
+        }
     }
 
     override fun performClick(): Boolean {

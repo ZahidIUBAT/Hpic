@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">HotPic Browser</string>
+    <string name="app_name">HotPic</string>
     <string name="home">Home</string>
     <string name="album">Album</string>
     <string name="download">Download</string>
@@ -32,4 +32,23 @@
     <string name="downloads">Downloads</string>
     <string name="shield_title">Shield &amp; filters</string>
     <string name="about_title">About HotPic Browser</string>
+    <string name="app_short">HotPic</string>
+    <string name="more">More</string>
+    <string name="back">Back</string>
+    <string name="retry">Retry</string>
+    <string name="loading_feed">Finding albums…</string>
+    <string name="loading_album">Loading album…</string>
+    <string name="picture_in_picture">Picture in picture</string>
+    <string name="open_folder">Open Downloads folder</string>
+    <string name="no_downloads">Downloads you start will show up here, one file at a time.</string>
+    <string name="blocked_count">%1$d blocked</string>
+    <string name="files_saved">Saved %1$d file(s) · %2$d failed</string>
+    <string name="open_in_browser">Open in browser</string>
+    <string name="copy_album_link">Copy album link</string>
+    <string name="download_single">Save this file</string>
+    <string name="reader_hint">Double-tap to zoom · swipe down to close</string>
+    <string name="video_hint">Tap for controls · swipe sideways to seek</string>
+    <string name="browser_title">Site</string>
+    <string name="open_app">Open in app</string>
+    <string name="count_items">%1$d files</string>
 </resources>

@@ -136,12 +136,43 @@ data class AlbumPayload(
     }
 }
 
+/** One album card on the home feed. */
+data class AlbumCard(
+    val url: String,
+    val title: String,
+    val cover: String? = null,
+    val count: Int = 0
+) {
+    fun toJson(): JSONObject {
+        return JSONObject()
+            .put("url", url)
+            .put("title", title)
+            .put("cover", cover ?: "")
+            .put("count", count)
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject?): AlbumCard? {
+            if (json == null) return null
+            val url = json.optString("url")
+            if (!Trust.isSiteUrl(url)) return null
+            val title = json.optString("title").ifBlank { "Album" }
+            val cover = json.optString("cover").takeIf { it.isNotBlank() && Trust.isMediaUrl(it) }
+            return AlbumCard(url = url, title = title, cover = cover, count = json.optInt("count", 0))
+        }
+    }
+}
+
 /** Hand-off object between activities; avoids putting megabytes into an Intent. */
 object AlbumBus {
     var pending: AlbumPayload? = null
     var last: AlbumPayload? = null
-    var viewerItems: List<MediaItem> = emptyList()
-    var viewerIndex: Int = 0
+    var feed: List<AlbumCard> = emptyList()
+    var feedIndex: Int = 0
+    var readerItems: List<MediaItem> = emptyList()
+    var readerIndex: Int = 0
+    var readerTitle: String = "HotPic album"
+    var readerPageUrl: String = Trust.HOME_URL
 }
 
 object MediaMerge {

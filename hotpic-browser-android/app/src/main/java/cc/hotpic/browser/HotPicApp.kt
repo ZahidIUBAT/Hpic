@@ -12,6 +12,7 @@ class HotPicApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        DownloadStore.attach(this)
     }
 
     /** Same UA the WebView uses, so image CDNs treat us like the browser. */

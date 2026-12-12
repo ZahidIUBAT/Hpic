@@ -1,0 +1,336 @@
+package cc.hotpic.browser
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.WebView
+import coil.imageLoader
+import coil.request.ImageRequest
+
+/**
+ * The app's memory of HotPic.
+ *
+ * One headless [SiteEngine] serves every screen, the home feed is kept in
+ * order, and recently opened albums stay in an LRU so paging back and forth is
+ * instant. Everything here runs on the main thread.
+ */
+object Repository {
+
+    private const val FEED_SCROLL_LIMIT = 8
+    private const val ALBUM_CACHE_SIZE = 24
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var engine: SiteEngine? = null
+
+    private var appContext: Context? = null
+
+    val feed = ArrayList<AlbumCard>()
+    var feedTitle: String = "HotPic"
+        private set
+    var feedUrl: String = Trust.HOME_URL
+        private set
+    var nav: Map<String, String> = emptyMap()
+        private set
+
+    private var feedScrolls = 0
+    private var feedLoading = false
+    private var feedError: String? = null
+
+    private val albums = object : LinkedHashMap<String, AlbumPayload>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AlbumPayload>?): Boolean {
+            return size > ALBUM_CACHE_SIZE
+        }
+    }
+
+    private val waiting = HashMap<String, MutableList<(AlbumPayload?) -> Unit>>()
+    private val prefetching = HashSet<String>()
+
+    fun init(context: Context) {
+        if (engine != null) return
+        appContext = context.applicationContext
+        SiteEngine.warmHosts()
+        engine = SiteEngine(WebView(context.applicationContext))
+    }
+
+    /**
+     * Moves the engine WebView into a screen's hidden host.
+     *
+     * The engine only needs to be attached to a window for layout-sensitive
+     * page scripts (lazy loading, scroll handlers); it is always invisible.
+     */
+    fun host(container: ViewGroup) {
+        val view = engine?.webView ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+        container.removeAllViews()
+        view.alpha = 0f
+        container.addView(
+            view,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+    }
+
+    fun detach() {
+        val view = engine?.webView ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+    }
+
+    val isReady: Boolean get() = engine != null
+    val blockedCount: Int get() = AdBlocker.blockCount.get()
+
+    fun cached(url: String?): AlbumPayload? {
+        if (url == null) return null
+        return albums[url]
+    }
+
+    fun put(payload: AlbumPayload) {
+        albums[payload.pageUrl] = payload
+    }
+
+    /** True while a first feed page has never arrived. */
+    val feedEmpty: Boolean get() = feed.isEmpty()
+
+    /**
+     * Loads (or extends) the home feed. [refresh] starts over from the site's
+     * home page; otherwise the current list page is scrolled further down.
+     */
+    fun loadFeed(refresh: Boolean, callback: (Boolean, String?) -> Unit) {
+        val engine = engine ?: run {
+            callback(false, "Engine not ready")
+            return
+        }
+        if (feedLoading) {
+            callback(false, null)
+            return
+        }
+        feedLoading = true
+        if (refresh || feed.isEmpty()) {
+            feedScrolls = 0
+            engine.request(Trust.HOME_URL, 0, SiteEngine.PRIORITY_HIGH) { home ->
+                if (home == null) {
+                    feedLoading = false
+                    feedError = "Can't reach HotPic. Check the connection and retry."
+                    callback(false, feedError)
+                    return@request
+                }
+                // The home page may be a hero page with a single featured album;
+                // in that case follow its own "albums" navigation entry.
+                val direct = home.albums
+                if (direct.size >= 2) {
+                    install(direct, home.title, home.url, home.nav)
+                    feedLoading = false
+                    callback(true, null)
+                } else {
+                    val next = home.nav["albums"] ?: home.nav["all"] ?: home.nav["latest"]
+                    if (next == null) {
+                        feedLoading = false
+                        feedError = "No albums found on the home page."
+                        callback(false, feedError)
+                    } else {
+                        engine.request(next, 0, SiteEngine.PRIORITY_HIGH) { list ->
+                            feedLoading = false
+                            if (list == null) {
+                                feedError = "Can't load the album list."
+                                callback(false, feedError)
+                            } else {
+                                install(list.albums, list.title, list.url, list.nav)
+                                feedError = if (feed.isEmpty()) "No albums found." else null
+                                callback(feed.isNotEmpty(), feedError)
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        feedScrolls = (feedScrolls + 1).coerceAtMost(FEED_SCROLL_LIMIT)
+        val onPage: (SiteEngine.Page?) -> Unit = { page ->
+            feedLoading = false
+            if (page == null) {
+                callback(false, "Can't load more right now.")
+            } else {
+                val added = merge(page.albums)
+                callback(added > 0, if (added == 0) "No more albums." else null)
+            }
+        }
+        val current = engine.currentUrl
+        if (current != null && samePage(current, feedUrl)) {
+            engine.more(1, onPage)
+        } else {
+            engine.request(feedUrl, feedScrolls, SiteEngine.PRIORITY_HIGH, onPage)
+        }
+    }
+
+    private fun install(cards: List<AlbumCard>, title: String, url: String, links: Map<String, String>) {
+        feed.clear()
+        merge(cards)
+        if (title.isNotBlank()) feedTitle = title
+        feedUrl = if (url.isNotBlank()) url else Trust.HOME_URL
+        nav = links
+    }
+
+    /** Loads an arbitrary site page (a navigation chip, a random album list). */
+    fun loadFeedFrom(url: String, callback: (Boolean, String?) -> Unit) {
+        val engine = engine ?: run {
+            callback(false, "Engine not ready")
+            return
+        }
+        if (!Trust.isSiteUrl(url)) {
+            callback(false, "That is not a HotPic link.")
+            return
+        }
+        if (feedLoading) {
+            callback(false, null)
+            return
+        }
+        feedLoading = true
+        feedScrolls = 0
+        engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
+            feedLoading = false
+            if (page == null) {
+                callback(false, "Can't load that page.")
+            } else {
+                install(page.albums, page.title, page.url, page.nav)
+                callback(feed.isNotEmpty(), if (feed.isEmpty()) "No albums on that page." else null)
+            }
+        }
+    }
+
+    private fun merge(cards: List<AlbumCard>): Int {
+        val seen = feed.mapTo(HashSet(feed.size + cards.size)) { it.url }
+        var added = 0
+        for (card in cards) {
+            if (seen.add(card.url)) {
+                feed.add(card)
+                added++
+            }
+        }
+        return added
+    }
+
+    /** Fetches one album's media, sharing the result with every caller. */
+    fun loadAlbum(url: String?, callback: (AlbumPayload?) -> Unit) {
+        if (url == null || !Trust.isSiteUrl(url)) {
+            callback(null)
+            return
+        }
+        albums[url]?.let {
+            prefetchNeighbours(url)
+            callback(it)
+            return
+        }
+        val engine = engine ?: run {
+            callback(null)
+            return
+        }
+        val queue = waiting[url]
+        if (queue != null) {
+            queue.add(callback)
+            return
+        }
+        waiting[url] = mutableListOf(callback)
+        engine.request(url, 1, SiteEngine.PRIORITY_HIGH) { page ->
+            val payload = page?.let { albumFrom(it) }
+            if (payload != null) {
+                albums[url] = payload
+                albums[payload.pageUrl] = payload
+                prefetchImages(payload.items, 10)
+            }
+            val callbacks = waiting.remove(url) ?: mutableListOf()
+            for (entry in callbacks) entry(payload)
+        }
+    }
+
+    /** Quietly loads albums that the user is likely to swipe to next. */
+    fun prefetch(urls: List<String>) {
+        val engine = engine ?: return
+        for (url in urls) {
+            if (url.isBlank() || !Trust.isSiteUrl(url)) continue
+            if (albums.containsKey(url)) continue
+            if (!prefetching.add(url)) continue
+            engine.request(url, 0, SiteEngine.PRIORITY_LOW) { page ->
+                prefetching.remove(url)
+                val payload = page?.let { albumFrom(it) } ?: return@request
+                if (payload.items.isEmpty()) return@request
+                albums[url] = payload
+                albums[payload.pageUrl] = payload
+                prefetchImages(payload.items, 6)
+            }
+        }
+    }
+
+    fun prefetchAround(index: Int) {
+        if (feed.isEmpty()) return
+        val urls = ArrayList<String>(3)
+        if (index > 0) urls.add(feed[index - 1].url)
+        if (index + 1 < feed.size) urls.add(feed[index + 1].url)
+        if (index + 2 < feed.size) urls.add(feed[index + 2].url)
+        prefetch(urls)
+    }
+
+    private fun prefetchNeighbours(url: String) {
+        val index = feed.indexOfFirst { it.url == url }
+        if (index >= 0) prefetchAround(index)
+    }
+
+    /** Warms Coil's cache so a grid appears without a spinner. */
+    fun prefetchImages(items: List<MediaItem>, limit: Int = 12) {
+        val context = appContext ?: return
+        val loader = context.imageLoader
+        val count = limit.coerceAtMost(items.size)
+        for (index in 0 until count) {
+            val item = items[index]
+            val data = item.thumbUrl() ?: item.url
+            if (!Trust.isMediaUrl(data)) continue
+            val request = ImageRequest.Builder(context)
+                .data(data)
+                .addHeader("Referer", Trust.HOME_URL)
+                .build()
+            loader.enqueue(request)
+        }
+    }
+
+    fun backToTop(): Boolean {
+        if (feed.isEmpty()) {
+            loadFeed(true) { _, _ -> }
+            return true
+        }
+        val engine = engine ?: return false
+        engine.request(feedUrl, 0, SiteEngine.PRIORITY_HIGH) { page ->
+            if (page != null && page.albums.isNotEmpty()) {
+                feed.clear()
+                merge(page.albums)
+            }
+        }
+        return true
+    }
+
+    private fun albumFrom(page: SiteEngine.Page): AlbumPayload {
+        return AlbumPayload(
+            title = page.title.ifBlank { "HotPic album" },
+            pageUrl = page.url,
+            items = page.media
+        )
+    }
+
+    private fun samePage(left: String, right: String): Boolean {
+        val a = Trust.parse(left)
+        val b = Trust.parse(right)
+        if (a?.host != b?.host) return false
+        return a?.path?.trimEnd('/') == b?.path?.trimEnd('/')
+    }
+
+    /** Releases engine resources when the app goes away. */
+    fun shutdown() {
+        handler.removeCallbacksAndMessages(null)
+        engine?.destroy()
+        engine = null
+        waiting.clear()
+        prefetching.clear()
+        albums.clear()
+        feed.clear()
+    }
+}

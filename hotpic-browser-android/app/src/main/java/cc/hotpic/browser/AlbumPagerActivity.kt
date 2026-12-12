@@ -1,0 +1,431 @@
+package cc.hotpic.browser
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.GridView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.PagerSnapHelper
+import androidx.recyclerview.widget.RecyclerView
+import java.util.Locale
+
+/**
+ * One album per page, swipe sideways for the next album.
+ *
+ * Album data comes from [Repository], which keeps the neighbours warm, so the
+ * next page usually paints its grid before the swipe ends.
+ */
+class AlbumPagerActivity : Activity() {
+
+    private lateinit var pager: RecyclerView
+    private lateinit var headerTitle: TextView
+    private lateinit var headerCounter: TextView
+    private lateinit var adapter: PageAdapter
+    private lateinit var snap: PagerSnapHelper
+
+    private var current = 0
+
+    private val feed: List<AlbumCard>
+        get() = AlbumBus.feed
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_album_pager)
+        Repository.init(this)
+        DownloadStore.attach(this)
+        Repository.host(findViewById(R.id.engineHost))
+        if (feed.isEmpty()) {
+            finish()
+            return
+        }
+        current = AlbumBus.feedIndex.coerceIn(0, feed.size - 1)
+
+        pager = findViewById(R.id.pager)
+        headerTitle = findViewById(R.id.headerTitle)
+        headerCounter = findViewById(R.id.headerCounter)
+
+        val manager = LinearLayoutManager(this, RecyclerView.HORIZONTAL, false)
+        pager.layoutManager = manager
+        pager.setHasFixedSize(true)
+        pager.itemAnimator = null
+        pager.setItemViewCacheSize(3)
+        snap = PagerSnapHelper()
+        snap.attachToRecyclerView(pager)
+
+        adapter = PageAdapter()
+        pager.adapter = adapter
+        pager.scrollToPosition(current)
+        updateHeader(current)
+
+        pager.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(view: RecyclerView, newState: Int) {
+                if (newState != RecyclerView.SCROLL_STATE_IDLE) return
+                val snapped = snap.findSnapView(manager) ?: return
+                val position = manager.getPosition(snapped)
+                if (position == RecyclerView.NO_POSITION) return
+                current = position
+                updateHeader(position)
+                Repository.prefetchAround(position)
+            }
+        })
+
+        findViewById<ImageView>(R.id.btnBack).setOnClickListener { finish() }
+        findViewById<ImageView>(R.id.btnMenu).setOnClickListener { showMenu() }
+
+        Repository.prefetchAround(current)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        adapter.notifyDataSetChanged()
+    }
+
+    override fun onDestroy() {
+        Repository.detach()
+        super.onDestroy()
+    }
+
+    private fun updateHeader(position: Int) {
+        val card = feed.getOrNull(position) ?: return
+        headerTitle.text = card.title
+        headerCounter.text = String.format(Locale.US, "%d / %d", position + 1, feed.size)
+    }
+
+    private fun showMenu() {
+        val card = feed.getOrNull(current) ?: return
+        val options = arrayOf(
+            "Copy album link",
+            "Open album page in browser",
+            "Save the cover",
+            "Reload album"
+        )
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(card.title)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> copy(card.url)
+                    1 -> openBrowser(card.url)
+                    2 -> saveCover(card)
+                    3 -> {
+                        val holder = adapter.holderAt(current)
+                        holder?.reload()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun saveCover(card: AlbumCard) {
+        val cover = card.cover ?: run {
+            toast("This album has no cover")
+            return
+        }
+        DownloadFlow.start(this, "${card.title} cover", card.url, listOf(MediaItem(url = cover, kind = KIND_IMAGE)))
+    }
+
+    private fun copy(text: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("HotPic", text))
+        toast("Copied")
+    }
+
+    private fun openBrowser(url: String) {
+        startActivity(Intent(this, BrowserActivity::class.java).putExtra(BrowserActivity.EXTRA_URL, url))
+    }
+
+    internal fun openReader(items: List<MediaItem>, index: Int, title: String, pageUrl: String) {
+        if (items.isEmpty()) return
+        AlbumBus.readerItems = items
+        AlbumBus.readerIndex = index.coerceIn(0, items.size - 1)
+        AlbumBus.readerTitle = title
+        AlbumBus.readerPageUrl = pageUrl
+        startActivity(Intent(this, ReaderActivity::class.java))
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+    }
+
+    internal fun download(title: String, pageUrl: String, items: List<MediaItem>) {
+        DownloadFlow.start(this, title, pageUrl, items)
+    }
+
+    internal fun openItemPage(item: MediaItem, onDone: () -> Unit) {
+        val page = item.page
+        if (page.isNullOrBlank()) {
+            toast("This item has no page link")
+            onDone()
+            return
+        }
+        openBrowser(page)
+        onDone()
+    }
+
+    private fun toast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        DownloadFlow.handleResult(this, requestCode, grantResults)
+    }
+
+    // ------------------------------------------------------------------ adapter
+
+    private fun createPage(parent: ViewGroup): PageHolder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_album_page, parent, false)
+        return PageHolder(view)
+    }
+
+    private inner class PageAdapter : RecyclerView.Adapter<PageHolder>() {
+
+        private val holders = HashMap<Int, PageHolder>()
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder = createPage(parent)
+
+        override fun getItemCount(): Int = feed.size
+
+        override fun onBindViewHolder(holder: PageHolder, position: Int) {
+            holders[position] = holder
+            holder.bind(feed[position], position)
+        }
+
+        override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+            super.onAttachedToRecyclerView(recyclerView)
+        }
+
+        override fun onViewRecycled(holder: PageHolder) {
+            super.onViewRecycled(holder)
+            holders.remove(holder.bindingAdapterPosition)
+        }
+
+        fun holderAt(position: Int): PageHolder? = holders[position]
+    }
+
+    private inner class PageHolder(view: View) : RecyclerView.ViewHolder(view) {
+
+        private val title: TextView = view.findViewById(R.id.albumTitle)
+        private val subtitle: TextView = view.findViewById(R.id.albumSubtitle)
+        private val chips: LinearLayout = view.findViewById(R.id.chips)
+        private val grid: GridView = view.findViewById(R.id.grid)
+        private val statePanel: LinearLayout = view.findViewById(R.id.pageState)
+        private val progress: ProgressBar = view.findViewById(R.id.pageProgress)
+        private val message: TextView = view.findViewById(R.id.pageMessage)
+        private val btnFull: Button = view.findViewById(R.id.btnFull)
+        private val btnPhotos: Button = view.findViewById(R.id.btnPhotos)
+        private val btnVideos: Button = view.findViewById(R.id.btnVideos)
+
+        private var card: AlbumCard? = null
+        private var payload: AlbumPayload? = null
+        private var filter = FILTER_ALL
+        private var requested = false
+
+        private val gridAdapter = MediaGridAdapter(
+            grid,
+            onClick = { index ->
+                val items = visibleItems()
+                if (index in items.indices) {
+                    openReader(items, index, albumTitle(), albumUrl())
+                }
+            },
+            onLongClick = { index -> showItemMenu(index) }
+        )
+
+        init {
+            grid.adapter = gridAdapter
+            grid.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: android.widget.AbsListView?, scrollState: Int) = Unit
+                override fun onScroll(view: android.widget.AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) = Unit
+            })
+            btnFull.setOnClickListener { startDownload(FILTER_ALL) }
+            btnPhotos.setOnClickListener { startDownload(FILTER_PHOTOS) }
+            btnVideos.setOnClickListener { startDownload(FILTER_VIDEOS) }
+        }
+
+        fun bind(entry: AlbumCard, position: Int) {
+            card = entry
+            title.text = entry.title
+            title.visibility = View.GONE
+            subtitle.text = if (entry.count > 0) getString(R.string.count_items, entry.count) else "Album ${position + 1}"
+            buildChips(entry.count)
+            val cached = Repository.cached(entry.url)
+            if (cached != null && cached.items.isNotEmpty()) {
+                apply(cached)
+            } else {
+                payload = null
+                showLoading(entry)
+                load(entry)
+            }
+        }
+
+        fun reload() {
+            val entry = card ?: return
+            payload = null
+            requested = false
+            showLoading(entry)
+            load(entry)
+        }
+
+        private fun showLoading(entry: AlbumCard) {
+            gridAdapter.data = emptyList()
+            statePanel.visibility = View.VISIBLE
+            progress.visibility = View.VISIBLE
+            message.text = getString(R.string.loading_album)
+            newChipsEnabled(false)
+        }
+
+        private fun load(entry: AlbumCard) {
+            if (requested) return
+            requested = true
+            Repository.loadAlbum(entry.url) { loaded ->
+                if (card?.url != entry.url) return@loadAlbum
+                requested = false
+                if (loaded == null || loaded.items.isEmpty()) {
+                    statePanel.visibility = View.VISIBLE
+                    progress.visibility = View.GONE
+                    message.text = "This album didn't expose any media. Pull to retry."
+                    newChipsEnabled(true)
+                } else {
+                    apply(loaded)
+                }
+            }
+        }
+
+        private fun apply(loaded: AlbumPayload) {
+            payload = loaded
+            statePanel.visibility = View.GONE
+            subtitle.text = getString(R.string.count_items, loaded.items.size)
+            applyFilter()
+            newChipsEnabled(true)
+        }
+
+        private fun applyFilter() {
+            val items = visibleItems()
+            gridAdapter.data = items
+            if (items.isEmpty()) {
+                statePanel.visibility = View.VISIBLE
+                progress.visibility = View.GONE
+                message.text = getString(R.string.empty_filter)
+            } else {
+                statePanel.visibility = View.GONE
+            }
+            btnFull.visibility = View.VISIBLE
+            btnPhotos.isEnabled = payload?.items?.any { !it.isVideo } == true
+            btnVideos.isEnabled = payload?.items?.any { it.isVideo } == true
+        }
+
+        private fun buildChips(declaredCount: Int) {
+            chips.removeAllViews()
+            val options = listOf(
+                FILTER_ALL to getString(R.string.all),
+                FILTER_PHOTOS to getString(R.string.photos),
+                FILTER_VIDEOS to getString(R.string.videos)
+            )
+            for ((value, label) in options) {
+                val chip = TextView(this@AlbumPagerActivity)
+                chip.text = label
+                chip.setTextSize(12f)
+                chip.gravity = android.view.Gravity.CENTER
+                chip.setPadding(dp(14), 0, dp(14), 0)
+                chip.setBackgroundResource(R.drawable.bg_chip)
+                chip.setTextColor(getColor(R.color.hp_text))
+                chip.isSelected = value == filter
+                val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34))
+                params.marginEnd = dp(8)
+                chip.layoutParams = params
+                chip.setOnClickListener {
+                    if (filter == value) return@setOnClickListener
+                    filter = value
+                    for (index in 0 until chips.childCount) {
+                        chips.getChildAt(index).isSelected = index == value
+                    }
+                    applyFilter()
+                }
+                chip.isEnabled = when (value) {
+                    FILTER_PHOTOS -> declaredCount <= 0 || payload == null || payload?.items?.any { !it.isVideo } == true
+                    FILTER_VIDEOS -> payload == null || payload?.items?.any { it.isVideo } == true
+                    else -> true
+                }
+                chips.addView(chip)
+            }
+        }
+
+        private fun newChipsEnabled(enabled: Boolean) {
+            for (index in 0 until chips.childCount) {
+                chips.getChildAt(index).isEnabled = enabled
+            }
+        }
+
+        private fun visibleItems(): List<MediaItem> {
+            val items = payload?.items ?: return emptyList()
+            return when (filter) {
+                FILTER_PHOTOS -> items.filter { !it.isVideo }
+                FILTER_VIDEOS -> items.filter { it.isVideo }
+                else -> items
+            }
+        }
+
+        private fun albumTitle(): String = payload?.title ?: card?.title ?: "HotPic album"
+
+        private fun albumUrl(): String = payload?.pageUrl ?: card?.url ?: Trust.HOME_URL
+
+        private fun startDownload(mode: Int) {
+            val items = payload?.items ?: emptyList()
+            val selected = when (mode) {
+                FILTER_PHOTOS -> items.filter { !it.isVideo }
+                FILTER_VIDEOS -> items.filter { it.isVideo }
+                else -> items
+            }
+            if (selected.isEmpty()) {
+                toast(if (mode == FILTER_VIDEOS) getString(R.string.empty_filter) else "This album is empty")
+                return
+            }
+            download(albumTitle(), albumUrl(), selected)
+        }
+
+        private fun showItemMenu(index: Int) {
+            val items = visibleItems()
+            val item = items.getOrNull(index) ?: return
+            val options = arrayOf(
+                if (item.isVideo) "Play video" else "View photo",
+                "Save this file",
+                "Copy link",
+                "Open item page"
+            )
+            AlertDialog.Builder(this@AlbumPagerActivity, R.style.HotPicDialog)
+                .setTitle(item.title ?: if (item.isVideo) "Video" else "Photo")
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0 -> openReader(items, index, albumTitle(), albumUrl())
+                        1 -> download("${albumTitle()} – file", albumUrl(), listOf(item))
+                        2 -> copy(item.url)
+                        3 -> openItemPage(item) { }
+                    }
+                }
+                .setNegativeButton(getString(R.string.cancel), null)
+                .show()
+        }
+
+        private fun toast(message: String) {
+            android.widget.Toast.makeText(this@AlbumPagerActivity, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    companion object {
+        private const val FILTER_ALL = 0
+        private const val FILTER_PHOTOS = 1
+        private const val FILTER_VIDEOS = 2
+    }
+}

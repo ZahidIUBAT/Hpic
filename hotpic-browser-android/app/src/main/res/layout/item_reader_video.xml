@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/hp_black">
+
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/player"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/hp_black"
+        app:show_buffering="never"
+        app:use_controller="false" />
+
+    <cc.hotpic.browser.GestureOverlay
+        android:id="@+id/gestures"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <ImageView
+        android:id="@+id/videoBadge"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_play_circle"
+        android:contentDescription="@string/play"
+        android:padding="9dp"
+        android:src="@drawable/ic_play"
+        android:tint="@color/hp_white" />
+</FrameLayout>
