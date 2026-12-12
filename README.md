@@ -55,7 +55,7 @@ Pop-ups are attacked from four directions at once:
    ad slots — it runs *before* the page's own scripts.
 2. **No new windows**: `setSupportMultipleWindows(false)`, `onCreateWindow → false`,
    `target=_blank` navigations are absorbed by the in-app history.
-3. **Native request filter**: ~130 ad/tracker/pop-under hosts plus third-party
+3. **Native request filter**: 127 curated ad/tracker/pop-under hosts plus third-party
    `text/html` frames are answered with an empty 204, using a curated offline list — no
    EasyList download, so it works offline and cannot fail open.
 4. **Navigation guard**: off-site links, `intent://`, `market://` and `tg://` redirects
@@ -67,8 +67,9 @@ switch.
 
 ## Install
 
-1. Open **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact,
-   or grab the APK from the latest release.
+1. Grab `HotPicBrowser-1.0.0-release.apk` from
+   [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
+   **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
    this source).
 3. Optional: set the app's battery usage to *Unrestricted* on MIUI/One UI so long album
