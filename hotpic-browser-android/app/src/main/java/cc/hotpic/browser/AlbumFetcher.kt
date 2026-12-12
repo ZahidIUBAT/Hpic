@@ -71,7 +71,7 @@ object AlbumFetcher {
             val image = anchor.selectFirst("img")
             val video = if (image == null) anchor.selectFirst("video[poster]") else null
             val thumb = thumbOf(image) ?: posterOf(video)
-            val kind = if (VIDEO_ROUTE.containsMatchIn(page)) KIND_VIDEO else KIND_IMAGE
+            val kind = if (VIDEO_ROUTE.containsMatchIn(page) || looksLikeVideo(anchor)) KIND_VIDEO else KIND_IMAGE
             val title = image?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
             out.add(AlbumLink(page = page, thumb = thumb, kind = kind, title = title))
             if (out.size >= MAX_LINKS) break
@@ -101,6 +101,13 @@ object AlbumFetcher {
             if (first != null) return canonicalMediaUrl(first)
         }
         return null
+    }
+
+    /** Videos in a grid are marked with a player, a play badge or a duration. */
+    private fun looksLikeVideo(anchor: org.jsoup.nodes.Element): Boolean {
+        if (anchor.selectFirst("video, .play, .play-icon, .is-video, [class*=play], [data-video]") != null) return true
+        val text = anchor.text()
+        return DURATION.containsMatchIn(text)
     }
 
     private fun posterOf(video: org.jsoup.nodes.Element?): String? {
@@ -157,6 +164,7 @@ object AlbumFetcher {
         """\.(?:jpe?g|png|webp|gif|avif|mp4|webm|mov|m3u8)(?:[?#]|$)""",
         RegexOption.IGNORE_CASE
     )
+    private val DURATION = Regex("""\b\d{1,2}:\d{2}\b""")
     private const val MAX_LINKS = 1500
     private const val MAX_MEDIA = 400
 }

@@ -505,7 +505,7 @@ object Repository {
         val engine = engine ?: return
         val current = albums[url] ?: return
         val pending = current.items
-            .filter { it.provisional && it.kind == KIND_VIDEO && it.page != null }
+            .filter { it.provisional && it.page != null }
             .take(MAX_ENGINE_RESOLVE)
         if (pending.isEmpty()) return
         val found = ConcurrentHashMap<String, MediaItem>()
@@ -524,7 +524,8 @@ object Repository {
                 return
             }
             engine.request(page, 0, SiteEngine.PRIORITY_HIGH) { result ->
-                val hit = result?.media?.firstOrNull { it.isVideo }
+                val media = result?.media.orEmpty()
+                val hit = media.firstOrNull { it.isVideo } ?: media.firstOrNull()
                 if (hit != null) found[page] = hit
                 handler.postDelayed({ step() }, 120)
             }

@@ -110,7 +110,10 @@ object ItemResolver {
         document.selectFirst("meta[property=og:image], meta[name=twitter:image]")
             ?.let { candidates.add(Candidate(it.attr("content"), 70)) }
 
-        val file = pick(candidates, isVideoRoute)
+        // The route is not a reliable kind: this site serves videos under /i/ too.
+        val pageHasVideo = isVideoRoute ||
+            document.selectFirst("video, [data-jid], .video-player, #player, .player") != null
+        val file = pick(candidates, pageHasVideo)
         if (file == null) {
             ResolveLog.note(itemUrl, "no file (${candidates.size} candidates, ${document.title().take(40)})")
             return null
@@ -130,17 +133,22 @@ object ItemResolver {
         return canonicalMediaUrl(raw)
     }
 
-    private fun pick(candidates: List<Candidate>, videoRoute: Boolean): MediaItem? {
+    /**
+     * @param wantVideo true for pages with a player. Videos never fall back to an
+     * image: `og:image` on those pages is the poster, not a downloadable file.
+     */
+    private fun pick(candidates: List<Candidate>, wantVideo: Boolean): MediaItem? {
+        val ordered = candidates.filter { it.raw.isNotBlank() }.sortedByDescending { it.score }
         var best: MediaItem? = null
         var bestScore = -1
-        for (candidate in candidates.filter { it.raw.isNotBlank() }.sortedByDescending { it.score }) {
+        for (candidate in ordered) {
             val canonical = canonicalMediaUrl(candidate.raw) ?: continue
             if (!Trust.isMediaUrl(canonical)) continue
             if (JUNK_PATH.containsMatchIn(canonical)) continue
             if (THUMB_PATH.containsMatchIn(canonical)) continue
             val kind = detectMediaKind(canonical) ?: continue
-            if (videoRoute && kind == KIND_IMAGE) continue
-            if (!videoRoute && kind == KIND_VIDEO) continue
+            val isVideo = kind == KIND_VIDEO
+            if (wantVideo != isVideo) continue
             if (candidate.score <= bestScore) continue
             best = MediaItem(url = canonical, kind = kind)
             bestScore = candidate.score
