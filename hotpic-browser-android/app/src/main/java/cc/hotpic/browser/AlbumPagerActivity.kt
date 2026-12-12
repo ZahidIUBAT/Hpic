@@ -272,7 +272,7 @@ class AlbumPagerActivity : Activity() {
         private val chips: LinearLayout = view.findViewById(R.id.chips)
         private val grid: GridView = view.findViewById(R.id.grid)
         private val statePanel: LinearLayout = view.findViewById(R.id.pageState)
-        private val progress: ProgressBar = view.findViewById(R.id.pageProgress)
+        private val pageProgress: ProgressBar = view.findViewById(R.id.pageProgress)
         private val message: TextView = view.findViewById(R.id.pageMessage)
         private val btnFull: Button = view.findViewById(R.id.btnFull)
         private val btnPhotos: Button = view.findViewById(R.id.btnPhotos)
@@ -343,18 +343,28 @@ class AlbumPagerActivity : Activity() {
             val fresh = Repository.cached(entry.url) ?: return
             payload = fresh
             if (fresh.items.isNotEmpty()) {
-                statePanel.visibility = View.GONE
+                hideState()
                 applyFilter()
             }
             updateSubtitle()
         }
 
         private fun showLoading(entry: AlbumCard) {
+            if (payload != null) {
+                // Thumbnails are already on screen; an overlay would just cover them.
+                newChipsEnabled(true)
+                return
+            }
             gridAdapter.data = emptyList()
+            pageProgress.visibility = View.VISIBLE
             statePanel.visibility = View.VISIBLE
-            progress.visibility = View.VISIBLE
             message.text = getString(R.string.loading_album)
             newChipsEnabled(false)
+        }
+
+        private fun hideState() {
+            statePanel.visibility = View.GONE
+            pageProgress.visibility = View.GONE
         }
 
         private fun load(entry: AlbumCard) {
@@ -366,7 +376,7 @@ class AlbumPagerActivity : Activity() {
                 requested = false
                 if (loaded == null || loaded.items.isEmpty()) {
                     statePanel.visibility = View.VISIBLE
-                    progress.visibility = View.GONE
+                    pageProgress.visibility = View.GONE
                     message.text = getString(R.string.album_failed)
                     message.setOnClickListener { diagnose(entry.url) }
                     newChipsEnabled(true)
@@ -378,7 +388,7 @@ class AlbumPagerActivity : Activity() {
 
         private fun apply(loaded: AlbumPayload) {
             payload = loaded
-            statePanel.visibility = View.GONE
+            hideState()
             updateSubtitle()
             applyFilter()
             newChipsEnabled(true)
@@ -401,10 +411,10 @@ class AlbumPagerActivity : Activity() {
             gridAdapter.data = items
             if (items.isEmpty()) {
                 statePanel.visibility = View.VISIBLE
-                progress.visibility = View.GONE
+                pageProgress.visibility = View.GONE
                 message.text = getString(R.string.empty_filter)
             } else {
-                statePanel.visibility = View.GONE
+                hideState()
             }
             btnFull.visibility = View.VISIBLE
             btnPhotos.isEnabled = payload?.items?.any { !it.isVideo } == true

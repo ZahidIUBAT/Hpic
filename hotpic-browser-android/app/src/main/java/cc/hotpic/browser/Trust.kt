@@ -73,6 +73,23 @@ object Trust {
         }
     }
 
+    /**
+     * The site-host copy of a CDN URL, used as a second attempt for images.
+     * Returns null when [raw] is not a CDN media URL.
+     */
+    fun originalVariant(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            val uri = Uri.parse(raw)
+            if (uri.host?.lowercase() != "cdn3.kiwi99.space") return null
+            val path = uri.path ?: return null
+            if (!path.startsWith("/uploads/")) return null
+            uri.buildUpon().authority("hotpic.cc").build().toString()
+        } catch (error: Exception) {
+            null
+        }
+    }
+
     /** Rewrites a HotPic /uploads/ path onto the public media CDN. */
     fun cdnVariant(raw: String): String? {
         return try {

@@ -80,7 +80,19 @@ object ItemResolver {
             candidates.add(Candidate(it.attr("content"), 50))
         }
 
-        return pick(candidates, isVideoRoute)
+        val file = pick(candidates, isVideoRoute) ?: return null
+        if (file.kind != KIND_VIDEO) return file
+        return file.copy(poster = posterOf(document))
+    }
+
+    /** A still for the player tile: the player's poster, else the page's share image. */
+    private fun posterOf(document: Document): String? {
+        val poster = document.selectFirst("video[poster]")?.attr("poster")
+        val meta = poster?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.attr("content")
+            ?: document.selectFirst("img[itemprop=thumbnailUrl]")?.attr("src")
+            ?: return null
+        return canonicalMediaUrl(meta)
     }
 
     private fun pick(candidates: List<Candidate>, videoRoute: Boolean): MediaItem? {

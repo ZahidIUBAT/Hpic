@@ -59,7 +59,32 @@ class SiteEngine(val webView: WebView) {
     private val low = ArrayDeque<Job>()
     private var active: Job? = null
     private var scrollsLeft = 0
+    /**
+     * Media the WebView itself pulled in. Written from the WebView's IO threads and
+     * read on the main thread, so every access is guarded: an unguarded copy threw
+     * ArrayIndexOutOfBounds inside LinkedHashMap while a page was still loading.
+     */
     private val captured = LinkedHashMap<String, MediaItem>()
+    private val capturedLock = Any()
+
+    private fun captureMedia(url: String, kind: String) {
+        synchronized(capturedLock) {
+            if (captured.size >= MAX_CAPTURE) return
+            captured[url] = MediaItem(url = url, kind = kind)
+        }
+    }
+
+    private fun drainCaptured(): List<MediaItem> {
+        return synchronized(capturedLock) {
+            val copy = captured.values.toList()
+            captured.clear()
+            copy
+        }
+    }
+
+    private fun resetCaptured() {
+        synchronized(capturedLock) { captured.clear() }
+    }
     private var settling = false
     private var loadedUrl: String? = null
 
@@ -170,9 +195,7 @@ class SiteEngine(val webView: WebView) {
                 val kind = detectMediaKind(url)
                 if (kind != null && Trust.isMediaUrl(url)) {
                     Trust.registerMediaHost(Trust.hostOf(url))
-                    if (captured.size < MAX_CAPTURE) {
-                        captured[url] = MediaItem(url = url, kind = kind)
-                    }
+                    captureMedia(url, kind)
                 }
                 return null
             }
@@ -234,7 +257,7 @@ class SiteEngine(val webView: WebView) {
         val job = Job(current, scrolls.coerceIn(0, MAX_SCROLLS), PRIORITY_HIGH, callback)
         active = job
         scrollsLeft = job.scrolls
-        captured.clear()
+        resetCaptured()
         handler.postDelayed(timeout, TIMEOUT_MS)
         scrollsLeft++          // settle() consumes one step before scrolling
         settle(job)
@@ -258,7 +281,7 @@ class SiteEngine(val webView: WebView) {
         val job = high.removeFirstOrNull() ?: low.removeFirstOrNull() ?: return
         active = job
         scrollsLeft = job.scrolls
-        captured.clear()
+        resetCaptured()
         settling = false
         handler.postDelayed(timeout, TIMEOUT_MS)
         webView.loadUrl(job.url)
@@ -302,8 +325,7 @@ class SiteEngine(val webView: WebView) {
         val title = json.optString("title").ifBlank { "HotPic" }
         val type = json.optString("pageType").ifBlank { if (media.isEmpty()) "list" else "album" }
 
-        val extra = captured.values.toList()
-        captured.clear()
+        val extra = drainCaptured()
         val merged = Linker.merge(media, extra)
         val resolved = when {
             type == "album" || type == "list" -> type

@@ -8,8 +8,6 @@ import android.widget.BaseAdapter
 import android.widget.GridView
 import android.widget.ImageView
 import android.widget.TextView
-import coil.load
-import coil.request.ImageRequest
 import java.util.Locale
 
 /** Grid of pictures and videos inside one album. */
@@ -51,14 +49,8 @@ class MediaGridAdapter(
         label.text = if (item.isVideo) "PLAY" else item.extension().uppercase(Locale.US)
         label.visibility = View.VISIBLE
 
-        val request = ImageRequest.Builder(thumb.context)
-            .data(item.thumbUrl() ?: item.url)
-            .addHeader("Referer", referer())
-            .crossfade(true)
-            .placeholder(R.drawable.bg_photo_placeholder)
-            .error(R.drawable.bg_photo_placeholder)
-            .build()
-        thumb.load(request)
+        val image = item.thumbUrl() ?: if (item.isVideo) null else item.url
+        Thumbs.load(thumb, image, Trust.originalVariant(image), referer())
 
         view.setOnClickListener { onClick(position) }
         view.setOnLongClickListener {

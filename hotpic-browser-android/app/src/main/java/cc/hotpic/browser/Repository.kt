@@ -61,7 +61,7 @@ object Repository {
     private val prefetching = HashSet<String>()
 
     /** Item pages are read off the main thread; six at a time is plenty. */
-    private val resolver = Executors.newFixedThreadPool(6)
+    private val resolver = Executors.newFixedThreadPool(8)
     private val resolving = HashSet<String>()
     private val resolved = HashSet<String>()
     private val progress = HashMap<String, Pair<Int, Int>>()
@@ -220,9 +220,20 @@ object Repository {
     private fun install(cards: List<AlbumCard>, title: String, url: String, links: Map<String, String>) {
         feed.clear()
         merge(cards)
+        prefetchCovers()
         if (title.isNotBlank()) feedTitle = title
         feedUrl = if (url.isNotBlank()) url else Trust.HOME_URL
         nav = links
+    }
+
+    /** Warms the first screenful of covers so the grid paints as it scrolls in. */
+    fun prefetchCovers(limit: Int = 16) {
+        val items = feed.mapNotNull { card ->
+            val cover = card.cover ?: return@mapNotNull null
+            MediaItem(url = cover, kind = KIND_IMAGE, title = card.title)
+        }
+        if (items.isEmpty()) return
+        prefetchImages(items, limit, feedUrl)
     }
 
     /** Loads an arbitrary site page (a navigation chip, a random album list). */
@@ -339,7 +350,7 @@ object Repository {
         if (payload != null) {
             albums[url] = payload
             albums[payload.pageUrl] = payload
-            prefetchImages(payload.items, 12, payload.pageUrl)
+            prefetchImages(payload.items, 30, payload.pageUrl)
         }
         val callbacks = waiting.remove(url) ?: mutableListOf()
         for (entry in callbacks) entry(payload)
@@ -418,7 +429,12 @@ object Repository {
         val updated = current.items.map { item ->
             val pageUrl = item.page ?: return@map item
             val hit = found[pageUrl] ?: return@map item
-            item.copy(url = hit.url, kind = hit.kind, provisional = false)
+            item.copy(
+                url = hit.url,
+                kind = hit.kind,
+                poster = item.poster ?: hit.poster,
+                provisional = false
+            )
         }
         val payload = current.copy(items = updated)
         albums[url] = payload

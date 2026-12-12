@@ -64,14 +64,8 @@ class AlbumCardAdapter(
             } else {
                 count.visibility = View.GONE
             }
-            val request = ImageRequest.Builder(cover.context)
-                .data(card.cover)
-                .addHeader("Referer", referer())
-                .crossfade(true)
-                .placeholder(R.drawable.bg_photo_placeholder)
-                .error(R.drawable.bg_photo_placeholder)
-                .build()
-            cover.load(request)
+            val image = card.cover
+            Thumbs.load(cover, image, Trust.originalVariant(image), referer())
         }
     }
 }

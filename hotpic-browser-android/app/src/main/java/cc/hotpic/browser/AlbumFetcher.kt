@@ -69,7 +69,8 @@ object AlbumFetcher {
             if (!ITEM_ROUTE.containsMatchIn(page)) continue
             if (!seen.add(page)) continue
             val image = anchor.selectFirst("img")
-            val thumb = thumbOf(image)
+            val video = if (image == null) anchor.selectFirst("video[poster]") else null
+            val thumb = thumbOf(image) ?: posterOf(video)
             val kind = if (VIDEO_ROUTE.containsMatchIn(page)) KIND_VIDEO else KIND_IMAGE
             val title = image?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
             out.add(AlbumLink(page = page, thumb = thumb, kind = kind, title = title))
@@ -100,6 +101,14 @@ object AlbumFetcher {
             if (first != null) return canonicalMediaUrl(first)
         }
         return null
+    }
+
+    private fun posterOf(video: org.jsoup.nodes.Element?): String? {
+        if (video == null) return null
+        val raw = video.attr("poster").trim()
+        if (raw.isEmpty()) return null
+        val absolute = if (raw.startsWith("//")) "https:$raw" else video.absUrl("poster").ifEmpty { raw }
+        return canonicalMediaUrl(absolute)
     }
 
     /** JSON-LD gallery records are the fallback when a page has no grid markup. */

@@ -345,6 +345,8 @@ class HomeActivity : Activity() {
             append("Blocked requests: ${AdBlocker.blockCount.get()}\n")
             append("Blocked pop-ups: ${AdBlocker.popupCount.get()}\n")
             append("Downloads running: ${DownloadStore.activeCount()}\n")
+            append("\n== images ==\n")
+            append(ImageLog.summary())
         }
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setTitle(R.string.diagnostics)
