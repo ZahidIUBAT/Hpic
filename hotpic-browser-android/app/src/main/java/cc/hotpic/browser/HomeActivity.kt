@@ -279,6 +279,8 @@ class HomeActivity : Activity() {
 
     private fun showMenu() {
         val options = arrayOf(
+            "Search",
+            "Categories",
             getString(R.string.downloads),
             getString(R.string.browser_title),
             getString(R.string.shield_title),
@@ -289,15 +291,17 @@ class HomeActivity : Activity() {
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> startActivity(Intent(this, DownloadsActivity::class.java))
-                    1 -> startActivity(Intent(this, BrowserActivity::class.java))
-                    2 -> showShield()
-                    3 -> {
+                    0 -> showSearch()
+                    1 -> showCategories()
+                    2 -> startActivity(Intent(this, DownloadsActivity::class.java))
+                    3 -> startActivity(Intent(this, BrowserActivity::class.java))
+                    4 -> showShield()
+                    5 -> {
                         adapter.submit(emptyList())
                         loadFeed(refresh = true)
                     }
-                    4 -> showDiagnostics()
-                    5 -> showAbout()
+                    6 -> showDiagnostics()
+                    7 -> showAbout()
                 }
             }
             .show()
@@ -322,6 +326,52 @@ class HomeActivity : Activity() {
                 AdBlocker.resetStats()
                 updateBlockChip()
             }
+            .show()
+    }
+
+    /** Type a query; the site's own search route does the work. */
+    private fun showSearch() {
+        val input = android.widget.EditText(this)
+        input.hint = "Search albums"
+        input.setSingleLine(true)
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        input.setPadding(pad, pad, pad, pad)
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Search")
+            .setView(input)
+            .setPositiveButton("Go") { _, _ -> runSearch(input.text.toString()) }
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    private fun runSearch(query: String) {
+        showStatus("Searching for \"$query\"…", retry = false)
+        Repository.search(query) { ok, message ->
+            adapter.submit(Repository.feed)
+            buildNav()
+            if (ok) {
+                hideStatus()
+            } else {
+                showStatus(message ?: "Nothing found.", retry = false)
+            }
+        }
+    }
+
+    /** Every navigation link the site offers, in one list. */
+    private fun showCategories() {
+        val links = Repository.nav.entries.toList()
+        if (links.isEmpty()) {
+            toast("The site did not expose any categories")
+            return
+        }
+        val labels = links.map { it.key.replaceFirstChar { c -> c.uppercase() } }.toTypedArray()
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Categories")
+            .setItems(labels) { _, which ->
+                val entry = links[which]
+                openNav(entry.key, entry.value)
+            }
+            .setNegativeButton(R.string.close, null)
             .show()
     }
 

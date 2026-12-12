@@ -7,6 +7,7 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.WebView
 import coil.imageLoader
+import org.jsoup.Jsoup
 import coil.request.ImageRequest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -238,6 +239,85 @@ object Repository {
         prefetchImages(items, limit, feedUrl)
     }
 
+    /**
+     * Runs the site's own search and installs the result as the feed.
+     *
+     * The action URL and field name are read from the site's search form once, so a
+     * change of route on their side does not break the app.
+     */
+    fun search(query: String, callback: (Boolean, String?) -> Unit) {
+        val engine = engine ?: run {
+            callback(false, "Engine not ready")
+            return
+        }
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            callback(false, "Type something to search for.")
+            return
+        }
+        CrashGuard.note("search")
+        resolver.execute {
+            val url = searchUrlFor(trimmed)
+            handler.post {
+                engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
+                    if (page == null) {
+                        callback(false, "Search did not answer.")
+                        return@request
+                    }
+                    if (page.albums.isEmpty()) {
+                        callback(false, "No albums for \"$trimmed\"")
+                        return@request
+                    }
+                    install(page.albums, "Search: $trimmed", page.url, page.nav)
+                    callback(true, null)
+                }
+            }
+        }
+    }
+
+    @Volatile
+    private var searchTemplate: String? = null
+
+    private fun searchUrlFor(query: String): String {
+        val encoded = try {
+            java.net.URLEncoder.encode(query, "UTF-8")
+        } catch (error: Throwable) {
+            query
+        }
+        val template = searchTemplate ?: detectSearchTemplate().also { searchTemplate = it }
+        return template.replace("%s", encoded)
+    }
+
+    /** Finds the search form on the site's own front page. */
+    private fun detectSearchTemplate(): String {
+        val home = try {
+            Http.get(feedUrl, Trust.HOME_URL)?.body
+        } catch (error: Throwable) {
+            null
+        }
+        if (home != null) {
+            try {
+                val document = Jsoup.parse(home, feedUrl)
+                val form = document.selectFirst("form[action~=(?i)search], form[action~=(?i)find], form#search")
+                if (form != null) {
+                    var action = form.absUrl("action")
+                    if (action.isEmpty()) action = form.attr("action")
+                    val field = form.selectFirst("input[name]")?.attr("name")?.ifBlank { null } ?: "q"
+                    if (action.startsWith("http")) return "$action?$field=%s"
+                }
+                document.selectFirst("a[href~=(?i)search]")?.let { anchor ->
+                    val href = anchor.absUrl("href")
+                    if (href.startsWith("http") && !href.contains("search?", ignoreCase = true)) {
+                        return "$href?q=%s"
+                    }
+                }
+            } catch (error: Throwable) {
+                // Fall through to the default route.
+            }
+        }
+        return "https://hotpic.cc/search?q=%s"
+    }
+
     /** Loads an arbitrary site page (a navigation chip, a random album list). */
     fun loadFeedFrom(url: String, callback: (Boolean, String?) -> Unit) {
         val engine = engine ?: run {
@@ -387,7 +467,8 @@ object Repository {
         return AlbumPayload(
             title = fetched.title.ifBlank { "HotPic album" },
             pageUrl = url,
-            items = items
+            items = items,
+            details = fetched.details
         )
     }
 

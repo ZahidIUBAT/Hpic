@@ -61,6 +61,28 @@ object Http {
             .build()
     }
 
+    /**
+     * Thumbnails: short timeouts. A host the device cannot reach must fail in
+     * seconds, not hold a slot for half a minute.
+     */
+    val imageClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun imageRequest(url: String, referer: String): Request {
+        return Request.Builder()
+            .url(url)
+            .header("Referer", referer)
+            .header("User-Agent", SiteEngine.USER_AGENT)
+            .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .build()
+    }
+
     val downloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cookieJar(cookies)

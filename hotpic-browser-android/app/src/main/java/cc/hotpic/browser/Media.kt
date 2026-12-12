@@ -153,7 +153,9 @@ data class MediaItem(
 data class AlbumPayload(
     val title: String,
     val pageUrl: String,
-    val items: List<MediaItem>
+    val items: List<MediaItem>,
+    /** Author, tags and counts scraped from the album page; empty when unknown. */
+    val details: String = ""
 ) {
     fun toJson(): JSONObject {
         val array = JSONArray()
@@ -161,6 +163,7 @@ data class AlbumPayload(
         return JSONObject()
             .put("title", title)
             .put("pageUrl", pageUrl)
+            .put("details", details)
             .put("items", array)
     }
 }

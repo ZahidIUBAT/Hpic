@@ -1,16 +1,20 @@
 package cc.hotpic.browser
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
 import android.widget.ImageView
-import coil.load
-import coil.request.ImageRequest
 import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * Last few image results, so a screen that shows nothing can explain itself.
- * Coil failures are invisible otherwise: a 403 and a wrong URL look identical.
+ * A blocked host, a 404 and a broken file all look the same on screen.
  */
 object ImageLog {
 
@@ -18,26 +22,11 @@ object ImageLog {
     private val entries = Collections.synchronizedList(ArrayList<String>())
     private val counts = Collections.synchronizedMap(HashMap<String, Int>())
 
-    fun ok(url: String) {
-        record("ok", url)
-    }
+    fun ok(url: String, detail: String) = record("ok $detail", url)
 
-    fun start(url: String) {
-        record("start", url)
-    }
+    fun fail(url: String, detail: String) = record("fail $detail", url)
 
-    fun cancel(url: String) {
-        record("cancel", url)
-    }
-
-    fun skip(reason: String) {
-        record("skip: $reason", "")
-    }
-
-    fun fail(url: String, error: Throwable?) {
-        val reason = error?.let { "${it.javaClass.simpleName}: ${it.message ?: ""}" } ?: "failed"
-        record(reason.take(90), url)
-    }
+    fun skip(reason: String) = record("skip: $reason", "")
 
     private fun record(tag: String, url: String) {
         val host = if (url.isBlank()) "-" else Trust.hostOf(url) ?: "?"
@@ -54,46 +43,97 @@ object ImageLog {
         if (totals.isEmpty()) {
             lines.append("no image requests recorded\n")
         } else {
-            for (entry in totals.take(8)) lines.append(entry.key).append(": ").append(entry.value).append('\n')
+            for (entry in totals.take(10)) lines.append(entry.key).append(": ").append(entry.value).append('\n')
         }
         val recent = synchronized(entries) { entries.toList() }
         if (recent.isNotEmpty()) {
             lines.append("recent:\n")
-            for (line in recent.takeLast(8)) lines.append("  ").append(line).append('\n')
+            for (line in recent.takeLast(10)) lines.append("  ").append(line).append('\n')
         }
         return lines.toString()
     }
 
     private fun shorten(url: String): String {
+        if (url.isBlank()) return ""
         val clean = url.substringAfter("://", url)
         return if (clean.length <= 90) clean else clean.take(60) + "…" + clean.takeLast(24)
     }
 }
 
 /**
- * Loads a thumbnail, trying the CDN mirror and the site's own copy in turn.
+ * Thumbnail loader.
  *
- * HotPic lists media on its site host but serves it from a CDN (and vice versa for some
- * older albums), so one URL alone is a coin flip.
+ * Deliberately a plain HTTP GET plus BitmapFactory rather than an image library:
+ * the app has to be able to report the exact status, content type and byte count of
+ * every thumbnail it asks for, because "no pictures" on a page that loads in 300 ms
+ * meant something the library was hiding.
  */
 object Thumbs {
 
-    fun load(view: ImageView, primary: String?, alternate: String?, referer: String, size: Int = 0) {
-        // A CDN that the device cannot reach must never win over the host that is
-        // already serving pages: try the site copy of the same path first.
+    private val decoder = Executors.newFixedThreadPool(4)
+    private val main = Handler(Looper.getMainLooper())
+    private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    fun load(
+        view: ImageView,
+        primary: String?,
+        alternate: String?,
+        referer: String,
+        sizePx: Int = 0,
+        onBitmap: ((Bitmap?) -> Unit)? = null
+    ) {
         val candidates = ArrayList<String>(2)
         if (!primary.isNullOrBlank()) candidates.addAll(variants(primary))
         if (!alternate.isNullOrBlank()) {
             for (candidate in variants(alternate)) if (candidate !in candidates) candidates.add(candidate)
         }
         if (candidates.isEmpty()) {
-            ImageLog.skip(if (primary.isNullOrBlank()) "no url" else "duplicate")
+            ImageLog.skip("no url")
+            onBitmap?.invoke(null)
             return
         }
-        val key = candidates.first()
-        if (view.tag == key) return
+        val key = candidates.joinToString("|") + "@" + sizePx
+        if (onBitmap == null && view.tag == key) return
+
+        cache.get(key)?.let { cached ->
+            view.setImageBitmap(cached)
+            onBitmap?.invoke(cached)
+            return
+        }
         view.tag = key
-        attempt(view, candidates, 0, referer, size)
+        view.setImageResource(R.drawable.bg_photo_placeholder)
+
+        decoder.execute {
+            var bitmap: Bitmap? = null
+            for (candidate in candidates) {
+                bitmap = fetch(candidate, referer, sizePx)
+                if (bitmap != null) break
+            }
+            val result = bitmap
+            main.post {
+                if (result != null) cache.put(key, result)
+                if (onBitmap != null) {
+                    onBitmap.invoke(result)
+                } else if (view.tag == key && result != null) {
+                    view.setImageBitmap(result)
+                }
+            }
+        }
+    }
+
+    /** Warm the cache for a page the user is about to swipe to. */
+    fun prefetch(url: String, referer: String) {
+        val key = variants(url).joinToString("|") + "@0"
+        if (cache.get(key) != null) return
+        decoder.execute {
+            for (candidate in variants(url)) {
+                val bitmap = fetch(candidate, referer, 0) ?: continue
+                cache.put(key, bitmap)
+                return@execute
+            }
+        }
     }
 
     /** Same path on the site host and on the media CDN, site host first. */
@@ -110,30 +150,65 @@ object Thumbs {
         return out
     }
 
-    private fun attempt(
-        view: ImageView,
-        candidates: List<String>,
-        index: Int,
-        referer: String,
-        size: Int
-    ) {
-        val url = candidates[index]
-        ImageLog.start(url)
-        val builder = ImageRequest.Builder(view.context)
-            .data(url)
-            .addHeader("Referer", referer)
-            .crossfade(true)
-            .placeholder(R.drawable.bg_photo_placeholder)
-            .error(R.drawable.bg_photo_placeholder)
-            .listener(
-                onCancel = { _ -> ImageLog.cancel(url) },
-                onSuccess = { _, _ -> ImageLog.ok(url) },
-                onError = { _, result ->
-                    ImageLog.fail(url, result.throwable)
-                    if (index + 1 < candidates.size) attempt(view, candidates, index + 1, referer, size)
-                }
-            )
-        if (size > 0) builder.size(size)
-        view.load(builder.build())
+    private fun fetch(url: String, referer: String, sizePx: Int): Bitmap? {
+        if (!Trust.isMediaUrl(url)) {
+            ImageLog.fail(url, "not a media host")
+            return null
+        }
+        val response = try {
+            Http.imageClient.newCall(Http.imageRequest(url, referer)).execute()
+        } catch (error: Throwable) {
+            ImageLog.fail(url, error.javaClass.simpleName)
+            return null
+        }
+        response.use { res ->
+            if (!res.isSuccessful) {
+                ImageLog.fail(url, "HTTP ${res.code}")
+                return null
+            }
+            val type = res.header("Content-Type").orEmpty()
+            val body = res.body ?: return null
+            val bytes = try {
+                body.bytes()
+            } catch (error: Throwable) {
+                ImageLog.fail(url, "read ${error.javaClass.simpleName}")
+                return null
+            }
+            if (bytes.isEmpty()) {
+                ImageLog.fail(url, "empty body")
+                return null
+            }
+            // A block page arrives as HTML with a 200 status.
+            if (!type.startsWith("image/") && type.isNotEmpty() && !type.contains("octet")) {
+                ImageLog.fail(url, "${type.take(24)} ${bytes.size}b")
+                return null
+            }
+            val bitmap = decode(bytes, sizePx)
+            if (bitmap == null) {
+                ImageLog.fail(url, "decode ${bytes.size}b ${type.take(16)}")
+            } else {
+                ImageLog.ok(url, "${bitmap.width}x${bitmap.height} ${bytes.size / 1024}kb")
+            }
+            return bitmap
+        }
+    }
+
+    private fun decode(bytes: ByteArray, sizePx: Int): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            // Never decode a full camera-sized image for a screen that cannot show it.
+            val target = if (sizePx > 0) sizePx else 2048
+            while (bounds.outWidth / (sample * 2) >= target) sample *= 2
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        } catch (error: Throwable) {
+            null
+        }
     }
 }

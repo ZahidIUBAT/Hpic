@@ -149,6 +149,29 @@ class AlbumPagerActivity : Activity() {
             .show()
     }
 
+    private fun showDetails(card: AlbumCard) {
+        val payload = Repository.cached(card.url)
+        val items = payload?.items.orEmpty()
+        val photos = items.count { !it.isVideo }
+        val videos = items.count { it.isVideo }
+        val text = buildString {
+            append(card.title).append("\n\n")
+            append("$photos photo").append(if (photos == 1) "" else "s")
+            append(" · $videos video").append(if (videos == 1) "" else "s")
+            append(" · ${items.size} file").append(if (items.size == 1) "" else "s").append('\n')
+            val details = payload?.details.orEmpty()
+            if (details.isNotBlank()) append('\n').append(details).append('\n')
+            append('\n').append(card.url)
+        }
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(R.string.album_details)
+            .setMessage(text)
+            .setPositiveButton(R.string.close, null)
+            .setNeutralButton("Copy") { _, _ -> copy(text) }
+            .setNegativeButton("Open page") { _, _ -> openBrowser(card.url) }
+            .show()
+    }
+
     private fun showMenu() {
         val card = feed.getOrNull(current) ?: return
         val options = arrayOf(
@@ -156,6 +179,7 @@ class AlbumPagerActivity : Activity() {
             "Open album page in browser",
             "Save the cover",
             "Reload album",
+            "Album details",
             "Diagnose this album"
         )
         AlertDialog.Builder(this, R.style.HotPicDialog)
@@ -169,7 +193,8 @@ class AlbumPagerActivity : Activity() {
                         val holder = adapter.holderAt(current)
                         holder?.reload()
                     }
-                    4 -> diagnose(card.url)
+                    4 -> showDetails(card)
+                    5 -> diagnose(card.url)
                 }
             }
             .show()
@@ -493,7 +518,19 @@ class AlbumPagerActivity : Activity() {
                 toast(if (mode == FILTER_VIDEOS) getString(R.string.empty_filter) else "This album is empty")
                 return
             }
-            download(albumTitle(), albumUrl(), selected)
+            val label = when (mode) {
+                FILTER_PHOTOS -> "photos"
+                FILTER_VIDEOS -> "videos"
+                else -> "files"
+            }
+            AlertDialog.Builder(this@AlbumPagerActivity, R.style.HotPicDialog)
+                .setTitle("Download ${selected.size} $label?")
+                .setMessage("Saved to Download/HotPic/${albumTitle()}\nEach file downloads separately, in parallel.")
+                .setPositiveButton("Start") { _, _ ->
+                    download(albumTitle(), albumUrl(), selected)
+                }
+                .setNegativeButton(R.string.close, null)
+                .show()
         }
 
         private fun showItemMenu(index: Int) {

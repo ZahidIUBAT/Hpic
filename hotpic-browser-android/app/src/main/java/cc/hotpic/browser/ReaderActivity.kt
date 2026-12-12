@@ -198,7 +198,12 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             .setBufferDurationsMs(15000, 60000, 1000, 2000)
             .build()
 
-        val built = ExoPlayer.Builder(this)
+        // Software decoders as a fallback: some phone-shot clips only play when the
+        // hardware path is refused, and a black video with running audio is exactly
+        // what a failed decoder looks like.
+        val renderers = androidx.media3.exoplayer.DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+        val built = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .setLoadControl(loadControl)
             .build()
@@ -298,26 +303,11 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     }
 
     private fun prefetchNeighbours(position: Int) {
-        val context = this
-        val loader = context.imageLoader
+        val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
         for (offset in listOf(1, -1, 2)) {
             val neighbour = items.getOrNull(position + offset) ?: continue
             if (neighbour.isVideo) continue
-            val request = ImageRequest.Builder(context)
-                .data(neighbour.url)
-                .addHeader("Referer", AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL })
-                .build()
-            loader.enqueue(request)
-        }
-        if (position + 1 < items.size) {
-            val next = items[position + 1]
-            if (!next.isVideo) {
-                val request = ImageRequest.Builder(context)
-                    .data(next.url)
-                    .addHeader("Referer", AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL })
-                    .build()
-                loader.enqueue(request)
-            }
+            Thumbs.prefetch(neighbour.url, referer)
         }
     }
 
@@ -564,14 +554,13 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             if (item.provisional) loading.visibility = View.VISIBLE
             resolveItem(item) { ready ->
                 if (boundUrl != item.url) return@resolveItem
-                val request = ImageRequest.Builder(this@ReaderActivity)
-                    .data(ready.url)
-                    .addHeader("Referer", AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL })
-                    .target(photo)
-                    .crossfade(180)
-                    .build()
-                this@ReaderActivity.imageLoader.enqueue(request)
-                loading.visibility = View.GONE
+                val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
+                Thumbs.load(photo, ready.url, Trust.originalVariant(ready.url), referer, 0) { bitmap ->
+                    if (boundUrl == item.url) {
+                        loading.visibility = View.GONE
+                        if (bitmap != null) photo.setImageBitmap(bitmap)
+                    }
+                }
             }
         }
 

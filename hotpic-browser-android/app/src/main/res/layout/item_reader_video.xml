@@ -11,6 +11,7 @@
         android:layout_height="match_parent"
         android:background="@color/hp_black"
         app:show_buffering="never"
+        app:surface_type="texture_view"
         app:use_controller="false" />
 
     <cc.hotpic.browser.GestureOverlay

@@ -19,7 +19,8 @@ object AlbumFetcher {
         val pageUrl: String,
         val title: String,
         val links: List<AlbumLink>,
-        val media: List<MediaItem>
+        val media: List<MediaItem>,
+        val details: String = ""
     )
 
     fun fetch(albumUrl: String, referer: String): Fetched? {
@@ -34,8 +35,25 @@ object AlbumFetcher {
             pageUrl = albumUrl,
             title = titleOf(document, albumUrl),
             links = linksOf(document, albumUrl),
-            media = mediaOf(document)
+            media = mediaOf(document),
+            details = detailsOf(document)
         )
+    }
+
+    /** Author, tags and any counts the page states about itself. */
+    private fun detailsOf(document: Document): String {
+        val lines = StringBuilder()
+        document.selectFirst("a[href*=/u/]")?.text()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            lines.append("By ").append(it).append('\n')
+        }
+        val head = document.selectFirst("main.hp-album-main")
+        val counts = head?.select(".hp-album-head__meta, .hp-album-meta, .meta")?.text()?.trim()
+        if (!counts.isNullOrEmpty() && counts.length < 120) lines.append(counts).append('\n')
+        val tags = document.select("a[href*=/t/]").map { it.text().trim() }.filter { it.isNotEmpty() }.distinct()
+        if (tags.isNotEmpty()) lines.append("Tags: ").append(tags.take(8).joinToString(", ")).append('\n')
+        val description = document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
+        if (!description.isNullOrEmpty() && description.length < 200) lines.append(description).append('\n')
+        return lines.toString().trim()
     }
 
     private fun titleOf(document: Document, albumUrl: String): String {
