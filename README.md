@@ -110,6 +110,26 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * **Later** hides the prompt, **Skip this version** stops that build from being offered
   again. Both live in *Settings → Updates*, which also has **Check now**.
 
+### Search, categories and tags
+* **Search button** sits next to Downloads in the top bar, not only in the menu.
+* A search types into the site's own box, waits for the results to render (including
+  XHR-rendered ones), and re-reads the page if it looks empty. Individual pictures in
+  the results are harvested too, not only album cards.
+* If the site returns nothing, the app matches album titles already on the phone before
+  it gives up — and says so.
+* **Sections are cached**: switching between Videos, Gallery, Pictures, Photos and Picks
+  is instant after the first visit, and a section's printed address is tried in every
+  form the site uses (`/videos/`, `/videos`, `/t/videos`) before it is called dead. A
+  chip that answers nothing twice disappears instead of failing forever.
+* **Tags** the site itself exposes become Browse entries and up to three top-bar chips.
+
+### Signing in
+* *Menu → Sign in to the site* opens the site's own login page in a real WebView.
+  Android keeps every app's cookies private, so a Chrome login can never be imported —
+  but this one lands in the same cookie store the hidden engine uses, so the app is
+  signed in immediately and stays signed in across restarts.
+* Ad blocking still runs on that page, so a pop-up cannot open over the form.
+
 ### Diagnostics
 * **Menu → Diagnostics** prints the cache sizes, the last image requests and, under
   `== video ==`, the last video attempts: URL, every video track's codec and resolution,
@@ -129,7 +149,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.6.2-release.apk` from
+1. Grab `HotPicBrowser-1.7.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

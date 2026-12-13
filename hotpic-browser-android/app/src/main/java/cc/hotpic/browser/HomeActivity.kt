@@ -105,6 +105,7 @@ class HomeActivity : Activity() {
         })
 
         btnRetry.setOnClickListener { loadFeed(refresh = true) }
+        findViewById<ImageView>(R.id.btnSearch).setOnClickListener { showSearch() }
         findViewById<ImageView>(R.id.btnDownloads).setOnClickListener {
             startActivity(Intent(this, DownloadsActivity::class.java))
         }
@@ -248,11 +249,26 @@ class HomeActivity : Activity() {
         val shown = HashSet(links.values)
         for ((label, url) in CATEGORIES) {
             if (!shown.add(url)) continue
+            if (Repository.isDeadSection(url)) continue
             navRow.addView(chip(label, url))
         }
         for ((label, url) in links) {
+            if (Repository.isDeadSection(url)) continue
             val text = label.replaceFirstChar { it.uppercase() }
             navRow.addView(chip(text, url))
+        }
+        // A section the site exposed as a tag gets its own chip too.
+        for (tag in Repository.tags().take(3)) {
+            val known = navRow.childCount
+            var duplicate = false
+            for (index in 0 until known) {
+                val existing = navRow.getChildAt(index) as? TextView
+                if (existing != null && existing.tag == tag.url) duplicate = true
+            }
+            if (duplicate) continue
+            val view = chip(tag.label, tag.url)
+            view.tag = tag.url
+            navRow.addView(view)
         }
         updateFeedTitle()
     }
@@ -280,6 +296,7 @@ class HomeActivity : Activity() {
         view.setTextSize(12f)
         view.gravity = android.view.Gravity.CENTER
         view.setPadding(dp(14), 0, dp(14), 0)
+        view.tag = url
         view.setOnClickListener { openNav(label, url) }
         return view
     }
@@ -293,16 +310,20 @@ class HomeActivity : Activity() {
 
     private fun openNav(label: String, url: String) {
         showStatus("Loading $label…", retry = false)
-        Repository.loadFeedFrom(url) { ok, message ->
+        Repository.loadSection(url) { ok, message, used ->
             adapter.submit(Repository.feed)
             if (ok) {
-                activeSection = url
+                activeSection = used ?: url
                 hideStatus()
                 updateBlockChip()
                 buildNav()
                 feedView.scrollToPosition(0)
             } else {
-                showStatus(message ?: "Nothing there.", retry = true)
+                buildNav()
+                showStatus(
+                    message ?: "Nothing there.",
+                    retry = true
+                )
             }
         }
     }
@@ -348,6 +369,7 @@ class HomeActivity : Activity() {
             getString(R.string.refresh),
             "Storage & cache",
             "Check for updates",
+            "Sign in to the site",
             getString(R.string.diagnostics),
             getString(R.string.about_title)
         )
@@ -365,8 +387,9 @@ class HomeActivity : Activity() {
                     }
                     6 -> SettingsActivity.open(this)
                     7 -> checkUpdates()
-                    8 -> showDiagnostics()
-                    9 -> showAbout()
+                    8 -> signIn()
+                    9 -> showDiagnostics()
+                    10 -> showAbout()
                 }
             }
             .show()
@@ -463,10 +486,36 @@ class HomeActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_LOGIN) {
+            // A session usually changes what the site shows, so start from the top.
+            activeSection = null
+            adapter.submit(emptyList())
+            loadFeed(refresh = true)
+            toast("Session stored — reloading")
+            return
+        }
         if (requestCode != REQUEST_BROWSE) return
         if (resultCode != RESULT_OK) return
         val url = data?.getStringExtra(BrowseActivity.EXTRA_URL) ?: return
         openNav(url.substringAfter("hotpic.cc").trim('/').ifBlank { "Browse" }, url)
+    }
+
+    /**
+     * The site's own login page, opened inside the app.
+     *
+     * Android keeps every browser's cookie store to itself, so a login made in Chrome
+     * can never be read here. Signing in through the app's own WebView gives the engine
+     * exactly the same session, and the cookies persist for the app.
+     */
+    private fun signIn() {
+        val login = Repository.nav.entries.firstOrNull { (key, _) ->
+            val lower = key.lowercase().replace(" ", "")
+            lower == "login" || lower == "signin" || lower == "account" || lower == "profile"
+        }?.value
+        startActivityForResult(
+            Intent(this, LoginActivity::class.java).putExtra(LoginActivity.EXTRA_URL, login),
+            REQUEST_LOGIN
+        )
     }
 
     // ------------------------------------------------------------------ updates
@@ -650,4 +699,5 @@ class HomeActivity : Activity() {
 }
 
 private const val REQUEST_BROWSE = 41
+private const val REQUEST_LOGIN = 42
 private const val KEY_SEARCHES = "recent_searches"

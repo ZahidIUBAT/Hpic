@@ -103,6 +103,31 @@ release but would have failed at that last step. 1.6.2 keeps the asset id, downl
 through the API, and follows redirects by hand, dropping the header after the first hop.
 Public repositories still use the plain download URL.
 
+### Fixed in 1.7.0
+
+**Search returned nothing.** Two separate extraction gaps: item links were only read
+inside an album grid, so a search or tag page that lists pictures produced no items at
+all; and the page cache (1.2 s) could be filled by the search *form* page before results
+arrived. Now any item link on the page is harvested, the cache is reset before every
+read, a search page that looks empty is re-read twice, and album titles already on the
+phone are matched as a last resort.
+
+**Categories worked "most of the time".** The chips guessed one address each. A section
+now tries the printed address, its trailing-slash variant and the `/t/<name>` ↔ `/<name>`
+pair, caches whatever answered (5-minute TTL, instant thereafter), and hides a chip that
+answered nothing twice instead of failing every time.
+
+**Tags** were never collected; the site's own tag links are now extracted and become
+Browse rows and top-bar chips.
+
+**Sign-in.** Android isolates cookie stores per app, so a login in the phone's browser
+cannot be imported by anything. A `LoginActivity` WebView on the site's own login page
+writes into the same `CookieManager` the engine uses — the session is shared immediately
+and persists. Ad blocking runs there too.
+
+Also: the search button moved into the top bar, and saving an access token now re-runs
+the update check instead of leaving the old error on screen.
+
 ### Open — needs the phone
 
 1. **Does a video from `/album/FjyZsjRlbW1Bf` now show a picture?** Three paths exist:

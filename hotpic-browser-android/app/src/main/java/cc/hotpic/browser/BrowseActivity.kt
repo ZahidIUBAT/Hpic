@@ -37,6 +37,11 @@ class BrowseActivity : Activity() {
                 SettingsActivity.open(this)
                 return@setOnItemClickListener
             }
+            if (section.url == SIGNIN) {
+                startActivity(Intent(this, LoginActivity::class.java))
+                finish()
+                return@setOnItemClickListener
+            }
             setResult(RESULT_OK, Intent().putExtra(EXTRA_URL, section.url))
             finish()
         }
@@ -76,6 +81,11 @@ class BrowseActivity : Activity() {
             Section("Storage & cache", "Sizes, limits, clear", "")
         )
         for (section in fixed) if (seen.add(section.url)) out.add(section)
+        // Tags the site itself exposed: its real filters, not guesses.
+        for (tag in Repository.tags()) {
+            if (seen.add(tag.url)) out.add(Section(tag.label, "Tag", tag.url))
+        }
+        out.add(Section("Sign in to the site", "Needed for content behind an account", SIGNIN))
         return out
     }
 
@@ -112,5 +122,6 @@ class BrowseActivity : Activity() {
 
     companion object {
         const val EXTRA_URL = "section_url"
+        private const val SIGNIN = "about:signin"
     }
 }
