@@ -24,8 +24,6 @@ import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.media3.common.C
-import androidx.media3.common.MediaCodecInfo
-import androidx.media3.common.MediaCodecSelector
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -35,6 +33,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -190,7 +190,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     // ------------------------------------------------------------------ player
 
-    private fun buildPlayer(software: Boolean = Settings.softwareVideo()) {
+    private fun buildPlayer(software: Boolean = Settings.softwareVideo) {
         softwareOnly = software
         val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
         val headers = HashMap<String, String>()
@@ -692,6 +692,18 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             }
         }
 
+        /**
+         * The surface only exists once the page is attached to the window. Attaching
+         * the player during bind alone left pages that were bound while offscreen
+         * with a running audio track and no video surface at all.
+         */
+        override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+            super.onViewAttachedToWindow(holder)
+            if (holder is VideoHolder && holder.bindingAdapterPosition == index) {
+                holder.attach(player)
+            }
+        }
+
         override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
             if (holder is VideoHolder) holder.release()
             if (holder is PhotoHolder) holder.clear()
@@ -746,16 +758,6 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             // the surface, otherwise the picture lands on an offscreen view.
             if (bindingAdapterPosition == index) attach(player)
             setPlaying(player?.isPlaying == true)
-        }
-
-        /**
-         * The surface only exists once the page is attached to the window. Attaching
-         * the player during bind alone left pages that were bound while offscreen
-         * with a running audio track and no video surface at all.
-         */
-        override fun onViewAttachedToWindow() {
-            super.onViewAttachedToWindow()
-            if (bindingAdapterPosition == index) attach(player)
         }
 
         fun attach(p: androidx.media3.exoplayer.ExoPlayer?) {
