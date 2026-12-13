@@ -53,6 +53,14 @@
                 android:layout_weight="1" />
 
             <ImageView
+                android:id="@+id/btnSearch"
+                style="@style/IconButton"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:contentDescription="Search"
+                android:src="@drawable/ic_search" />
+
+            <ImageView
                 android:id="@+id/btnDownloads"
                 style="@style/IconButton"
                         android:layout_width="44dp"

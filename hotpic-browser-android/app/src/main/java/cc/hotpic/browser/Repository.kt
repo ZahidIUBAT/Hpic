@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object Repository {
 
+    private const val SECTION_TTL_MS = 5L * 60L * 1000L
+
     private const val FEED_SCROLL_LIMIT = 8
     private const val ALBUM_CACHE_SIZE = 24
     private const val MAX_ITEMS_TO_RESOLVE = 400
@@ -50,6 +52,28 @@ object Repository {
     private var feedScrolls = 0
     private var feedLoading = false
     private var feedError: String? = null
+
+    private class Section(
+        val title: String,
+        val cards: List<AlbumCard>,
+        val nav: Map<String, String>,
+        val at: Long
+    )
+
+    /** Section pages already read, so tapping between categories is instant. */
+    private val sections = object : LinkedHashMap<String, Section>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Section>?): Boolean =
+            size > 12
+    }
+
+    /** Sections that answered nothing; their chip is hidden instead of failing again. */
+    private val deadSections = HashSet<String>()
+    private val sectionFailures = HashMap<String, Int>()
+
+    /** Tags the site exposed on the last page it loaded. */
+    fun tags(): List<TagLink> = engine?.tags.orEmpty()
+
+    fun isDeadSection(url: String): Boolean = deadSections.contains(url)
 
     private val albums = object : LinkedHashMap<String, AlbumPayload>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AlbumPayload>?): Boolean {
@@ -323,7 +347,9 @@ object Repository {
                         count = 1
                     )
                 }
-            if (items.isNotEmpty()) {
+            // One stray thumbnail is not a result; two links that share the query page
+            // are worth showing.
+            if (items.size >= 2) {
                 install(items, "Search: $query", page?.url ?: "", page?.nav.orEmpty())
                 callback(true, null)
                 return@search
@@ -341,8 +367,20 @@ object Repository {
         callback: (Boolean, String?) -> Unit
     ) {
         if (index >= candidates.size) {
+            // Last resort: match what is already on the phone. Better than an empty
+            // grid, and it costs no data.
+            val local = localMatches(query)
+            if (local.isNotEmpty()) {
+                install(local, "Search: $query (from loaded albums)", feedUrl, nav)
+                callback(true, null)
+                return
+            }
             val list = tried.joinToString("\n") { it.substringAfter("hotpic.cc") }
-            callback(false, "Nothing found for \"$query\".\nTried:\n$list")
+            callback(
+                false,
+                "Nothing found for \"$query\".\nTried:\n$list\n\n" +
+                    "If the site asks for an account, sign in from the menu."
+            )
             return
         }
         val url = candidates[index]
@@ -355,6 +393,32 @@ object Repository {
                 trySearch(engine, candidates, query, index + 1, tried, callback)
             }
         }
+    }
+
+    /** Album titles already in memory that contain the query. */
+    private fun localMatches(query: String): List<AlbumCard> {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) return emptyList()
+        val out = LinkedHashMap<String, AlbumCard>()
+        val pools = ArrayList<Collection<AlbumCard>>()
+        pools.add(feed)
+        for (section in sections.values) pools.add(section.cards)
+        for (payload in albums.values) {
+            for (item in payload.items) {
+                val title = item.title ?: continue
+                if (!title.lowercase().contains(needle)) continue
+                val page = item.page ?: continue
+                out[page] = AlbumCard(url = page, title = title, cover = item.thumbUrl(), count = 1)
+            }
+        }
+        for (pool in pools) {
+            for (card in pool) {
+                if (card.title.lowercase().contains(needle) && !out.containsKey(card.url)) {
+                    out[card.url] = card
+                }
+            }
+        }
+        return out.values.take(60)
     }
 
     /** Every plausible way this site might answer a query, best first. */
@@ -373,6 +437,9 @@ object Repository {
         out.add("https://hotpic.cc/s?q=$encoded")
         out.add("https://hotpic.cc/t/$encoded")
         out.add("https://hotpic.cc/t/$slug")
+        out.add("https://hotpic.cc/tags/$slug")
+        out.add("https://hotpic.cc/tag/$slug")
+        out.add("https://hotpic.cc/search?q=$encoded&type=album")
         return out.toList()
     }
 
@@ -425,6 +492,100 @@ object Repository {
                 install(page.albums, page.title, page.url, page.nav)
                 callback(feed.isNotEmpty(), if (feed.isEmpty()) "No albums on that page." else null)
             }
+        }
+    }
+
+    /**
+     * Opens one of the site's sections, trying the obvious variants of its address.
+     *
+     * The chips are built from the site's own navigation, but a guessed route such as
+     * `/videos/` may really live at `/t/videos`. Trying both, then remembering which one
+     * answered, is what makes a category work every time instead of most of the time.
+     */
+    fun loadSection(url: String, callback: (Boolean, String?, String?) -> Unit) {
+        if (!Trust.isSiteUrl(url)) {
+            callback(false, "That is not a HotPic link.", null)
+            return
+        }
+        val cached = sections[url]
+        if (cached != null) {
+            install(cached.cards, cached.title, url, cached.nav)
+            callback(true, null, url)
+            // A five-minute-old copy is good enough to show; refresh it quietly.
+            if (System.currentTimeMillis() - cached.at > SECTION_TTL_MS) refreshSection(url)
+            return
+        }
+        val engine = engine ?: run {
+            callback(false, "Engine not ready", null)
+            return
+        }
+        CrashGuard.note("section-open")
+        trySection(engine, url, sectionAlternates(url), 0, callback)
+    }
+
+    private fun trySection(
+        engine: SiteEngine,
+        original: String,
+        candidates: List<String>,
+        index: Int,
+        callback: (Boolean, String?, String?) -> Unit
+    ) {
+        if (index >= candidates.size) {
+            val failures = (sectionFailures[original] ?: 0) + 1
+            sectionFailures[original] = failures
+            if (failures >= 2) deadSections.add(original)
+            callback(false, "Nothing at that section.", null)
+            return
+        }
+        val url = candidates[index]
+        engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
+            if (page != null && page.albums.isNotEmpty()) {
+                val title = page.title.ifBlank { url.substringAfterLast('/') }
+                install(page.albums, title, page.url.ifBlank { url }, page.nav)
+                remember(original, url, page.albums, page.nav)
+                callback(true, null, url)
+            } else {
+                trySection(engine, original, candidates, index + 1, callback)
+            }
+        }
+    }
+
+    private fun remember(original: String, working: String, cards: List<AlbumCard>, nav: Map<String, String>) {
+        val title = feedTitle
+        sections[working] = Section(title, cards.toList(), nav, System.currentTimeMillis())
+        if (original != working) sections[original] = sections[working]!!
+        sectionFailures.remove(original)
+        deadSections.remove(original)
+    }
+
+    /** The address as given, plus the forms the site is known to use. */
+    private fun sectionAlternates(url: String): List<String> {
+        val out = LinkedHashSet<String>()
+        val base = Trust.HOME_URL.trimEnd('/')
+        out.add(url)
+        val clean = url.trimEnd('/')
+        out.add(clean)
+        out.add("$clean/")
+        val path = Trust.parse(clean)?.path.orEmpty()
+        when {
+            path.startsWith("/t/") && path.length > 3 -> out.add(base + path.removePrefix("/t"))
+            path.length > 1 && path.trim('/').isNotEmpty() && !path.trim('/').contains('/') ->
+                out.add("$base/t/" + path.trim('/'))
+        }
+        return out.filter { Trust.isSiteUrl(it) }
+    }
+
+    private fun refreshSection(url: String) {
+        val engine = engine ?: return
+        val cached = sections[url] ?: return
+        engine.request(url, 0, SiteEngine.PRIORITY_LOW) { page ->
+            if (page == null || page.albums.isEmpty()) return@request
+            sections[url] = Section(
+                page.title.ifBlank { cached.title },
+                page.albums.toList(),
+                page.nav,
+                System.currentTimeMillis()
+            )
         }
     }
 

@@ -196,6 +196,9 @@ class SettingsActivity : Activity() {
             .setPositiveButton("Save") { _, _ ->
                 Settings.updateToken = input.text.toString()
                 showTokenState()
+                updateStatus.text = "Checking…"
+                // Prove the token immediately instead of leaving the old error on screen.
+                checkForUpdates()
             }
             .setNeutralButton("Clear") { _, _ ->
                 Settings.updateToken = ""

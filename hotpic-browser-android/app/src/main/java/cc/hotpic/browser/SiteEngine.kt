@@ -29,6 +29,9 @@ import org.json.JSONObject
  *
  * Callbacks are always delivered on the main thread, one job at a time.
  */
+/** One of the site's own tag/category links. */
+data class TagLink(val label: String, val url: String)
+
 class SiteEngine(val webView: WebView) {
 
     data class Page(
@@ -39,7 +42,8 @@ class SiteEngine(val webView: WebView) {
         val albums: List<AlbumCard>,
         val nav: Map<String, String>,
         val pages: List<String>,
-        val items: List<AlbumLink>
+        val items: List<AlbumLink>,
+        val tags: List<TagLink> = emptyList()
     ) {
         val isAlbum: Boolean get() = pageType == "album" || (media.isNotEmpty() && albums.isEmpty())
     }
@@ -53,6 +57,7 @@ class SiteEngine(val webView: WebView) {
         val query: String? = null
     ) {
         var submitted = false
+        var rechecks = 0
     }
 
     private val pageScript: String by lazy { asset("hotpic-page.js") }
@@ -92,6 +97,10 @@ class SiteEngine(val webView: WebView) {
     private var settling = false
     private var loadedUrl: String? = null
     private var lastNav: Map<String, String> = emptyMap()
+    private var lastTags: List<TagLink> = emptyList()
+
+    /** Tags the site exposed on the last page it loaded. */
+    val tags: List<TagLink> get() = lastTags
 
     /** The site's own search page, as advertised by its navigation. */
     private fun searchPage(): String {
@@ -299,6 +308,9 @@ class SiteEngine(val webView: WebView) {
                     // No search box on that page: read what is already there instead
                     // of waiting for a navigation that will never come.
                     handler.postDelayed({ if (active === job) settle(job) }, 900L)
+                } else {
+                    // Form submitted: give the site time to render results in place.
+                    handler.postDelayed({ if (active === job) settle(job) }, 2600L)
                 }
             }
         } catch (error: Throwable) {
@@ -361,10 +373,19 @@ class SiteEngine(val webView: WebView) {
         }
         handler.removeCallbacks(timeout)
         webView.evaluateJavascript(
-            "(function(){try{return window.__hotpicPage()}catch(e){return ''}})()"
+            "(function(){try{if(window.__hotpicReset)window.__hotpicReset();" +
+                "return window.__hotpicPage()}catch(e){return ''}})()"
         ) { raw ->
             if (active !== job) return@evaluateJavascript
             val page = parse(raw)
+            val empty = page == null || (page.albums.isEmpty() && page.items.isEmpty() && page.media.isEmpty())
+            if (empty && job.query != null && job.rechecks < 2) {
+                // Results may still be arriving over XHR; read once more before giving up.
+                job.rechecks++
+                handler.postDelayed(timeout, TIMEOUT_MS)
+                handler.postDelayed({ if (active === job) settle(job) }, 1400L)
+                return@evaluateJavascript
+            }
             finish(job, page)
         }
     }
@@ -384,6 +405,7 @@ class SiteEngine(val webView: WebView) {
         val nav = parseNav(json.optJSONObject("nav"))
         val pages = parseStrings(json.optJSONArray("pages")).filter { Trust.isSiteUrl(it) }
         val items = parseItems(json.optJSONArray("items"))
+        val tags = parseTags(json.optJSONArray("tags"))
         val url = json.optString("url").ifBlank { webView.url ?: Trust.HOME_URL }
         val title = json.optString("title").ifBlank { "HotPic" }
         val type = json.optString("pageType").ifBlank { if (media.isEmpty()) "list" else "album" }
@@ -397,6 +419,7 @@ class SiteEngine(val webView: WebView) {
             else -> "other"
         }
         if (nav.isNotEmpty()) lastNav = nav
+        if (tags.isNotEmpty()) lastTags = tags
         return Page(
             url = url,
             title = title,
@@ -405,7 +428,8 @@ class SiteEngine(val webView: WebView) {
             albums = albums,
             nav = nav,
             pages = pages,
-            items = if (items.isNotEmpty()) items else pages.map { AlbumLink(page = it) }
+            items = if (items.isNotEmpty()) items else pages.map { AlbumLink(page = it) },
+            tags = tags
         )
     }
 
@@ -448,6 +472,22 @@ class SiteEngine(val webView: WebView) {
             if (!seen.add(link.page)) continue
             out.add(link)
             if (out.size >= MAX_ITEMS) break
+        }
+        return out
+    }
+
+    private fun parseTags(array: JSONArray?): List<TagLink> {
+        if (array == null) return emptyList()
+        val seen = HashSet<String>()
+        val out = ArrayList<TagLink>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val url = item.optString("url")
+            if (!Trust.isSiteUrl(url)) continue
+            if (!seen.add(url)) continue
+            val label = item.optString("label").ifBlank { url.substringAfterLast('/') }
+            out.add(TagLink(label = label, url = url))
+            if (out.size >= 120) break
         }
         return out
     }

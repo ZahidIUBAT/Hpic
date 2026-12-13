@@ -476,6 +476,78 @@
     return out;
   }
 
+  /**
+   * Item links anywhere on the page.
+   *
+   * Album grids are handled by collectAlbumItems(), but a search result, a tag page or
+   * a "related" strip lists item pages outside any grid. Those are still results, and
+   * without this they were invisible to the app.
+   */
+  function collectAnyItems() {
+    var out = [];
+    var seen = {};
+    var anchors = document.querySelectorAll('a[href]');
+    for (var i = 0; i < anchors.length && out.length < 600; i++) {
+      var anchor = anchors[i];
+      var url = normalize(anchor.getAttribute('href'));
+      if (!url) continue;
+      if (!ITEM_PATH.test(url.pathname)) continue;
+      if (seen[url.pathname]) continue;
+      seen[url.pathname] = true;
+      var img = anchor.querySelector('img');
+      var thumb = null;
+      if (img) {
+        var nodes = [
+          img.getAttribute('data-src'),
+          img.getAttribute('data-original'),
+          img.getAttribute('data-lazy-src'),
+          img.currentSrc,
+          img.getAttribute('src'),
+          firstFromSrcset(img.getAttribute('srcset'))
+        ];
+        for (var c = 0; c < nodes.length; c++) {
+          if (!nodes[c]) continue;
+          var candidate = normalize(nodes[c]);
+          if (candidate) { thumb = candidate.href; break; }
+        }
+      }
+      out.push({
+        page: url.href,
+        thumb: thumb,
+        kind: /^\/(v|video|watch)\//i.test(url.pathname) ? 'video' : 'image',
+        title: cleanTitle(
+          anchor.getAttribute('title') ||
+          (img ? img.getAttribute('alt') : '') ||
+          textOf(anchor)
+        ) || null
+      });
+    }
+    return out;
+  }
+
+  /** Tag / category links: the site's own filters, whatever route it uses. */
+  function collectTags() {
+    var out = [];
+    var seen = {};
+    var anchors = document.querySelectorAll('a[href]');
+    for (var i = 0; i < anchors.length && out.length < 120; i++) {
+      var anchor = anchors[i];
+      var url = normalize(anchor.getAttribute('href'));
+      if (!url) continue;
+      var path = url.pathname.toLowerCase();
+      var isTag = /^\/t\/[a-z0-9_-]+\/?$/.test(path) ||
+        /^\/tags?\/[a-z0-9_-]+\/?$/.test(path) ||
+        /\/tag\//.test(path);
+      if (!isTag) continue;
+      if (seen[path]) continue;
+      seen[path] = true;
+      var label = cleanTitle(anchor.getAttribute('title') || textOf(anchor));
+      if (!label) label = path.split('/').filter(Boolean).pop();
+      out.push({ label: label, url: url.href });
+    }
+    return out;
+  }
+
   function collectMedia() {
     var store = makeStore();
     try { collectJsonLd(store); } catch (error) { }
@@ -502,8 +574,14 @@
     var nav = {};
     try { media = collectMedia(); } catch (error) { }
     try { items = collectAlbumItems(); } catch (error) { }
+    if (!items.length) {
+      // Not an album page: a search or tag page lists items directly.
+      try { items = collectAnyItems(); } catch (error) { }
+    }
     try { albums = collectAlbums(); } catch (error) { }
     try { nav = collectNav(); } catch (error) { }
+    var tags = [];
+    try { tags = collectTags(); } catch (error) { }
 
     // A list page shows album cards whose covers look like media; an album page
     // shows many media files that are not covers of other albums.
@@ -548,6 +626,7 @@
       title: pageTitle(),
       albums: albums,
       nav: nav,
+      tags: tags,
       media: media,
       items: items,
       pages: pages,
@@ -555,6 +634,13 @@
     };
     cachedAt = now;
     return JSON.stringify(cache);
+  };
+
+  /** Drops the short-lived extraction cache (used after a search is submitted). */
+  window.__hotpicReset = function () {
+    cache = null;
+    cachedAt = 0;
+    return true;
   };
 
   window.__hotpicCount = function () {
