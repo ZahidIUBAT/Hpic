@@ -114,6 +114,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         counterView = findViewById(R.id.readerCounter)
 
         titleView.text = AlbumBus.readerTitle.ifBlank { "HotPic album" }
+        MediaCache.beginUse()
         buildPlayer()
 
         adapter = ReaderAdapter()
@@ -170,6 +171,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         pager.adapter = null
         player?.release()
         player = null
+        MediaCache.endUse()
         super.onDestroy()
     }
 
@@ -258,7 +260,13 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 for (group in tracks.groups) {
                     if (group.type != C.TRACK_TYPE_VIDEO) continue
                     for (track in 0 until group.length) {
-                        if (group.isTrackSupported(track)) sawVideoTrack = true
+                        if (!group.isTrackSupported(track)) continue
+                        sawVideoTrack = true
+                        val format = group.getTrackFormat(track)
+                        VideoLog.track(
+                            "${format.sampleMimeType ?: "?"} ${format.codecs ?: "?"} " +
+                                "${format.width}x${format.height}"
+                        )
                     }
                 }
             }
@@ -266,6 +274,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             /** The moment a picture exists; until this fires the surface is black. */
             override fun onRenderedFirstFrame() {
                 renderedFirstFrame = true
+                VideoLog.firstFrame()
                 handler.removeCallbacks(frameWatchdog)
                 hideIssue()
             }
@@ -279,6 +288,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                     CrashGuard.note("video-cache-bypassed")
                 }
                 val reason = error.cause?.javaClass?.simpleName ?: error.javaClass.simpleName
+                VideoLog.failure("$reason (code ${error.errorCode})")
                 showIssue("This clip won't play here ($reason).\nThe link may have expired, or the format isn't supported.")
             }
         })
@@ -368,6 +378,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         renderedFirstFrame = false
         sawVideoTrack = false
         hideIssue()
+        VideoLog.start(item.url)
         val exo = ExoItem.Builder().setUri(item.url)
         if (item.url.contains(".m3u8", ignoreCase = true)) {
             exo.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -410,6 +421,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             switchToSoftware()
             return
         }
+        VideoLog.failure("playing with no picture after 3s (software=$softwareOnly)")
         if (!sawVideoTrack) {
             showIssue("This file has no picture track — the site served it without video.")
         } else {
@@ -421,6 +433,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     }
 
     private fun switchToSoftware() {
+        VideoLog.note("no frame yet — retrying with software decoders")
         val position = player?.currentPosition ?: 0L
         toast("No picture — trying software decoding")
         rebuildPlayer(software = true, startAt = position)

@@ -11,7 +11,7 @@ import java.io.File
  */
 object DiskCache {
 
-    private const val MAX_FILES = 24000
+    private const val MAX_FILES = 40000
     /** Trimming lists the whole directory, so it runs at most this often. */
     private const val TRIM_EVERY_MS = 12_000L
 
@@ -68,6 +68,9 @@ object DiskCache {
             // Ignore: cache only.
         }
     }
+
+    /** Applies the current ceiling immediately (settings screen). */
+    fun trimNow() = trim(force = true)
 
     /** The size limit changed; make the next write trim again. */
     fun forgetTrim() {

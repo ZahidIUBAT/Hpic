@@ -477,6 +477,8 @@ class HomeActivity : Activity() {
             append("Software video decoding: ${Settings.softwareVideo}\n")
             append("\n== images ==\n")
             append(ImageLog.summary())
+            append("\n== video ==\n")
+            append(VideoLog.summary())
         }
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setTitle(R.string.diagnostics)

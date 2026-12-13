@@ -27,6 +27,13 @@ object MediaCache {
     private var database: StandaloneDatabaseProvider? = null
     private val lock = Any()
 
+    /**
+     * Playback holds the cache open. A settings change must not yank SQLite out from
+     * under a running player, so a requested close waits for the last release().
+     */
+    private var users = 0
+    private var closePending = false
+
     private fun limitBytes(): Long {
         val mb = Settings.videoCacheMb.coerceIn(100, MAX_MB)
         return mb.toLong() * 1024L * 1024L
@@ -88,9 +95,34 @@ object MediaCache {
         }
     }
 
+    /** A screen started using the cache (the reader calls this while it is alive). */
+    @Synchronized
+    fun beginUse() {
+        users++
+    }
+
+    /** The last user left; a pending close is applied now. */
+    fun endUse() {
+        val close = synchronized(lock) {
+            users = (users - 1).coerceAtLeast(0)
+            if (users == 0 && closePending) {
+                closePending = false
+                true
+            } else {
+                false
+            }
+        }
+        if (close) release()
+    }
+
     /** Closes the cache; the next playback reopens it with the current size limit. */
     fun release() {
         synchronized(lock) {
+            if (users > 0) {
+                // Someone is playing: close it when they are done.
+                closePending = true
+                return
+            }
             val open = cache ?: return
             cache = null
             try {

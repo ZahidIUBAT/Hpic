@@ -42,6 +42,10 @@ class SettingsActivity : Activity() {
             ) { chosen ->
                 Settings.imageCacheMb = chosen
                 refresh()
+                worker.execute {
+                    // Apply the new ceiling now rather than at the next write.
+                    DiskCache.trimNow()
+                }
             }
         }
 
@@ -59,6 +63,7 @@ class SettingsActivity : Activity() {
         findViewById<Button>(R.id.btnClearPictures).setOnClickListener {
             confirm("Clear the picture cache?") {
                 DiskCache.clear()
+                Thumbs.forget()
                 refresh()
                 toast("Pictures cleared")
             }

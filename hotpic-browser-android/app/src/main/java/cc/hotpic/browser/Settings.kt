@@ -73,8 +73,6 @@ object Settings {
         return steps.last()
     }
 
-    fun megabytes(value: Int): Int = value.coerceAtLeast(0)
-
     fun formatBytes(bytes: Long): String {
         if (bytes <= 0) return "empty"
         val kb = bytes / 1024.0
