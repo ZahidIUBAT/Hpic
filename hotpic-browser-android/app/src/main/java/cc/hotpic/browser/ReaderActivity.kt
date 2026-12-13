@@ -384,6 +384,11 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         if (!isVideoAt(index) || renderedFirstFrame) return@Runnable
         if (!built.isPlaying) return@Runnable
         if (built.playbackState != Player.STATE_READY) return@Runnable
+        // Only judge a clip that is really running; a slow start is not a failure.
+        if (built.currentPosition < 900) {
+            handler.postDelayed(frameWatchdog, 1400L)
+            return@Runnable
+        }
         // Nothing to draw is a decode problem, not a missing surface: retry once with
         // the platform decoders, then say so instead of staying black and silent.
         if (!softwareRetried) {
