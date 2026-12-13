@@ -96,9 +96,8 @@ object MediaCache {
     }
 
     /** A screen started using the cache (the reader calls this while it is alive). */
-    @Synchronized
     fun beginUse() {
-        users++
+        synchronized(lock) { users++ }
     }
 
     /** The last user left; a pending close is applied now. */
