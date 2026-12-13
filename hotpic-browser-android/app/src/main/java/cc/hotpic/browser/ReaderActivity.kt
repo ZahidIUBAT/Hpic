@@ -86,6 +86,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private var sawVideoTrack = false
     private var softwareOnly = false
     private var softwareRetried = false
+    /** A cache that failed once is left out, so playback still has a plain path. */
+    private var cacheDisabled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -226,8 +228,13 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 if (soft.isNotEmpty()) soft else all
             }
         }
+        val sources = if (cacheDisabled) {
+            DefaultMediaSourceFactory(http)
+        } else {
+            DefaultMediaSourceFactory(MediaCache.wrap(http))
+        }
         val built = ExoPlayer.Builder(this, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(MediaCache.wrap(http)))
+            .setMediaSourceFactory(sources)
             .setLoadControl(loadControl)
             .build()
         built.addListener(object : Player.Listener {
@@ -266,6 +273,11 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 updateLoading()
                 handler.removeCallbacks(frameWatchdog)
+                if (!cacheDisabled && error.cause?.javaClass?.name?.contains("Cache", true) == true) {
+                    // Retrying over the network alone is better than no playback at all.
+                    cacheDisabled = true
+                    CrashGuard.note("video-cache-bypassed")
+                }
                 val reason = error.cause?.javaClass?.simpleName ?: error.javaClass.simpleName
                 showIssue("This clip won't play here ($reason).\nThe link may have expired, or the format isn't supported.")
             }
