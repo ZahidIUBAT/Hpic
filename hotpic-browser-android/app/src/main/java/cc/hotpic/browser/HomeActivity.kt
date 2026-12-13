@@ -365,6 +365,7 @@ class HomeActivity : Activity() {
         val options = arrayOf(
             "Search",
             "Categories",
+            "Bookmarks (${Bookmarks.count()})",
             getString(R.string.downloads),
             getString(R.string.browser_title),
             getString(R.string.shield_title),
@@ -380,21 +381,37 @@ class HomeActivity : Activity() {
                 when (which) {
                     0 -> openSearch()
                     1 -> showCategories()
-                    2 -> startActivity(Intent(this, DownloadsActivity::class.java))
-                    3 -> startActivity(Intent(this, BrowserActivity::class.java))
-                    4 -> showShield()
-                    5 -> {
+                    2 -> showBookmarks()
+                    3 -> startActivity(Intent(this, DownloadsActivity::class.java))
+                    4 -> startActivity(Intent(this, BrowserActivity::class.java))
+                    5 -> showShield()
+                    6 -> {
                         adapter.submit(emptyList())
                         loadFeed(refresh = true)
                     }
-                    6 -> SettingsActivity.open(this)
-                    7 -> checkUpdates()
-                    8 -> signIn()
-                    9 -> showDiagnostics()
-                    10 -> showAbout()
+                    7 -> SettingsActivity.open(this)
+                    8 -> checkUpdates()
+                    9 -> signIn()
+                    10 -> showDiagnostics()
+                    11 -> showAbout()
                 }
             }
             .show()
+    }
+
+    /** The albums saved with the star, drawn in the same grid as everything else. */
+    private fun showBookmarks() {
+        val cards = Bookmarks.all()
+        if (cards.isEmpty()) {
+            toast("No bookmarks yet. Open an album and tap the star.")
+            return
+        }
+        Repository.showCards(cards, "Bookmarks")
+        adapter.submit(Repository.feed)
+        activeSection = null
+        buildNav()
+        hideStatus()
+        toast("${cards.size} bookmarked album${if (cards.size == 1) "" else "s"}")
     }
 
     private fun showShield() {
@@ -687,6 +704,9 @@ class HomeActivity : Activity() {
             append("Software video decoding: ${Settings.softwareVideo}\n")
             append("\n== images ==\n")
             append(ImageLog.summary())
+            append("\n== search ==\n")
+            append(Repository.lastSearchReport)
+            append("\n")
             append("\n== speed ==\n")
             append(Perf.summary())
             append("\n== video ==\n")

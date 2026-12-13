@@ -34,6 +34,7 @@ class AlbumPagerActivity : Activity() {
     private lateinit var pager: RecyclerView
     private lateinit var headerTitle: TextView
     private lateinit var headerCounter: TextView
+    private lateinit var btnSave: ImageView
     private lateinit var adapter: PageAdapter
     private lateinit var snap: PagerSnapHelper
 
@@ -67,6 +68,8 @@ class AlbumPagerActivity : Activity() {
         pager = findViewById(R.id.pager)
         headerTitle = findViewById(R.id.headerTitle)
         headerCounter = findViewById(R.id.headerCounter)
+        btnSave = findViewById(R.id.btnSave)
+        btnSave.setOnClickListener { toggleBookmark() }
 
         val manager = LinearLayoutManager(this, RecyclerView.HORIZONTAL, false)
         pager.layoutManager = manager
@@ -140,6 +143,19 @@ class AlbumPagerActivity : Activity() {
         val card = feed.getOrNull(position) ?: return
         headerTitle.text = card.title
         headerCounter.text = String.format(Locale.US, "%d / %d", position + 1, feed.size)
+        paintBookmark(card)
+    }
+
+    private fun paintBookmark(card: AlbumCard) {
+        val saved = Bookmarks.has(card.url)
+        btnSave.setImageResource(if (saved) R.drawable.ic_star_on else R.drawable.ic_star)
+    }
+
+    private fun toggleBookmark() {
+        val card = feed.getOrNull(current) ?: return
+        val saved = Bookmarks.toggle(card)
+        paintBookmark(card)
+        toast(if (saved) "Saved to bookmarks" else "Removed from bookmarks")
     }
 
     /**
@@ -210,6 +226,7 @@ class AlbumPagerActivity : Activity() {
     private fun showMenu() {
         val card = feed.getOrNull(current) ?: return
         val options = arrayOf(
+            if (Bookmarks.has(card.url)) "Remove bookmark" else "Bookmark this album",
             "Copy album link",
             "Open album page in browser",
             "Save the cover",
@@ -221,15 +238,16 @@ class AlbumPagerActivity : Activity() {
             .setTitle(card.title)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> copy(card.url)
-                    1 -> openBrowser(card.url)
-                    2 -> saveCover(card)
-                    3 -> {
+                    0 -> toggleBookmark()
+                    1 -> copy(card.url)
+                    2 -> openBrowser(card.url)
+                    3 -> saveCover(card)
+                    4 -> {
                         val holder = adapter.holderAt(current)
                         holder?.reload()
                     }
-                    4 -> showDetails(card)
-                    5 -> diagnose(card.url)
+                    5 -> showDetails(card)
+                    6 -> diagnose(card.url)
                 }
             }
             .show()
@@ -263,8 +281,29 @@ class AlbumPagerActivity : Activity() {
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 
+    /** Both download styles, chosen per album: separate files, or one archive. */
     internal fun download(title: String, pageUrl: String, items: List<MediaItem>) {
-        DownloadFlow.start(this, title, pageUrl, items)
+        if (items.isEmpty()) {
+            toast("Nothing to download here")
+            return
+        }
+        if (items.size == 1) {
+            // One file needs no decision: an archive of one file helps nobody.
+            DownloadFlow.start(this, title, pageUrl, items)
+            return
+        }
+        val count = items.size
+        val options = arrayOf(
+            "Separate files — $count file${if (count == 1) "" else "s"} in a folder",
+            "One ZIP — a single $title.zip"
+        )
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Download")
+            .setItems(options) { _, which ->
+                DownloadFlow.start(this, title, pageUrl, items, zip = which == 1)
+            }
+            .setNegativeButton(R.string.close, null)
+            .show()
     }
 
     internal fun openItemPage(item: MediaItem, onDone: () -> Unit) {

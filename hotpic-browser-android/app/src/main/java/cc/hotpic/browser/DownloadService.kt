@@ -20,6 +20,7 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -30,6 +31,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Foreground downloader for whole albums.
@@ -82,7 +85,11 @@ class DownloadService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                start(title, referer, items)
+                if (intent.getBooleanExtra(EXTRA_ZIP, false)) {
+                    startZip(title, referer, items)
+                } else {
+                    start(title, referer, items)
+                }
                 return START_NOT_STICKY
             }
         }
@@ -195,6 +202,197 @@ class DownloadService : Service() {
             notifyFinished(album, savedCount, failedCount, folderLabel)
             stopSelf()
         }.start()
+    }
+
+    /**
+     * One archive instead of a folder of files.
+     *
+     * Each file is fetched to a temporary file first and only then added to the ZIP, so
+     * a broken connection cannot leave a corrupt entry inside an otherwise good archive.
+     * One at a time on purpose: a ZIP is written sequentially and the point of this mode
+     * is one tidy file at the end, not the fastest start.
+     */
+    private fun startZip(album: String, referer: String, items: List<MediaItem>) {
+        running.set(true)
+        cancelled.set(false)
+        savedBytes = 0
+        totalBytes = 0
+        DownloadStore.begin(album, items)
+        val base = sanitizeFileName(album).ifBlank { "HotPic album" }.take(60)
+        val archive = uniqueArchiveName("$base.zip")
+
+        Thread {
+            val tempDir = File(cacheDir, "zip").apply { mkdirs() }
+            var target: Uri? = null
+            var saved = 0
+            var failed = 0
+            try {
+                val file = createTargetFor("application/zip", "", archive)
+                target = file
+                val zip = ZipOutputStream(BufferedOutputStream(openTarget(file), COPY_BUFFER))
+                try {
+                    val used = HashSet<String>()
+                    for ((position, item) in items.withIndex()) {
+                        if (cancelled.get()) break
+                        DownloadStore.activate(item.url)
+                        var source = item
+                        if (item.provisional && item.page != null) {
+                            val resolved = ItemResolver.resolve(item.page, referer)
+                            if (resolved != null) {
+                                source = item.copy(url = resolved.url, kind = resolved.kind, provisional = false)
+                            }
+                        }
+                        val attempts = LinkedHashSet<String>()
+                        attempts.add(source.url)
+                        Trust.originalVariant(source.url)?.let { attempts.add(it) }
+                        Trust.cdnVariant(source.url)?.let { attempts.add(it) }
+
+                        val temp = File(tempDir, "entry-$position.tmp")
+                        var error: String? = "Download failed"
+                        for (url in attempts) {
+                            if (cancelled.get()) break
+                            val attempt = fetchToTemp(source.copy(url = url), referer, temp)
+                            if (attempt == null) {
+                                error = null
+                                break
+                            }
+                            error = attempt
+                        }
+                        if (error == null && temp.isFile && temp.length() > 0) {
+                            try {
+                                zip.putNextEntry(ZipEntry(entryNameFor(source, used)))
+                                temp.inputStream().buffered(COPY_BUFFER).use { input ->
+                                    input.copyTo(zip, COPY_BUFFER)
+                                }
+                                zip.closeEntry()
+                                saved++
+                                DownloadStore.done(item.url)
+                            } catch (io: Exception) {
+                                failed++
+                                DownloadStore.failed(item.url, io.message ?: "Could not add to the ZIP")
+                            }
+                        } else {
+                            failed++
+                            DownloadStore.failed(item.url, error ?: "Download failed")
+                        }
+                        temp.delete()
+                        publishProgress(album, position + 1, items.size)
+                    }
+                } finally {
+                    try {
+                        zip.close()
+                    } catch (error: Exception) {
+                        // A close failure is reported through the saved count.
+                    }
+                }
+                if (saved == 0 || cancelled.get()) {
+                    discardTarget(target)
+                } else {
+                    publishTarget(target)
+                }
+            } catch (error: Throwable) {
+                discardTarget(target)
+                failed = items.size
+            } finally {
+                try {
+                    tempDir.listFiles()?.forEach { it.delete() }
+                } catch (error: Exception) {
+                    // Cache folder: the system can always take it back.
+                }
+            }
+            val where = "Download/HotPic/$archive"
+            DownloadStore.finish(album, saved, failed, where)
+            running.set(false)
+            notifyFinished(album, saved, failed, where)
+            stopSelf()
+        }.start()
+    }
+
+    /** Streams one file into a temporary file; null on success, else the reason. */
+    private fun fetchToTemp(source: MediaItem, referer: String, temp: File): String? {
+        val call = client.newCall(
+            Request.Builder()
+                .url(source.url)
+                .header("Referer", referer)
+                .header("User-Agent", SiteEngine.USER_AGENT)
+                .header("Accept", "*/*")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+        )
+        var failure: String? = null
+        try {
+            val response = call.execute()
+            response.use { res ->
+                if (!res.isSuccessful) {
+                    failure = "HTTP ${res.code}"
+                    return@use
+                }
+                val body = res.body ?: run {
+                    failure = "empty answer"
+                    return@use
+                }
+                activeCalls.add(call)
+                var written = 0L
+                body.byteStream().use { input ->
+                    temp.outputStream().buffered(COPY_BUFFER).use { output ->
+                        val buffer = ByteArray(COPY_BUFFER)
+                        while (true) {
+                            if (cancelled.get()) throw IllegalStateException("cancelled")
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            written += read
+                            noteBytes(read.toLong())
+                        }
+                    }
+                }
+                if (written == 0L) failure = "empty file"
+            }
+        } catch (error: Exception) {
+            failure = error.message ?: "Download failed"
+        } finally {
+            activeCalls.remove(call)
+        }
+        if (failure != null) {
+            try {
+                temp.delete()
+            } catch (error: Exception) {
+                // Nothing to do.
+            }
+        }
+        return failure
+    }
+
+    private fun entryNameFor(item: MediaItem, used: MutableSet<String>): String {
+        val raw = Trust.parse(item.url)?.lastPathSegment
+            ?.let { android.net.Uri.decode(it) }
+            ?.let { sanitizeFileName(it) }
+            ?.takeIf { it.isNotBlank() }
+            ?: item.suggestedName(0)
+        var name = raw
+        var counter = 2
+        val stem = raw.substringBeforeLast('.', raw)
+        val extension = raw.substringAfterLast('.', "")
+        while (!used.add(name)) {
+            name = if (extension.isEmpty()) {
+                "$stem (${counter++})"
+            } else {
+                "$stem (${counter++}).$extension"
+            }
+            if (counter > 500) break
+        }
+        return name
+    }
+
+    private fun uniqueArchiveName(name: String): String {
+        var candidate = name
+        var counter = 2
+        val stem = name.substringBeforeLast('.', name)
+        while (exists("", candidate)) {
+            candidate = "$stem (${counter++}).zip"
+            if (counter > 99) break
+        }
+        return candidate
     }
 
     private fun download(item: MediaItem, folder: String, referer: String): Boolean {
@@ -326,27 +524,37 @@ class DownloadService : Service() {
             val projection = arrayOf(MediaStore.MediaColumns._ID)
             val selection = "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
                 "${MediaStore.MediaColumns.RELATIVE_PATH}=?"
-            val relative = "Download/HotPic/$folder/"
-            contentResolver.query(
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                arrayOf(name, relative),
-                null
-            )?.use { cursor ->
-                return cursor.count > 0
+            // MediaStore stores the folder with or without its trailing slash depending
+            // on the Android version, so both spellings are asked.
+            val relative = relativePath(folder)
+            for (spelling in linkedSetOf(relative, relative.trimEnd('/'))) {
+                contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    arrayOf(name, spelling),
+                    null
+                )?.use { cursor ->
+                    if (cursor.count > 0) return true
+                }
             }
             return false
         }
         return legacyFolder(folder).let { File(it, name).exists() }
     }
 
-    private fun createTarget(item: MediaItem, folder: String, name: String): Uri {
+    private fun relativePath(folder: String): String =
+        if (folder.isBlank()) "Download/HotPic/" else "Download/HotPic/$folder/"
+
+    private fun createTarget(item: MediaItem, folder: String, name: String): Uri =
+        createTargetFor(item.mimeType(), folder, name)
+
+    private fun createTargetFor(mime: String, folder: String, name: String): Uri {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType())
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/HotPic/$folder")
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath(folder).trimEnd('/'))
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -489,6 +697,7 @@ class DownloadService : Service() {
         const val EXTRA_TITLE = "download_title"
         const val EXTRA_REFERER = "download_referer"
         const val EXTRA_ITEMS = "download_items"
+        const val EXTRA_ZIP = "download_zip"
 
         private const val CHANNEL_ID = "hotpic_downloads"
         private const val NOTIFICATION_ID = 4301

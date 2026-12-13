@@ -20,11 +20,18 @@ object DownloadFlow {
     private var pendingAlbum: String? = null
     private var pendingReferer: String = Trust.HOME_URL
     private var pendingItems: List<MediaItem> = emptyList()
+    private var pendingZip = false
     private var needsStorage = false
 
     val isBusy: Boolean get() = DownloadStore.albumInProgress != null
 
-    fun start(activity: Activity, album: String, referer: String, items: List<MediaItem>): Boolean {
+    fun start(
+        activity: Activity,
+        album: String,
+        referer: String,
+        items: List<MediaItem>,
+        zip: Boolean = false
+    ): Boolean {
         val files = items.filter { !it.isStreamManifest() }
         if (files.isEmpty()) {
             activity.toast("Nothing to download here")
@@ -37,6 +44,7 @@ object DownloadFlow {
         pendingAlbum = album.ifBlank { "HotPic album" }
         pendingReferer = referer.takeIf { Trust.isSiteUrl(it) } ?: Trust.HOME_URL
         pendingItems = files
+        pendingZip = zip
         val missing = ArrayList<String>(2)
         needsStorage = needsStoragePermission(activity)
         if (needsStorage) missing.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -94,12 +102,17 @@ object DownloadFlow {
             .putExtra(DownloadService.EXTRA_TITLE, album)
             .putExtra(DownloadService.EXTRA_REFERER, pendingReferer)
             .putExtra(DownloadService.EXTRA_ITEMS, array.toString())
+            .putExtra(DownloadService.EXTRA_ZIP, pendingZip)
         ContextCompat.startForegroundService(activity, intent)
-        activity.toast("Saving ${items.size} file${if (items.size == 1) "" else "s"}…")
+        activity.toast(
+            if (pendingZip) "Building one ZIP from ${items.size} files…"
+            else "Saving ${items.size} file${if (items.size == 1) "" else "s"}…"
+        )
         clear()
     }
 
     private fun clear() {
+        pendingZip = false
         pendingAlbum = null
         pendingItems = emptyList()
         pendingReferer = Trust.HOME_URL
