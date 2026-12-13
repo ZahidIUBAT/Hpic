@@ -17,6 +17,7 @@ object Settings {
     private const val KEY_VIDEO_MB = "cache_video_mb"
     private const val KEY_SOFTWARE_VIDEO = "video_software"
     private const val KEY_PRELOAD = "preload_albums"
+    private const val KEY_SEARCH_TEMPLATE = "search_template"
     private const val KEY_AUTO_UPDATE = "auto_update"
     private const val KEY_UPDATE_TOKEN = "update_token"
 
