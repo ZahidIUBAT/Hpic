@@ -27,6 +27,8 @@
     <string name="resolve_hd">Resolve full resolution</string>
     <string name="refresh">Refresh</string>
     <string name="close">Close</string>
+    <string name="bookmark">Bookmark</string>
+    <string name="bookmarks">Bookmarks</string>
     <string name="saved_notice">Saving with the system picker</string>
     <string name="starting_download">Starting download</string>
     <string name="downloads">Downloads</string>

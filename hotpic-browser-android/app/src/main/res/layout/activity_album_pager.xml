@@ -60,6 +60,14 @@
         </LinearLayout>
 
         <ImageView
+            android:id="@+id/btnSave"
+            style="@style/IconButton"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:contentDescription="@string/bookmark"
+            android:src="@drawable/ic_star" />
+
+        <ImageView
             android:id="@+id/btnMenu"
             style="@style/IconButton"
                         android:layout_width="44dp"

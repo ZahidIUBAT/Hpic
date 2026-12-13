@@ -103,6 +103,11 @@ object Repository {
         }
         val seen = HashSet<String>()
         val pools = ArrayList<Collection<AlbumCard>>()
+        for (card in Bookmarks.all()) {
+            if (!card.title.lowercase().contains(needle)) continue
+            if (!seen.add(card.url)) continue
+            out.add(Suggestion(card.title, "Bookmark", card.title, card.url))
+        }
         pools.add(feed)
         for (section in sections.values) pools.add(section.cards)
         for (pool in pools) {
@@ -134,7 +139,7 @@ object Repository {
     private val galleryFiles = HashMap<String, List<String>>()
     /** Search route learned from the site's own form, filled lazily. */
     @Volatile
-    private var searchTemplate: String? = null
+    private var searchTemplate: String? = Settings.searchTemplate
 
     fun init(context: Context) {
         if (engine != null) return
@@ -341,7 +346,9 @@ object Repository {
         title: String,
         url: String,
         links: Map<String, String>,
-        tags: List<TagLink> = emptyList()
+        tags: List<TagLink> = emptyList(),
+        /** Search results are a view, not a new home feed: never overwrite the snapshot. */
+        persist: Boolean = true
     ) {
         feed.clear()
         merge(cards)
@@ -349,6 +356,10 @@ object Repository {
         prefetchAlbums()
         if (searchTemplate == null) resolver.execute { rememberSearchTemplate() }
         if (title.isNotBlank()) feedTitle = title
+        if (!persist) {
+            nav = links
+            return
+        }
         feedUrl = if (url.isNotBlank()) url else Trust.HOME_URL
         nav = links
         if (tags.isNotEmpty()) tagsSeen = tags
@@ -362,6 +373,15 @@ object Repository {
                 FeedStore.save(savedUrl, savedTitle, snapshot, savedNav, savedTags)
             }
         }
+    }
+
+    /**
+     * Draws a list the app already has — bookmarks, for instance — in the album grid.
+     * Like search, this is a view: it never replaces the saved home feed.
+     */
+    fun showCards(cards: List<AlbumCard>, title: String) {
+        if (cards.isEmpty()) return
+        install(cards, title, "", nav, persist = false)
     }
 
     /** Fetches the first few albums in the background: opening them then costs nothing. */
@@ -404,16 +424,23 @@ object Repository {
     /**
      * Runs a search and installs the result as the feed.
      *
-     * The site is tag based, so there is no single known search route: every plausible
-     * one is tried in order and the first page that actually lists albums wins. When
-     * none does, the error text names the URLs that were tried, which makes the next
-     * fix obvious instead of guesswork.
+     * This used to be engine-first, which was the wrong order: the hidden WebView cannot
+     * be asked a question cheaply and a wrong guess looked exactly like "no results".
+     * Now the order is the one the site itself rewards:
+     *
+     *  1. **Tag pages over plain HTTP.** Categories are read this way and always work, so
+     *     any tag whose name contains the query is a real result set — the site is tag
+     *     driven, this is its native search.
+     *  2. **Site search URLs over HTTP** (`/search?q=`, `?s=`, … and a template learned
+     *     from an earlier success). The first one that answers with albums wins and its
+     *     shape is remembered, so the next search is a single request.
+     *  3. **Albums already on the phone** whose title matches.
+     *  4. The hidden engine, only as the last resort.
+     *
+     * Every attempt is recorded in [lastSearchReport]; the status panel and Diagnostics
+     * print it, so an empty search states what was tried instead of guessing.
      */
     fun search(query: String, callback: (Boolean, String?) -> Unit) {
-        val engine = engine ?: run {
-            callback(false, "Engine not ready")
-            return
-        }
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             callback(false, "Type something to search for.")
@@ -421,37 +448,116 @@ object Repository {
         }
         CrashGuard.note("search")
         resolver.execute {
-            val candidates = searchCandidates(trimmed)
-            handler.post { trySiteSearch(engine, candidates, trimmed, callback) }
+            val trace = ArrayList<String>()
+            val found = LinkedHashMap<String, AlbumCard>()
+            val needle = trimmed.lowercase()
+            val slug = slugOf(trimmed)
+
+            // 1. Tag pages. A near-exact tag match is the site's own answer.
+            val tagHits = tags().filter { tag ->
+                val name = tag.label.lowercase()
+                val tail = tag.url.trimEnd('/').substringAfterLast('/').lowercase()
+                name.contains(needle) || (slug.isNotEmpty() && tail == slug) ||
+                    (needle.length >= 3 && name.contains(needle, ignoreCase = true))
+            }.sortedBy { if (it.label.equals(trimmed, true)) 0 else 1 }.take(3)
+            for (tag in tagHits) {
+                val page = FeedFetcher.fetch(tag.url, Trust.HOME_URL)
+                val cards = page?.cards.orEmpty()
+                trace.add("tag ${tag.label}: ${cards.size} albums")
+                for (card in cards) found.putIfAbsent(card.url, card)
+            }
+
+            // 2. Site search URLs — only if the tags did not already answer.
+            if (found.isEmpty()) {
+                for (url in searchCandidates(trimmed).take(8)) {
+                    val page = FeedFetcher.fetch(url, Trust.HOME_URL)
+                    val cards = page?.cards.orEmpty()
+                    trace.add("${url.substringAfter("hotpic.cc").ifBlank { url }} -> ${cards.size}")
+                    if (cards.isNotEmpty()) {
+                        rememberSearchTemplate(url, trimmed)
+                        for (card in cards) found.putIfAbsent(card.url, card)
+                        break
+                    }
+                }
+            }
+
+            // 3. Albums already on this phone.
+            if (found.isEmpty()) {
+                val local = localMatches(trimmed)
+                if (local.isNotEmpty()) {
+                    trace.add("on this phone: ${local.size} albums")
+                    for (card in local) found.putIfAbsent(card.url, card)
+                }
+            }
+
+            lastSearchReport = "\"$trimmed\"\n" + trace.joinToString("\n")
+
+            if (found.isNotEmpty()) {
+                val cards = found.values.toList()
+                handler.post {
+                    install(cards, "Search: $trimmed", "", nav, persist = false)
+                    callback(true, null)
+                }
+                return@execute
+            }
+
+            // 4. The hidden engine, last.
+            val engine = engine
+            if (engine == null) {
+                handler.post {
+                    callback(
+                        false,
+                        "Nothing found for \"$trimmed\".\nTried:\n" +
+                            trace.joinToString("\n") + "\n\nThe reader was not ready."
+                    )
+                }
+                return@execute
+            }
+            handler.post {
+                engineSearch(engine, searchCandidates(trimmed), trimmed) { ok, message ->
+                    if (ok) {
+                        lastSearchReport = "\"$trimmed\" (engine)\n" + trace.joinToString("\n")
+                        callback(true, null)
+                    } else {
+                        val list = trace.takeIf { it.isNotEmpty() }?.joinToString("\n") ?: "engine only"
+                        callback(
+                            false,
+                            "Nothing found for \"$trimmed\".\nTried:\n$list\n\n" +
+                                "If the site asks for an account, sign in from the menu."
+                        )
+                    }
+                }
+            }
         }
     }
 
+    /** Last search: the query and what each attempt answered (Diagnostics). */
+    var lastSearchReport: String = "no search yet"
+
+    private fun slugOf(query: String): String =
+        query.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+
     /**
-     * First choice: type the query into the site's own search box. Only when that
-     * yields nothing do the guessed URLs get their turn.
+     * Keeps the shape of a search URL that worked, so the next search is one request.
+     * Only the query part is replaced, and the result must still be a HotPic address.
      */
-    private fun trySiteSearch(
-        engine: SiteEngine,
-        candidates: List<String>,
-        query: String,
-        callback: (Boolean, String?) -> Unit
-    ) {
-        // If the query is one of the site's tags, that page is a far better answer
-        // than anything a search box can return.
-        val tag = tags().firstOrNull { tag ->
-            tag.label.equals(query, ignoreCase = true) ||
-                tag.url.trimEnd('/').substringAfterLast('/').equals(
-                    query.trim().lowercase().replace(Regex("\\s+"), "-"),
-                    ignoreCase = true
-                )
+    private fun rememberSearchTemplate(working: String, query: String) {
+        val encoded = try {
+            java.net.URLEncoder.encode(query, "UTF-8")
+        } catch (error: Throwable) {
+            query
         }
-        if (tag != null) {
-            loadSection(tag.url) { ok, _, _ ->
-                if (ok) callback(true, null) else engineSearch(engine, candidates, query, callback)
-            }
-            return
+        val slug = slugOf(query)
+        val template = when {
+            encoded.isNotEmpty() && working.contains(encoded) -> working.replace(encoded, "%s")
+            slug.isNotEmpty() && working.contains(slug) -> working.replace(slug, "%s")
+            else -> return
         }
-        engineSearch(engine, candidates, query, callback)
+        if (template == working || template == searchTemplate) return
+        if (!Trust.isSiteUrl(template.replace("%s", "x"))) return
+        searchTemplate = template
+        Settings.searchTemplate = template
+        CrashGuard.note("search-template")
     }
 
     private fun engineSearch(
@@ -571,6 +677,10 @@ object Repository {
         out.add("https://hotpic.cc/tags/$slug")
         out.add("https://hotpic.cc/tag/$slug")
         out.add("https://hotpic.cc/search?q=$encoded&type=album")
+        // Common CMS shapes, in case this is not a bespoke route.
+        out.add("https://hotpic.cc/?s=$encoded")
+        out.add("https://hotpic.cc/index.php?s=$encoded")
+        out.add("https://hotpic.cc/search?keyword=$encoded")
         return out.toList()
     }
 

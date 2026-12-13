@@ -80,6 +80,18 @@ object Settings {
             prefs()?.edit()?.putString(KEY_UPDATE_TOKEN, value.trim())?.apply()
         }
 
+    /**
+     * A search address that is known to work, with `%s` where the query goes.
+     *
+     * Discovered on the device the first time a search URL answers with albums, then
+     * kept, so later searches cost exactly one request.
+     */
+    var searchTemplate: String?
+        get() = prefs()?.getString(KEY_SEARCH_TEMPLATE, null)
+        set(value) {
+            prefs()?.edit()?.putString(KEY_SEARCH_TEMPLATE, value)?.apply()
+        }
+
     /** Read the next few albums before the user gets to them. */
     var preload: Boolean
         get() = prefs()?.getBoolean(KEY_PRELOAD, true) ?: true

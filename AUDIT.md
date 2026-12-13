@@ -128,6 +128,34 @@ and persists. Ad blocking runs there too.
 Also: the search button moved into the top bar, and saving an access token now re-runs
 the update check instead of leaving the old error on screen.
 
+### Changed in 1.10.0 — search that answers, bookmarks, both download styles
+
+**Search.** The 1.9.0 order was still wrong: it asked the hidden WebView first and only
+guessed URLs afterwards, so a wrong guess looked exactly like "no results". 1.10.0 uses
+the order the site itself rewards:
+
+1. **Tag pages over plain HTTP.** Categories are read this way and always work, and the
+   site is tag driven — a tag whose name contains the query *is* the result set.
+2. **Search addresses over HTTP** (`/search?q=`, `/?s=`, `/index.php?s=`, `/t/<slug>`, …).
+   The first one that answers with albums wins, and its shape is stored
+   (`Settings.searchTemplate`) so the next search is a single request.
+3. Albums already on the phone.
+4. The hidden engine, last.
+
+Every attempt is recorded and printed in the status panel and `Menu → Diagnostics →
+== search ==`, so an empty search says what it tried instead of failing silently.
+
+**Bookmarks.** A star in the album header saves the album (`bookmarks.json` in the app's
+own storage); the same star removes it. `Menu → Bookmarks (n)` draws them in the normal
+grid, and bookmarks also appear as search suggestions.
+
+**Downloads: both ways.** The album download button now asks once per album:
+* separate files — one file per picture/video, three at a time (the old behaviour), or
+* one ZIP — every file streamed to a temporary copy and then added to
+  `Download/HotPic/<album>.zip`, so a dropped connection can never leave a corrupt entry.
+
+A single-file download skips the question.
+
 ### Changed in 1.9.0 — structure on disk, a real search screen
 
 1.8.0 made the network path fast. 1.9.0 makes the app *remember*: the parts of the site
