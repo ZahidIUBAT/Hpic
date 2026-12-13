@@ -80,6 +80,42 @@ object Repository {
 
     fun isDeadSection(url: String): Boolean = deadSections.contains(url)
 
+    data class Suggestion(
+        val label: String,
+        val subtitle: String,
+        val query: String,
+        val url: String?
+    )
+
+    /**
+     * What the phone already knows about a query: its tags and the albums it has seen.
+     * Suggestions are free — no request — which is what makes the search screen feel
+     * instant even before anything is typed.
+     */
+    fun suggestions(text: String): List<Suggestion> {
+        val needle = text.trim().lowercase()
+        if (needle.isEmpty()) return emptyList()
+        val out = ArrayList<Suggestion>()
+        for (tag in tags()) {
+            if (!tag.label.lowercase().contains(needle)) continue
+            out.add(Suggestion(tag.label, "Tag on HotPic", tag.label, tag.url))
+            if (out.size >= 6) break
+        }
+        val seen = HashSet<String>()
+        val pools = ArrayList<Collection<AlbumCard>>()
+        pools.add(feed)
+        for (section in sections.values) pools.add(section.cards)
+        for (pool in pools) {
+            for (card in pool) {
+                if (!card.title.lowercase().contains(needle)) continue
+                if (!seen.add(card.url)) continue
+                out.add(Suggestion(card.title, "Album", card.title, card.url))
+                if (out.size >= 16) break
+            }
+        }
+        return out
+    }
+
     private val albums = object : LinkedHashMap<String, AlbumPayload>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AlbumPayload>?): Boolean {
             return size > ALBUM_CACHE_SIZE
@@ -118,6 +154,8 @@ object Repository {
     /** Paints the last feed from disk before any network request is made. */
     private fun hydrate() {
         if (feed.isNotEmpty()) return
+        if (tagsSeen.isEmpty()) tagsSeen = try { FeedStore.tags() } catch (error: Throwable) { emptyList() }
+        if (nav.isEmpty()) nav = try { FeedStore.nav() } catch (error: Throwable) { emptyMap() }
         val snapshot = try {
             FeedStore.last()
         } catch (error: Throwable) {
@@ -127,9 +165,9 @@ object Repository {
         feed.addAll(snapshot.cards)
         feedTitle = snapshot.title
         feedUrl = snapshot.url
-        nav = snapshot.nav
+        nav = if (snapshot.nav.isNotEmpty()) snapshot.nav else FeedStore.nav()
         sections[snapshot.url] = Section(snapshot.title, snapshot.cards, snapshot.nav, snapshot.at)
-        if (snapshot.tags.isNotEmpty()) tagsSeen = snapshot.tags
+        tagsSeen = if (snapshot.tags.isNotEmpty()) snapshot.tags else FeedStore.tags()
         CrashGuard.note("feed-hydrated")
     }
 
@@ -398,6 +436,30 @@ object Repository {
         query: String,
         callback: (Boolean, String?) -> Unit
     ) {
+        // If the query is one of the site's tags, that page is a far better answer
+        // than anything a search box can return.
+        val tag = tags().firstOrNull { tag ->
+            tag.label.equals(query, ignoreCase = true) ||
+                tag.url.trimEnd('/').substringAfterLast('/').equals(
+                    query.trim().lowercase().replace(Regex("\\s+"), "-"),
+                    ignoreCase = true
+                )
+        }
+        if (tag != null) {
+            loadSection(tag.url) { ok, _, _ ->
+                if (ok) callback(true, null) else engineSearch(engine, candidates, query, callback)
+            }
+            return
+        }
+        engineSearch(engine, candidates, query, callback)
+    }
+
+    private fun engineSearch(
+        engine: SiteEngine,
+        candidates: List<String>,
+        query: String,
+        callback: (Boolean, String?) -> Unit
+    ) {
         engine.search(query) { page ->
             val albums = page?.albums.orEmpty()
             if (albums.isNotEmpty()) {
@@ -586,6 +648,20 @@ object Repository {
             if (System.currentTimeMillis() - cached.at > SECTION_TTL_MS) refreshSection(url)
             return
         }
+        val stored = try {
+            FeedStore.readPage(url)
+        } catch (error: Throwable) {
+            null
+        }
+        if (stored != null && stored.cards.isNotEmpty()) {
+            sections[url] = Section(stored.title, stored.cards, stored.nav, stored.at)
+            install(stored.cards, stored.title, url, stored.nav, stored.tags)
+            Perf.record("section-disk", 0L)
+            callback(true, null, url)
+            // Older than half an hour: show it now, replace it quietly.
+            if (System.currentTimeMillis() - stored.at > FeedStore.FRESH_MS) refreshSection(url)
+            return
+        }
         val engine = engine ?: run {
             callback(false, "Engine not ready", null)
             return
@@ -670,12 +746,9 @@ object Repository {
         val cached = sections[url] ?: return
         engine.request(url, 0, SiteEngine.PRIORITY_LOW) { page ->
             if (page == null || page.albums.isEmpty()) return@request
-            sections[url] = Section(
-                page.title.ifBlank { cached.title },
-                page.albums.toList(),
-                page.nav,
-                System.currentTimeMillis()
-            )
+            val title = page.title.ifBlank { cached.title }
+            sections[url] = Section(title, page.albums.toList(), page.nav, System.currentTimeMillis())
+            FeedStore.savePage(url, title, page.albums, page.nav, page.tags)
         }
     }
 

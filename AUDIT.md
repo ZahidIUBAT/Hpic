@@ -128,6 +128,30 @@ and persists. Ad blocking runs there too.
 Also: the search button moved into the top bar, and saving an access token now re-runs
 the update check instead of leaving the old error on screen.
 
+### Changed in 1.9.0 — structure on disk, a real search screen
+
+1.8.0 made the network path fast. 1.9.0 makes the app *remember*: the parts of the site
+that change slowly are now written to disk and painted before anything is requested.
+
+* `FeedStore` keeps a copy of every list page it has read (`struct:page:<url>`), plus the
+  tag list (`struct:tags`) and the section links (`struct:nav`). Opening a section that
+  was read before draws from disk first, then refreshes in the background if the copy is
+  older than 30 minutes (`FRESH_MS`) — so sections open without a spinner and still
+  move forward on their own.
+* `Repository.hydrate()` restores tags and nav from disk even when no feed snapshot
+  exists, so chips are right on the first frame after a cold start.
+* Search is now a screen, not a dialog: tapping the icon (or Menu → Search) opens a
+  focused field with the keyboard already up and the recent queries listed beneath it.
+  Typing filters tags and albums already on the phone instantly; the first row always
+  offers the site search for the typed text. A query that matches one of the site's tags
+  goes straight to that tag page, and the engine now types into the site's own header
+  form on the page it has already loaded instead of guessing a `/search` route.
+* When a search comes back empty because the site wants an account, the status panel
+  offers **Sign in** instead of only a retry.
+
+Media caching was already there and stays: pictures/album JSON 1.5 GB, video 2 GB,
+thumbnails 6 threads with a 48 MB bitmap cache. Nothing in 1.9.0 reduces it.
+
 ### Changed in 1.8.0 — speed
 
 The honest summary of why the app felt slow: every list page went through the hidden

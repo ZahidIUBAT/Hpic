@@ -285,7 +285,21 @@ class SiteEngine(val webView: WebView) {
             callback(null)
             return
         }
-        val job = Job(searchPage(), 0, PRIORITY_HIGH, callback, trimmed)
+        // The search box lives in the site's header, so use the page that is already
+        // loaded: no navigation, no guessed route, and the form is the real one.
+        val current = loadedUrl
+        if (current != null && active == null) {
+            val job = Job(current, 0, PRIORITY_HIGH, callback, trimmed)
+            active = job
+            scrollsLeft = 0
+            resetCaptured()
+            settling = false
+            handler.removeCallbacks(timeout)
+            handler.postDelayed(timeout, TIMEOUT_MS)
+            submitSearch(job)
+            return
+        }
+        val job = Job(Trust.HOME_URL, 0, PRIORITY_HIGH, callback, trimmed)
         high.addLast(job)
         pump()
     }
