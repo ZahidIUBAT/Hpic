@@ -8,8 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -408,12 +406,6 @@ class AlbumPagerActivity : Activity() {
         }
 
         /** The background item-page reader changed something for this album. */
-        fun onDownloadsChanged(states: Map<String, DownloadStore.Entry>) {
-            for (holder in holders.values) {
-                holder.setDownloads(states)
-            }
-        }
-
         fun onAlbumUpdated(url: String) {
             val entry = card ?: return
             if (entry.url != url && payload?.pageUrl != url) return

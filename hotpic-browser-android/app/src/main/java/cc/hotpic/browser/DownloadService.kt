@@ -264,9 +264,9 @@ class DownloadService : Service() {
                 val length = body.contentLength().coerceAtLeast(0)
                 activeCalls.add(call)
                 output = openTarget(target)
+                var written = 0L
                 body.byteStream().use { input ->
                     val buffer = ByteArray(COPY_BUFFER)
-                    var written = 0L
                     var lastUpdate = 0L
                     while (true) {
                         if (cancelled.get()) throw IllegalStateException("cancelled")
