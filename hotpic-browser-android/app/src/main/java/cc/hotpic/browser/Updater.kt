@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
+import android.provider.Settings as AndroidSettings
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
@@ -256,7 +256,7 @@ object Updater {
     fun askForInstallPermission(context: Context) {
         try {
             val intent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:" + context.packageName)
             )
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
