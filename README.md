@@ -72,9 +72,21 @@ as `Referer`, because the CDN rejects a bare referer.
 Some corners of the site (account pages, a random page) have no native screen. A locked
 site view is one menu tap away, and it can only ever show HotPic domains.
 
+### Album screen
+* Tiles carry their own save state: a thin progress bar and `42%` / `SAVED` / `FAILED`
+  badge, updated live from the download service.
+* `Photos only` / `Videos only` is remembered between albums and between launches.
+* Album details (author, tags, counts, the page's description) and a copiable probe
+  are in the ⋯ menu.
+
+### Home screen
+* **Browse** chip and menu entry: every section and tag route the site exposes.
+* Search with recent queries, backed by the site's own search form (with fallbacks).
+* Covers, the first three albums and their thumbnails are preloaded in the background.
+
 ## Install
 
-1. Grab `HotPicBrowser-1.3.1-release.apk` from
+1. Grab `HotPicBrowser-1.4.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

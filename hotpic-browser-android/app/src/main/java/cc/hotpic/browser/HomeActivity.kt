@@ -213,6 +213,22 @@ class HomeActivity : Activity() {
             return
         }
         navScroll.visibility = View.VISIBLE
+        val browseChip = TextView(this)
+        browseChip.text = "Browse"
+        browseChip.setBackgroundResource(R.drawable.bg_chip)
+        val browseParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            dp(34)
+        )
+        browseParams.marginEnd = dp(8)
+        browseChip.layoutParams = browseParams
+        browseChip.setTextColor(getColor(R.color.hp_text))
+        browseChip.setTextSize(12f)
+        browseChip.gravity = android.view.Gravity.CENTER
+        browseChip.setPadding(dp(14), 0, dp(14), 0)
+        browseChip.setOnClickListener { showCategories() }
+        navRow.addView(browseChip)
+
         for ((label, url) in links) {
             val chip = TextView(this)
             chip.text = label.replaceFirstChar { it.uppercase() }
@@ -329,8 +345,40 @@ class HomeActivity : Activity() {
             .show()
     }
 
-    /** Type a query; the site's own search route does the work. */
+    private fun prefs() = getSharedPreferences("hotpic", MODE_PRIVATE)
+
+    private fun recentSearches(): List<String> {
+        val raw = prefs().getString(KEY_SEARCHES, null) ?: return emptyList()
+        return raw.split("\n").filter { it.isNotBlank() }.take(6)
+    }
+
+    private fun rememberSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        val all = ArrayList(recentSearches())
+        all.remove(trimmed)
+        all.add(0, trimmed)
+        prefs().edit().putString(KEY_SEARCHES, all.take(6).joinToString("\n")).apply()
+    }
+
+    /** Recents first, then a fresh query. */
     private fun showSearch() {
+        val recents = recentSearches()
+        if (recents.isEmpty()) {
+            askForQuery()
+            return
+        }
+        val options = (recents + "New search…").toTypedArray()
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Search")
+            .setItems(options) { _, which ->
+                if (which < recents.size) runSearch(recents[which]) else askForQuery()
+            }
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    private fun askForQuery() {
         val input = android.widget.EditText(this)
         input.hint = "Search albums"
         input.setSingleLine(true)
@@ -345,6 +393,7 @@ class HomeActivity : Activity() {
     }
 
     private fun runSearch(query: String) {
+        rememberSearch(query)
         showStatus("Searching for \"$query\"…", retry = false)
         Repository.search(query) { ok, message ->
             adapter.submit(Repository.feed)
@@ -432,3 +481,4 @@ class HomeActivity : Activity() {
 }
 
 private const val REQUEST_BROWSE = 41
+private const val KEY_SEARCHES = "recent_searches"

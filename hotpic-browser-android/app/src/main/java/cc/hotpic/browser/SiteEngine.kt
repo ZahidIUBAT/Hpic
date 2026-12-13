@@ -405,7 +405,11 @@ class SiteEngine(val webView: WebView) {
         settling = false
         active = null
         loadedUrl = if (page != null) job.url else loadedUrl
-        job.callback(page)
+        try {
+            job.callback(page)
+        } catch (error: Throwable) {
+            CrashGuard.note("callback-${error.javaClass.simpleName}")
+        }
         pump()
     }
 
@@ -414,7 +418,11 @@ class SiteEngine(val webView: WebView) {
         handler.removeCallbacks(timeout)
         settling = false
         active = null
-        job.callback(null)
+        try {
+            job.callback(null)
+        } catch (error: Throwable) {
+            CrashGuard.note("callback-${error.javaClass.simpleName}")
+        }
         pump()
     }
 

@@ -211,10 +211,34 @@ class DownloadService : Service() {
             }
         }
         DownloadStore.activate(item.url)
+
+        // The site lists media on its own host but serves it from a CDN (and the other
+        // way round for older albums). If one host refuses, the same path on the other
+        // is tried before giving up: a blocked CDN must not lose the file.
+        val attempts = LinkedHashSet<String>()
+        attempts.add(source.url)
+        Trust.originalVariant(source.url)?.let { attempts.add(it) }
+        Trust.cdnVariant(source.url)?.let { attempts.add(it) }
+
+        var lastError = "Download failed"
+        for (url in attempts) {
+            if (cancelled.get()) break
+            val attempt = source.copy(url = url)
+            val error = transfer(item, attempt, folder, referer)
+            if (error == null) return true
+            lastError = error
+        }
+        DownloadStore.failed(item.url, lastError)
+        return false
+    }
+
+    /** @return null on success, or a short reason why this host did not work. */
+    private fun transfer(item: MediaItem, source: MediaItem, folder: String, referer: String): String? {
         val name = uniqueName(source, folder)
         var target: Uri? = null
         var output: OutputStream? = null
         var ok = false
+        var failure: String? = null
         val call = client.newCall(
             Request.Builder()
                 .url(source.url)
@@ -229,10 +253,14 @@ class DownloadService : Service() {
             val response = call.execute()
             response.use { res ->
                 if (!res.isSuccessful) {
-                    DownloadStore.failed(item.url, "HTTP ${res.code}")
-                    return false
+                    failure = "HTTP ${res.code}"
+                    return@use
                 }
-                val body = res.body ?: return false
+                val body = res.body
+                if (body == null) {
+                    failure = "empty answer"
+                    return@use
+                }
                 val length = body.contentLength().coerceAtLeast(0)
                 activeCalls.add(call)
                 output = openTarget(target)
@@ -254,16 +282,17 @@ class DownloadService : Service() {
                         }
                     }
                 }
+                if (written == 0L) failure = "empty file"
             }
-            ok = true
+            if (failure == null) ok = true
         } catch (error: Exception) {
-            DownloadStore.failed(item.url, error.message ?: "Download failed")
+            failure = error.message ?: "Download failed"
         } finally {
             activeCalls.remove(call)
             try {
                 output?.close()
             } catch (error: Exception) {
-                // Already reported above.
+                // Nothing left to report.
             }
             if (ok) {
                 publishTarget(target)
@@ -272,7 +301,7 @@ class DownloadService : Service() {
                 discardTarget(target)
             }
         }
-        return ok
+        return if (ok) null else failure
     }
 
     private fun uniqueName(item: MediaItem, folder: String): String {
@@ -334,7 +363,9 @@ class DownloadService : Service() {
     private fun openTarget(uri: Uri): OutputStream {
         if (uri.scheme == "file") {
             @Suppress("DEPRECATION")
-            return FileOutputStream(File(uri.path!!)).buffered(COPY_BUFFER)
+            val path = uri.path
+            if (path == null) throw IllegalStateException("no file path")
+            return FileOutputStream(File(path)).buffered(COPY_BUFFER)
         }
         val stream = contentResolver.openOutputStream(uri, "w")
             ?: throw IllegalStateException("Can't open the destination")
@@ -362,7 +393,7 @@ class DownloadService : Service() {
         if (uri == null) return
         try {
             if (uri.scheme == "file") {
-                File(uri.path!!).delete()
+                uri.path?.let { File(it).delete() }
             } else {
                 contentResolver.delete(uri, null, null)
             }

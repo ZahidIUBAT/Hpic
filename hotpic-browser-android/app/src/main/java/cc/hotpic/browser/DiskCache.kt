@@ -12,6 +12,7 @@ import java.io.File
 object DiskCache {
 
     private const val MAX_FILES = 900
+    private const val MAX_BYTES = 80L * 1024 * 1024
 
     private val dir: File? by lazy {
         val base = HotPicApp.instance?.cacheDir ?: return@lazy null
@@ -65,9 +66,17 @@ object DiskCache {
     private fun trim() {
         val root = dir ?: return
         val files = root.listFiles() ?: return
-        if (files.size <= MAX_FILES) return
-        files.sortedBy { it.lastModified() }
-            .take(files.size - MAX_FILES)
-            .forEach { it.delete() }
+        var total = files.sumOf { it.length() }
+        if (files.size <= MAX_FILES && total <= MAX_BYTES) return
+        val ordered = files.sortedBy { it.lastModified() }
+        var remaining = files.size
+        for (file in ordered) {
+            if (remaining <= MAX_FILES && total <= MAX_BYTES) break
+            val length = file.length()
+            if (file.delete()) {
+                remaining--
+                total -= length
+            }
+        }
     }
 }

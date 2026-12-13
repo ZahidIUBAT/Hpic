@@ -23,6 +23,32 @@
         android:tint="@color/hp_white"
         android:visibility="gone" />
 
+    <ProgressBar
+        android:id="@+id/saveBar"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:layout_gravity="bottom"
+        android:max="100"
+        android:progressTint="@color/hp_accent"
+        android:progressBackgroundTint="@color/hp_card"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/saveLabel"
+        android:layout_width="wrap_content"
+        android:layout_height="18dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="4dp"
+        android:background="@drawable/bg_badge"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp"
+        android:textColor="@color/hp_text"
+        android:textSize="9sp"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/kindLabel"
         android:layout_width="wrap_content"

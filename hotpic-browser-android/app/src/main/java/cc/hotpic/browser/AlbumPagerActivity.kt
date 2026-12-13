@@ -2,6 +2,10 @@ package cc.hotpic.browser
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -36,6 +40,14 @@ class AlbumPagerActivity : Activity() {
     private lateinit var snap: PagerSnapHelper
 
     private var current = 0
+
+    /** Download progress is drawn on the tiles themselves. */
+    private val downloadWatcher = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val states = DownloadStore.snapshot().associateBy { it.id }
+            adapter.onDownloadsChanged(states)
+        }
+    }
     private val albumUpdated: (String) -> Unit = { url -> adapter.onAlbumUpdated(url) }
 
     private val feed: List<AlbumCard>
@@ -93,6 +105,31 @@ class AlbumPagerActivity : Activity() {
     override fun onResume() {
         super.onResume()
         adapter.notifyDataSetChanged()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter().apply {
+            addAction(DownloadStore.ACTION_CHANGED)
+            addAction(DownloadStore.ACTION_FINISHED)
+        }
+        // Android 14 requires an explicit export flag on runtime receivers.
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            downloadWatcher,
+            filter,
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        downloadWatcher.onReceive(this, null)
+    }
+
+    override fun onStop() {
+        try {
+            unregisterReceiver(downloadWatcher)
+        } catch (error: Throwable) {
+            // Already unregistered.
+        }
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -279,10 +316,17 @@ class AlbumPagerActivity : Activity() {
 
         override fun onViewRecycled(holder: PageHolder) {
             super.onViewRecycled(holder)
-            holders.remove(holder.bindingAdapterPosition)
+            val position = holder.bindingAdapterPosition
+            if (position != RecyclerView.NO_POSITION) holders.remove(position)
         }
 
         fun holderAt(position: Int): PageHolder? = holders[position]
+
+        fun onDownloadsChanged(states: Map<String, DownloadStore.Entry>) {
+            for (holder in holders.values) {
+                holder.setDownloads(states)
+            }
+        }
 
         fun onAlbumUpdated(url: String) {
             for (holder in holders.values) {
@@ -337,7 +381,7 @@ class AlbumPagerActivity : Activity() {
             card = entry
             requested = false
             token++
-            filter = FILTER_ALL
+            filter = prefs().getInt(KEY_FILTER, FILTER_ALL)
             if (gridAdapter.count > 0) hideState()
             title.text = entry.title
             title.visibility = View.GONE
@@ -364,6 +408,12 @@ class AlbumPagerActivity : Activity() {
         }
 
         /** The background item-page reader changed something for this album. */
+        fun onDownloadsChanged(states: Map<String, DownloadStore.Entry>) {
+            for (holder in holders.values) {
+                holder.setDownloads(states)
+            }
+        }
+
         fun onAlbumUpdated(url: String) {
             val entry = card ?: return
             if (entry.url != url && payload?.pageUrl != url) return
@@ -375,6 +425,10 @@ class AlbumPagerActivity : Activity() {
                 applyFilter()
             }
             updateSubtitle()
+        }
+
+        fun setDownloads(states: Map<String, DownloadStore.Entry>) {
+            gridAdapter.downloads = states
         }
 
         private fun showLoading(entry: AlbumCard) {
@@ -471,6 +525,7 @@ class AlbumPagerActivity : Activity() {
                 chip.setOnClickListener {
                     if (filter == value) return@setOnClickListener
                     filter = value
+                    prefs().edit().putInt(KEY_FILTER, value).apply()
                     for (index in 0 until chips.childCount) {
                         chips.getChildAt(index).isSelected = index == value
                     }
@@ -561,11 +616,14 @@ class AlbumPagerActivity : Activity() {
         }
     }
 
+    private fun prefs() = getSharedPreferences("hotpic", MODE_PRIVATE)
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     companion object {
         private const val FILTER_ALL = 0
         private const val FILTER_PHOTOS = 1
         private const val FILTER_VIDEOS = 2
+        private const val KEY_FILTER = "album_filter"
     }
 }

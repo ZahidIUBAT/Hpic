@@ -6,9 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.WebView
-import coil.imageLoader
 import org.jsoup.Jsoup
-import coil.request.ImageRequest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -430,6 +428,7 @@ object Repository {
             callback(stored)
             prefetchImages(stored.items, 24, stored.pageUrl)
             startResolving(url, stored)
+            refreshInBackground(url)
             return
         }
         val queue = waiting[url]
@@ -478,6 +477,30 @@ object Repository {
                     val built = page?.let { albumFrom(it) }
                     deliver(url, if (built != null && built.items.isNotEmpty()) built else null)
                 }
+            }
+        }
+    }
+
+    /** Re-reads an album that came from disk cache, without blocking the screen. */
+    private fun refreshInBackground(url: String) {
+        if (!prefetching.add(url)) return
+        val referer = feedUrl
+        resolver.execute {
+            val fetched = try {
+                AlbumFetcher.fetch(url, referer)
+            } catch (error: Throwable) {
+                null
+            }
+            handler.post {
+                prefetching.remove(url)
+                if (fetched == null) return@post
+                val payload = payloadFrom(url, fetched)
+                if (payload.items.isEmpty()) return@post
+                val previous = albums[url]
+                albums[url] = payload
+                albums[payload.pageUrl] = payload
+                AlbumCache.write(payload)
+                if (previous == null || previous.items.size != payload.items.size) notifyAlbum(url)
             }
         }
     }
@@ -740,18 +763,13 @@ object Repository {
 
     /** Warms Coil's cache so a grid appears without a spinner. */
     fun prefetchImages(items: List<MediaItem>, limit: Int = 12, referer: String = Trust.HOME_URL) {
-        val context = appContext ?: return
-        val loader = context.imageLoader
         val count = limit.coerceAtMost(items.size)
         for (index in 0 until count) {
             val item = items[index]
             val data = item.thumbUrl() ?: item.url
             if (!Trust.isMediaUrl(data)) continue
-            val request = ImageRequest.Builder(context)
-                .data(data)
-                .addHeader("Referer", referer)
-                .build()
-            loader.enqueue(request)
+            // Same loader, same cache the grid paints from.
+            Thumbs.prefetch(data, referer)
         }
     }
 

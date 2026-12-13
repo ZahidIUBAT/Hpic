@@ -7,6 +7,7 @@ import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.GridView
 import android.widget.ImageView
+import android.widget.ProgressBar
 import android.widget.TextView
 import java.util.Locale
 
@@ -17,6 +18,13 @@ class MediaGridAdapter(
     private val onClick: (Int) -> Unit,
     private val onLongClick: (Int) -> Unit
 ) : BaseAdapter() {
+
+    /** Per-file download state, keyed by media URL. */
+    var downloads: Map<String, DownloadStore.Entry> = emptyMap()
+        set(value) {
+            field = value
+            notifyDataSetChanged()
+        }
 
     var data: List<MediaItem> = emptyList()
         set(value) {
@@ -53,6 +61,32 @@ class MediaGridAdapter(
         play.visibility = if (item.isVideo) View.VISIBLE else View.GONE
         label.text = if (item.isVideo) "PLAY" else item.extension().uppercase(Locale.US)
         label.visibility = View.VISIBLE
+
+        val saveBar = view.findViewById<ProgressBar>(R.id.saveBar)
+        val saveLabel = view.findViewById<TextView>(R.id.saveLabel)
+        val state = downloads[item.url]
+        when {
+            state == null -> {
+                saveBar.visibility = View.GONE
+                saveLabel.visibility = View.GONE
+            }
+            state.state == DownloadStore.STATE_DONE -> {
+                saveBar.visibility = View.GONE
+                saveLabel.visibility = View.VISIBLE
+                saveLabel.text = "SAVED"
+            }
+            state.state == DownloadStore.STATE_FAILED -> {
+                saveBar.visibility = View.GONE
+                saveLabel.visibility = View.VISIBLE
+                saveLabel.text = "FAILED"
+            }
+            else -> {
+                saveBar.visibility = View.VISIBLE
+                saveBar.progress = state.progress
+                saveLabel.visibility = View.VISIBLE
+                saveLabel.text = if (state.total > 0) "${state.progress}%" else "…"
+            }
+        }
 
         val image = item.thumbUrl() ?: if (item.isVideo) null else item.url
         val side = if (cell > 0) cell else 220
