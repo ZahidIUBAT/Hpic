@@ -70,8 +70,13 @@ object Repository {
     private val deadSections = HashSet<String>()
     private val sectionFailures = HashMap<String, Int>()
 
+    private var tagsSeen: List<TagLink> = emptyList()
+
     /** Tags the site exposed on the last page it loaded. */
-    fun tags(): List<TagLink> = engine?.tags.orEmpty()
+    fun tags(): List<TagLink> {
+        if (tagsSeen.isNotEmpty()) return tagsSeen
+        return engine?.tags.orEmpty()
+    }
 
     fun isDeadSection(url: String): Boolean = deadSections.contains(url)
 
@@ -103,10 +108,29 @@ object Repository {
             SiteEngine.warmHosts()
             engine = SiteEngine(WebView(context))
             initError = null
+            hydrate()
         } catch (error: Throwable) {
             engine = null
             initError = "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
         }
+    }
+
+    /** Paints the last feed from disk before any network request is made. */
+    private fun hydrate() {
+        if (feed.isNotEmpty()) return
+        val snapshot = try {
+            FeedStore.last()
+        } catch (error: Throwable) {
+            null
+        } ?: return
+        feed.clear()
+        feed.addAll(snapshot.cards)
+        feedTitle = snapshot.title
+        feedUrl = snapshot.url
+        nav = snapshot.nav
+        sections[snapshot.url] = Section(snapshot.title, snapshot.cards, snapshot.nav, snapshot.at)
+        if (snapshot.tags.isNotEmpty()) tagsSeen = snapshot.tags
+        CrashGuard.note("feed-hydrated")
     }
 
     /**
@@ -178,38 +202,24 @@ object Repository {
         feedLoading = true
         if (refresh || feed.isEmpty()) {
             feedScrolls = 0
-            engine.request(Trust.HOME_URL, 0, SiteEngine.PRIORITY_HIGH) { home ->
-                if (home == null) {
-                    feedLoading = false
-                    feedError = "Can't reach HotPic. Check the connection and retry."
-                    callback(false, feedError)
-                    return@request
+            // A list page is server-rendered: read the HTML instead of paying for a
+            // WebView navigation, a settle delay and a script injection.
+            val startedAt = System.currentTimeMillis()
+            resolver.execute {
+                val fast = try {
+                    FeedFetcher.fetch(Trust.HOME_URL, Trust.HOME_URL)
+                } catch (error: Throwable) {
+                    null
                 }
-                // The home page may be a hero page with a single featured album;
-                // in that case follow its own "albums" navigation entry.
-                val direct = home.albums
-                if (direct.size >= 2) {
-                    install(direct, home.title, home.url, home.nav)
-                    feedLoading = false
-                    callback(true, null)
-                } else {
-                    val next = albumListLink(home.nav)
-                    if (next == null) {
+                handler.post {
+                    if (fast != null && fast.cards.size >= 2) {
+                        install(fast.cards, fast.title, fast.url, fast.nav, fast.tags)
                         feedLoading = false
-                        feedError = "No albums found on the home page."
-                        callback(false, feedError)
+                        feedError = null
+                        Perf.record("feed-http", System.currentTimeMillis() - startedAt)
+                        callback(true, null)
                     } else {
-                        engine.request(next, 0, SiteEngine.PRIORITY_HIGH) { list ->
-                            feedLoading = false
-                            if (list == null) {
-                                feedError = "Can't load the album list."
-                                callback(false, feedError)
-                            } else {
-                                install(list.albums, list.title, list.url, list.nav)
-                                feedError = if (feed.isEmpty()) "No albums found." else null
-                                callback(feed.isNotEmpty(), feedError)
-                            }
-                        }
+                        loadFeedFromEngine(engine, callback)
                     }
                 }
             }
@@ -235,6 +245,48 @@ object Repository {
         }
     }
 
+    /** The old path, kept for pages that are rendered by script after all. */
+    private fun loadFeedFromEngine(engine: SiteEngine, callback: (Boolean, String?) -> Unit) {
+        val startedAt = System.currentTimeMillis()
+        engine.request(Trust.HOME_URL, 0, SiteEngine.PRIORITY_HIGH) { home ->
+            if (home == null) {
+                feedLoading = false
+                feedError = "Can't reach HotPic. Check the connection and retry."
+                callback(false, feedError)
+                return@request
+            }
+            // The home page may be a hero page with a single featured album; in that
+            // case follow its own "albums" navigation entry.
+            val direct = home.albums
+            if (direct.size >= 2) {
+                install(direct, home.title, home.url, home.nav, home.tags)
+                feedLoading = false
+                Perf.record("feed-engine", System.currentTimeMillis() - startedAt)
+                callback(true, null)
+                return@request
+            }
+            val next = albumListLink(home.nav)
+            if (next == null) {
+                feedLoading = false
+                feedError = "No albums found on the home page."
+                callback(false, feedError)
+                return@request
+            }
+            engine.request(next, 0, SiteEngine.PRIORITY_HIGH) { list ->
+                feedLoading = false
+                if (list == null) {
+                    feedError = "Can't load the album list."
+                    callback(false, feedError)
+                } else {
+                    install(list.albums, list.title, list.url, list.nav, list.tags)
+                    feedError = if (feed.isEmpty()) "No albums found." else null
+                    Perf.record("feed-engine", System.currentTimeMillis() - startedAt)
+                    callback(feed.isNotEmpty(), feedError)
+                }
+            }
+        }
+    }
+
     /** The site's own link to the full album list, under whatever name it uses. */
     private fun albumListLink(nav: Map<String, String>): String? {
         val preferred = listOf(
@@ -246,7 +298,13 @@ object Repository {
         return nav.entries.firstOrNull { it.key.contains("album") }?.value
     }
 
-    private fun install(cards: List<AlbumCard>, title: String, url: String, links: Map<String, String>) {
+    private fun install(
+        cards: List<AlbumCard>,
+        title: String,
+        url: String,
+        links: Map<String, String>,
+        tags: List<TagLink> = emptyList()
+    ) {
         feed.clear()
         merge(cards)
         prefetchCovers()
@@ -255,6 +313,17 @@ object Repository {
         if (title.isNotBlank()) feedTitle = title
         feedUrl = if (url.isNotBlank()) url else Trust.HOME_URL
         nav = links
+        if (tags.isNotEmpty()) tagsSeen = tags
+        if (cards.isNotEmpty()) {
+            val savedTitle = feedTitle
+            val savedUrl = feedUrl
+            val savedNav = links
+            val savedTags = tagsSeen
+            val snapshot = cards.toList()
+            resolver.execute {
+                FeedStore.save(savedUrl, savedTitle, snapshot, savedNav, savedTags)
+            }
+        }
     }
 
     /** Fetches the first few albums in the background: opening them then costs nothing. */
@@ -509,7 +578,9 @@ object Repository {
         }
         val cached = sections[url]
         if (cached != null) {
+            val startedAt = System.currentTimeMillis()
             install(cached.cards, cached.title, url, cached.nav)
+            Perf.record("section-cache", System.currentTimeMillis() - startedAt)
             callback(true, null, url)
             // A five-minute-old copy is good enough to show; refresh it quietly.
             if (System.currentTimeMillis() - cached.at > SECTION_TTL_MS) refreshSection(url)
@@ -538,14 +609,33 @@ object Repository {
             return
         }
         val url = candidates[index]
-        engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
-            if (page != null && page.albums.isNotEmpty()) {
-                val title = page.title.ifBlank { url.substringAfterLast('/') }
-                install(page.albums, title, page.url.ifBlank { url }, page.nav)
-                remember(original, url, page.albums, page.nav)
-                callback(true, null, url)
-            } else {
-                trySection(engine, original, candidates, index + 1, callback)
+        val startedAt = System.currentTimeMillis()
+        resolver.execute {
+            val fast = try {
+                FeedFetcher.fetch(url, feedUrl)
+            } catch (error: Throwable) {
+                null
+            }
+            handler.post {
+                if (fast != null && fast.cards.size >= 2) {
+                    val title = fast.title.ifBlank { url.substringAfterLast('/') }
+                    install(fast.cards, title, url, fast.nav, fast.tags)
+                    remember(original, url, fast.cards, fast.nav)
+                    Perf.record("section-http", System.currentTimeMillis() - startedAt)
+                    callback(true, null, url)
+                } else {
+                    engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
+                        if (page != null && page.albums.isNotEmpty()) {
+                            val title = page.title.ifBlank { url.substringAfterLast('/') }
+                            install(page.albums, title, page.url.ifBlank { url }, page.nav, page.tags)
+                            remember(original, url, page.albums, page.nav)
+                            Perf.record("section-engine", System.currentTimeMillis() - startedAt)
+                            callback(true, null, url)
+                        } else {
+                            trySection(engine, original, candidates, index + 1, callback)
+                        }
+                    }
+                }
             }
         }
     }
@@ -669,6 +759,7 @@ object Repository {
 
         // Album pages are server-rendered, so read the HTML directly: no WebView
         // navigation slot to wait for, no 22 s engine timeout to sit through.
+        val albumStarted = System.currentTimeMillis()
         resolver.execute {
             val fetched = try {
                 AlbumFetcher.fetch(url, referer)
@@ -677,6 +768,7 @@ object Repository {
                 null
             }
             handler.post {
+                Perf.record("album-http", System.currentTimeMillis() - albumStarted)
                 val payload = fetched?.let { payloadFrom(url, it) }
                 if (payload != null && payload.items.isNotEmpty()) {
                     deliver(url, payload)

@@ -562,8 +562,8 @@ class SiteEngine(val webView: WebView) {
     companion object {
         const val PRIORITY_HIGH = 1
         const val PRIORITY_LOW = 0
-        private const val SETTLE_MS = 650L
-        private const val SCROLL_MS = 420L
+        private const val SETTLE_MS = 420L
+        private const val SCROLL_MS = 300L
         private const val TIMEOUT_MS = 22000L
         private const val MAX_SCROLLS = 12
         private const val MAX_CAPTURE = 1200

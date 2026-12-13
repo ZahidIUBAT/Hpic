@@ -70,9 +70,9 @@ object ImageLog {
  */
 object Thumbs {
 
-    private val decoder = Executors.newFixedThreadPool(4)
+    private val decoder = Executors.newFixedThreadPool(6)
     private val main = Handler(Looper.getMainLooper())
-    private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 

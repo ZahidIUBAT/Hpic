@@ -1,0 +1,271 @@
+package cc.hotpic.browser
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+
+/**
+ * Reads album *lists* over plain HTTP.
+ *
+ * The feed and the section pages are server-rendered — the album cards are in the HTML
+ * the site sends. Driving a WebView for them cost a navigation, a settle delay and a
+ * script injection before a single card appeared; parsing the HTML costs one request.
+ * The engine stays as the fallback for pages that really are rendered by script.
+ *
+ * Blocking; call it off the main thread.
+ */
+object FeedFetcher {
+
+    data class Page(
+        val url: String,
+        val title: String,
+        val cards: List<AlbumCard>,
+        val nav: Map<String, String>,
+        val tags: List<TagLink>
+    )
+
+    private val ALBUM_PATH = Regex("^/album/[A-Za-z0-9_-]+/?$")
+    private val TAG_PATH = Regex("^/t/([A-Za-z0-9_-]+)/?$")
+    private val NAV_WORDS = setOf(
+        "home", "albums", "album", "all", "recent", "latest", "new", "popular",
+        "trending", "random", "search", "explore", "gallery", "login", "sign in", "account"
+    )
+    private val COUNT = Regex("(\\d+)\\s*(?:photos?|pics?|pictures?|images?|files?|videos?|items?|media)", RegexOption.IGNORE_CASE)
+
+    fun fetch(url: String, referer: String): Page? {
+        if (!Trust.isSiteUrl(url)) return null
+        val result = Http.get(url, referer) ?: return null
+        if (result.code !in 200..299 || result.body.isBlank()) return null
+        val document = try {
+            Jsoup.parse(result.body, url)
+        } catch (error: Throwable) {
+            return null
+        }
+        return Page(
+            url = url,
+            title = titleOf(document),
+            cards = cardsOf(document, url),
+            nav = navOf(document),
+            tags = tagsOf(document)
+        )
+    }
+
+    private fun titleOf(document: Document): String {
+        val heading = document.selectFirst("main h1, .hp-album-head__title h1, h1")
+        val text = heading?.text()?.trim().orEmpty()
+        if (text.isNotEmpty() && text.length <= 90) return text
+        val raw = document.title().trim()
+        if (raw.isEmpty()) return "HotPic"
+        return raw.split(" - ", " | ").first().trim()
+    }
+
+    private fun cardsOf(document: Document, base: String): List<AlbumCard> {
+        val found = LinkedHashMap<String, AlbumCard>()
+        for (anchor in document.select("a[href]")) {
+            val href = anchor.attr("abs:href").ifBlank { return@for }
+            if (!Trust.isSiteUrl(href)) continue
+            val path = Trust.parse(href)?.path ?: continue
+            if (!ALBUM_PATH.matches(path)) continue
+            val key = path.lowercase()
+            val cover = coverOf(anchor)
+            val title = titleOf(anchor)
+            val count = COUNT.find(anchor.text())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val existing = found[key]
+            if (existing == null) {
+                found[key] = AlbumCard(url = href, title = title, cover = cover, count = count)
+            } else {
+                if (existing.cover == null && cover != null) {
+                    found[key] = existing.copy(cover = cover)
+                }
+                if (existing.count == 0 && count > 0) {
+                    found[key] = found[key]!!.copy(count = count)
+                }
+            }
+            if (found.size >= 240) break
+        }
+        return found.values.toList()
+    }
+
+    private fun titleOf(anchor: Element): String {
+        val heading = anchor.selectFirst("h1,h2,h3,h4,h5,[class*=title],[class*=name]")
+        val candidates = listOf(
+            anchor.attr("title"),
+            heading?.text().orEmpty(),
+            anchor.selectFirst("img")?.attr("alt").orEmpty(),
+            anchor.text()
+        )
+        for (candidate in candidates) {
+            val clean = clean(candidate)
+            if (clean.isNotEmpty() && clean.length <= 110) return clean
+        }
+        return "Album"
+    }
+
+    private fun clean(raw: String): String {
+        return raw.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun coverOf(anchor: Element): String? {
+        var image = anchor.selectFirst("img")
+        if (image == null) {
+            val parent = anchor.parent()
+            if (parent != null) image = parent.selectFirst("img")
+        }
+        if (image == null) return null
+        val nodes = listOf(
+            image.attr("data-src"),
+            image.attr("data-original"),
+            image.attr("data-lazy-src"),
+            image.attr("src"),
+            firstFromSrcset(image.attr("srcset"))
+        )
+        for (node in nodes) {
+            if (node.isBlank()) continue
+            val absolute = absolute(node, anchor)
+            if (absolute != null && Trust.isMediaUrl(absolute)) return absolute
+        }
+        return null
+    }
+
+    private fun firstFromSrcset(value: String): String {
+        if (value.isBlank()) return ""
+        return value.split(',').firstOrNull()?.trim()?.substringBefore(' ').orEmpty()
+    }
+
+    private fun absolute(raw: String, context: Element): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("http")) return trimmed
+        if (trimmed.startsWith("//")) return "https:$trimmed"
+        val base = context.baseUri().ifBlank { Trust.HOME_URL }
+        return try {
+            java.net.URI(base).resolve(trimmed).toString()
+        } catch (error: Throwable) {
+            null
+        }
+    }
+
+    private fun navOf(document: Document): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for (anchor in document.select("a[href]")) {
+            val label = clean(anchor.text()).lowercase()
+            if (label.isEmpty() || label.length > 24 || label !in NAV_WORDS) continue
+            val href = anchor.attr("abs:href")
+            if (!Trust.isSiteUrl(href)) continue
+            if (!out.containsKey(label)) out[label] = href
+        }
+        return out
+    }
+
+    private fun tagsOf(document: Document): List<TagLink> {
+        val out = LinkedHashMap<String, TagLink>()
+        for (anchor in document.select("a[href]")) {
+            val href = anchor.attr("abs:href")
+            if (!Trust.isSiteUrl(href)) continue
+            val path = Trust.parse(href)?.path ?: continue
+            val match = TAG_PATH.find(path) ?: continue
+            if (out.containsKey(href)) continue
+            val label = clean(anchor.text()).ifBlank { match.groupValues[1] }
+            out[href] = TagLink(label = label, url = href)
+            if (out.size >= 120) break
+        }
+        return out.values.toList()
+    }
+}
+
+/**
+ * The last feed, on disk.
+ *
+ * A cold start used to be a spinner: the grid only existed once the network answered.
+ * Keeping the cards means the home screen paints immediately and refreshes behind the
+ * user, which is the difference between "an app" and "a browser".
+ */
+object FeedStore {
+
+    private const val LAST_URL = "feed:last-url"
+
+    fun save(url: String, title: String, cards: List<AlbumCard>, nav: Map<String, String>, tags: List<TagLink>) {
+        if (cards.isEmpty()) return
+        try {
+            val json = JSONObject()
+                .put("url", url)
+                .put("title", title)
+                .put("at", System.currentTimeMillis())
+                .put("cards", JSONArray().apply { cards.forEach { put(it.toJson()) } })
+                .put("nav", JSONObject().apply { nav.forEach { (key, value) -> put(key, value) } })
+                .put(
+                    "tags",
+                    JSONArray().apply {
+                        tags.forEach { tag ->
+                            put(JSONObject().put("label", tag.label).put("url", tag.url))
+                        }
+                    }
+                )
+            DiskCache.writeText(key(url), json.toString())
+            DiskCache.writeText(LAST_URL, url)
+        } catch (error: Throwable) {
+            // Cache only.
+        }
+    }
+
+    fun last(): Snapshot? {
+        val url = DiskCache.readText(LAST_URL) ?: return null
+        return read(url)
+    }
+
+    fun read(url: String): Snapshot? {
+        val text = DiskCache.readText(key(url)) ?: return null
+        return try {
+            val json = JSONObject(text)
+            val array = json.optJSONArray("cards") ?: return null
+            val cards = ArrayList<AlbumCard>(array.length())
+            for (index in 0 until array.length()) {
+                AlbumCard.fromJson(array.optJSONObject(index))?.let { cards.add(it) }
+            }
+            if (cards.isEmpty()) return null
+            val navJson = json.optJSONObject("nav")
+            val nav = LinkedHashMap<String, String>()
+            if (navJson != null) {
+                val keys = navJson.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = navJson.optString(key)
+                    if (Trust.isSiteUrl(value)) nav[key] = value
+                }
+            }
+            val tagsJson = json.optJSONArray("tags")
+            val tags = ArrayList<TagLink>()
+            if (tagsJson != null) {
+                for (index in 0 until tagsJson.length()) {
+                    val item = tagsJson.optJSONObject(index) ?: continue
+                    val tagUrl = item.optString("url")
+                    if (!Trust.isSiteUrl(tagUrl)) continue
+                    tags.add(TagLink(item.optString("label"), tagUrl))
+                }
+            }
+            Snapshot(
+                url = json.optString("url").ifBlank { url },
+                title = json.optString("title"),
+                cards = cards,
+                nav = nav,
+                tags = tags,
+                at = json.optLong("at", 0L)
+            )
+        } catch (error: Throwable) {
+            null
+        }
+    }
+
+    data class Snapshot(
+        val url: String,
+        val title: String,
+        val cards: List<AlbumCard>,
+        val nav: Map<String, String>,
+        val tags: List<TagLink>,
+        val at: Long
+    )
+
+    private fun key(url: String): String = "feed:$url"
+}
