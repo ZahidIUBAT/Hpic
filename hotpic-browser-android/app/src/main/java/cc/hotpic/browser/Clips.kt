@@ -2,7 +2,6 @@ package cc.hotpic.browser
 
 import android.content.Context
 import android.net.Uri
-import androidx.core.content.FileProvider
 import okhttp3.Request
 import java.io.File
 import java.util.Locale
@@ -47,8 +46,7 @@ object Clips {
     }
 
     /** A content:// URI the system player can read. */
-    fun uri(context: Context, file: File): Uri =
-        FileProvider.getUriForFile(context, "${context.packageName}.clips", file)
+    fun uri(context: Context, file: File): Uri = Provided.uri(context, file)
 
     fun fetch(
         context: Context,

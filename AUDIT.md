@@ -65,6 +65,18 @@ remote link the media host would refuse. Progress is shown on the panel itself, 
 fetch falls back to the remote link, and the clips directory is cleared with the video
 cache.
 
+### Added in 1.6.0
+
+**In-app updates.** `Updater` reads `releases/latest` from GitHub, compares the tag with
+`BuildConfig.VERSION_NAME` numerically, downloads only the asset ending in
+`-release.apk`, refuses anything that is not a ZIP (so a block page or an error document
+is never installed), and launches the package installer through a `FileProvider`
+content URI with a read grant. `REQUEST_INSTALL_PACKAGES` is declared, and the one-time
+"install from this app" permission is detected with `canRequestPackageInstalls()` and
+opened for the user when missing — the pending update then resumes when they come back.
+The automatic check runs at most every 6 hours, respects **Skip this version**, and can
+be turned off in Settings.
+
 ### Open — needs the phone
 
 1. **Does a video from `/album/FjyZsjRlbW1Bf` now show a picture?** Three paths exist:

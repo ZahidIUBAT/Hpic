@@ -21,6 +21,7 @@ class SettingsActivity : Activity() {
     private lateinit var imageUsage: TextView
     private lateinit var videoUsage: TextView
     private lateinit var cacheNote: TextView
+    private lateinit var updateStatus: TextView
     private val worker = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -31,6 +32,7 @@ class SettingsActivity : Activity() {
         imageUsage = findViewById(R.id.imageUsage)
         videoUsage = findViewById(R.id.videoUsage)
         cacheNote = findViewById(R.id.cacheNote)
+        updateStatus = findViewById(R.id.updateStatus)
 
         findViewById<ImageView>(R.id.btnBack).setOnClickListener { finish() }
 
@@ -96,6 +98,12 @@ class SettingsActivity : Activity() {
             toast(if (checked) "Software decoding on" else "Software decoding off")
         }
 
+        val updates = findViewById<CheckBox>(R.id.checkUpdates)
+        updates.isChecked = Settings.autoUpdate
+        updates.setOnCheckedChangeListener { _, checked -> Settings.autoUpdate = checked }
+        updateStatus.text = "This build: ${Updater.currentVersion()}"
+        findViewById<Button>(R.id.btnCheckUpdates).setOnClickListener { checkForUpdates() }
+
         val preload = findViewById<CheckBox>(R.id.checkPreload)
         preload.isChecked = Settings.preload
         preload.setOnCheckedChangeListener { _, checked -> Settings.preload = checked }
@@ -159,6 +167,58 @@ class SettingsActivity : Activity() {
                         "Download/HotPic and stay until you delete them."
             }
         }
+    }
+
+    private fun checkForUpdates() {
+        updateStatus.text = "Checking GitHub…"
+        Updater.check(this) { release, problem ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (release != null) {
+                    updateStatus.text = "Version ${release.version} is available"
+                    promptUpdate(release)
+                } else {
+                    updateStatus.text = "Up to date (${Updater.currentVersion()})"
+                    if (problem != null) updateStatus.text = "Couldn't check: $problem"
+                }
+            }
+        }
+    }
+
+    private fun promptUpdate(release: Updater.Release) {
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Update ${release.version} available")
+            .setMessage(release.notes.ifBlank { "A newer build is published on GitHub." })
+            .setPositiveButton("Download & install") { _, _ -> installUpdate(release) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun installUpdate(release: Updater.Release) {
+        if (!Updater.canInstall(this)) {
+            Updater.askForInstallPermission(this)
+            toast("Allow installs from HotPic, then tap Check now again")
+            return
+        }
+        updateStatus.text = "Downloading ${release.version}…"
+        Updater.download(
+            context = this,
+            release = release,
+            progress = { written, total ->
+                runOnUiThread {
+                    if (!isFinishing) updateStatus.text = Updater.sizeLabel(written, total)
+                }
+            },
+            done = { file ->
+                runOnUiThread {
+                    updateStatus.text = "Version ${release.version} downloaded"
+                    Updater.install(this, file)
+                }
+            },
+            fail = { message ->
+                runOnUiThread { updateStatus.text = "Download failed: $message" }
+            }
+        )
     }
 
     private fun toast(message: String) {

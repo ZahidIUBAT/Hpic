@@ -179,6 +179,48 @@
                 android:textSize="11sp" />
 
             <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="26dp"
+                android:text="Updates"
+                android:textColor="@color/hp_accent"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <CheckBox
+                android:id="@+id/checkUpdates"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:buttonTint="@color/hp_accent"
+                android:text="Check for new versions"
+                android:textColor="@color/hp_text"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/updateStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textColor="@color/hp_text_dim"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnCheckUpdates"
+                style="@style/PillButton.Ghost"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="8dp"
+                android:text="Check now" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="A new version installs over this app; nothing is lost. Android asks once for permission to install from HotPic."
+                android:textColor="@color/hp_text_dim"
+                android:textSize="11sp" />
+
+            <TextView
                 android:id="@+id/cacheNote"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
