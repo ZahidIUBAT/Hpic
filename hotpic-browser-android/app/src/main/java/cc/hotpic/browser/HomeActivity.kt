@@ -348,11 +348,58 @@ class HomeActivity : FragmentActivity() {
     }
 
     private fun openAlbum(index: Int) {
+        val card = Repository.feed.getOrNull(index)
+        // A search can answer with one picture instead of an album: open the file.
+        if (card != null && Trust.isItemUrl(card.url)) {
+            openSingleItem(card)
+            return
+        }
         AlbumBus.feed = Repository.feed.toList()
         AlbumBus.feedIndex = index.coerceIn(0, (AlbumBus.feed.size - 1).coerceAtLeast(0))
         Repository.prefetchAround(AlbumBus.feedIndex)
         startActivity(Intent(this, AlbumPagerActivity::class.java))
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+    }
+
+    /**
+     * Opens a card that points at one picture or video rather than an album.
+     *
+     * The item page holds the real file, so it is read once and the file is shown in the
+     * app's own viewer; if that fails, the site's own page opens instead of a dead end.
+     */
+    private fun openSingleItem(card: AlbumCard) {
+        showStatus("Opening ${card.title}…", retry = false)
+        Thread {
+            val resolved = try {
+                ItemResolver.resolve(card.url, card.url)
+            } catch (error: Throwable) {
+                null
+            }
+            runOnUiThread {
+                hideStatus()
+                if (resolved == null) {
+                    startActivity(
+                        Intent(this, BrowserActivity::class.java)
+                            .putExtra(BrowserActivity.EXTRA_URL, card.url)
+                    )
+                    return@runOnUiThread
+                }
+                AlbumBus.readerItems = listOf(
+                    MediaItem(
+                        url = resolved.url,
+                        kind = resolved.kind,
+                        poster = resolved.poster,
+                        page = card.url,
+                        title = card.title
+                    )
+                )
+                AlbumBus.readerIndex = 0
+                AlbumBus.readerTitle = card.title
+                AlbumBus.readerPageUrl = card.url
+                startActivity(Intent(this, ReaderActivity::class.java))
+                overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+            }
+        }.start()
     }
 
     // ------------------------------------------------------------------ chrome
@@ -546,6 +593,14 @@ class HomeActivity : FragmentActivity() {
         prefs().edit().putString(KEY_SEARCHES, all.take(6).joinToString("\n")).apply()
     }
 
+    /** Opens the site's own search, learned from what it does with the query. */
+    private fun searchOnSite(query: String) {
+        startActivity(
+            Intent(this, BrowserActivity::class.java)
+                .putExtra(BrowserActivity.EXTRA_SEARCH, query)
+        )
+    }
+
     /** The search screen: focused field, keyboard up, history underneath. */
     private fun openSearch() {
         startActivityForResult(Intent(this, SearchActivity::class.java), REQUEST_SEARCH)
@@ -595,7 +650,12 @@ class HomeActivity : FragmentActivity() {
                 btnRetry.setOnClickListener { loadFeed(refresh = true) }
             } else {
                 showStatus(message ?: "Nothing found.", retry = true)
-                if ((message ?: "").contains("sign in", ignoreCase = true)) {
+                if ((message ?: "").startsWith("Nothing found")) {
+                    // The last word goes to the site itself: its own search page is
+                    // opened, and the address it lands on is remembered for next time.
+                    btnRetry.text = "Search on the site"
+                    btnRetry.setOnClickListener { searchOnSite(query) }
+                } else if ((message ?: "").contains("sign in", ignoreCase = true)) {
                     // Searching often needs an account; offer the way in right here.
                     btnRetry.text = "Sign in"
                     btnRetry.setOnClickListener { signIn() }
@@ -618,7 +678,11 @@ class HomeActivity : FragmentActivity() {
             if (resultCode != RESULT_OK) return
             val query = data?.getStringExtra(SearchActivity.EXTRA_QUERY)
             if (!query.isNullOrBlank()) {
-                runSearch(query)
+                if (data?.getBooleanExtra(SearchActivity.EXTRA_SITE, false) == true) {
+                    searchOnSite(query)
+                } else {
+                    runSearch(query)
+                }
                 return
             }
             val url = data?.getStringExtra(SearchActivity.EXTRA_URL)

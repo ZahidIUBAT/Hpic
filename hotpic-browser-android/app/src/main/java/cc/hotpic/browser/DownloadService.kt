@@ -24,7 +24,11 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.util.Collections
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -209,8 +213,8 @@ class DownloadService : Service() {
      *
      * Each file is fetched to a temporary file first and only then added to the ZIP, so
      * a broken connection cannot leave a corrupt entry inside an otherwise good archive.
-     * One at a time on purpose: a ZIP is written sequentially and the point of this mode
-     * is one tidy file at the end, not the fastest start.
+     * Fetching runs several files at a time and the archive is written in order, so the
+     * download is not slower for being a ZIP.
      */
     private fun startZip(album: String, referer: String, items: List<MediaItem>) {
         running.set(true)
@@ -230,38 +234,33 @@ class DownloadService : Service() {
                 val file = createTargetFor("application/zip", "", archive)
                 target = file
                 val zip = ZipOutputStream(BufferedOutputStream(openTarget(file), COPY_BUFFER))
+                // Files are fetched in parallel and written in order: the archive stays
+                // sequential (as ZIP requires), but the network is not idle between
+                // entries, which is where a ZIP used to lose its speed.
+                val pool = Executors.newFixedThreadPool(WORKERS)
                 try {
+                    val futures = items.mapIndexed { index, item ->
+                        pool.submit(Callable {
+                            zipPiece(index, item, tempDir, referer)
+                        })
+                    }
                     val used = HashSet<String>()
-                    for ((position, item) in items.withIndex()) {
-                        if (cancelled.get()) break
+                    for ((position, future) in futures.withIndex()) {
+                        if (cancelled.get()) {
+                            futures.forEach { it.cancel(true) }
+                            break
+                        }
+                        val item = items[position]
                         DownloadStore.activate(item.url)
-                        var source = item
-                        if (item.provisional && item.page != null) {
-                            val resolved = ItemResolver.resolve(item.page, referer)
-                            if (resolved != null) {
-                                source = item.copy(url = resolved.url, kind = resolved.kind, provisional = false)
-                            }
+                        val piece = try {
+                            future.get()
+                        } catch (error: Throwable) {
+                            null
                         }
-                        val attempts = LinkedHashSet<String>()
-                        attempts.add(source.url)
-                        Trust.originalVariant(source.url)?.let { attempts.add(it) }
-                        Trust.cdnVariant(source.url)?.let { attempts.add(it) }
-
-                        val temp = File(tempDir, "entry-$position.tmp")
-                        var error: String? = "Download failed"
-                        for (url in attempts) {
-                            if (cancelled.get()) break
-                            val attempt = fetchToTemp(source.copy(url = url), referer, temp)
-                            if (attempt == null) {
-                                error = null
-                                break
-                            }
-                            error = attempt
-                        }
-                        if (error == null && temp.isFile && temp.length() > 0) {
+                        if (piece != null && piece.error == null && piece.temp.isFile && piece.temp.length() > 0) {
                             try {
-                                zip.putNextEntry(ZipEntry(entryNameFor(source, used)))
-                                temp.inputStream().buffered(COPY_BUFFER).use { input ->
+                                zip.putNextEntry(ZipEntry(entryNameFor(piece.source, used)))
+                                piece.temp.inputStream().buffered(COPY_BUFFER).use { input ->
                                     input.copyTo(zip, COPY_BUFFER)
                                 }
                                 zip.closeEntry()
@@ -273,11 +272,12 @@ class DownloadService : Service() {
                             }
                         } else {
                             failed++
-                            DownloadStore.failed(item.url, error ?: "Download failed")
+                            DownloadStore.failed(item.url, piece?.error ?: "Download failed")
                         }
-                        temp.delete()
+                        piece?.temp?.delete()
                         publishProgress(album, position + 1, items.size)
                     }
+                    pool.shutdownNow()
                 } finally {
                     try {
                         zip.close()
@@ -306,6 +306,40 @@ class DownloadService : Service() {
             notifyFinished(album, saved, failed, where)
             stopSelf()
         }.start()
+    }
+
+    /** One file on its way into the archive. */
+    private class ZipPiece(
+        val source: MediaItem,
+        val temp: File,
+        val error: String?
+    )
+
+    /** Resolves and fetches one entry to a temporary file (runs on a pool thread). */
+    private fun zipPiece(index: Int, item: MediaItem, tempDir: File, referer: String): ZipPiece {
+        var source = item
+        if (item.provisional && item.page != null) {
+            val resolved = ItemResolver.resolve(item.page, referer)
+            if (resolved != null) {
+                source = item.copy(url = resolved.url, kind = resolved.kind, provisional = false)
+            }
+        }
+        val attempts = LinkedHashSet<String>()
+        attempts.add(source.url)
+        Trust.originalVariant(source.url)?.let { attempts.add(it) }
+        Trust.cdnVariant(source.url)?.let { attempts.add(it) }
+        val temp = File(tempDir, "entry-$index.tmp")
+        var error: String? = "Download failed"
+        for (url in attempts) {
+            if (cancelled.get()) break
+            val attempt = fetchToTemp(source.copy(url = url), referer, temp)
+            if (attempt == null) {
+                error = null
+                break
+            }
+            error = attempt
+        }
+        return ZipPiece(source, temp, error)
     }
 
     /** Streams one file into a temporary file; null on success, else the reason. */
@@ -422,12 +456,184 @@ class DownloadService : Service() {
         for (url in attempts) {
             if (cancelled.get()) break
             val attempt = source.copy(url = url)
-            val error = transfer(item, attempt, folder, referer)
+            val error = transferFast(item, attempt, folder, referer)
             if (error == null) return true
             lastError = error
         }
         DownloadStore.failed(item.url, lastError)
         return false
+    }
+
+    /**
+     * Chooses how a file is fetched.
+     *
+     * A file big enough to matter is asked for in three ranges at once, which is where
+     * the extra speed comes from on a fast link: one connection rarely fills the pipe.
+     * Anything small, or a server that ignores `Range`, goes through the single stream.
+     */
+    private fun transferFast(item: MediaItem, source: MediaItem, folder: String, referer: String): String? {
+        if (!Settings.parallelFetch) return transfer(item, source, folder, referer)
+        val total = probeTotal(source, referer)
+        if (total == null || total < SEGMENT_MIN_BYTES) return transfer(item, source, folder, referer)
+        val name = uniqueName(source, folder)
+        return transferSegments(item, source, folder, name, referer, total)
+    }
+
+    /** Total size from a one-byte range request; null when ranges are not offered. */
+    private fun probeTotal(source: MediaItem, referer: String): Long? {
+        val call = client.newCall(
+            Request.Builder()
+                .url(source.url)
+                .header("Referer", referer)
+                .header("User-Agent", SiteEngine.USER_AGENT)
+                .header("Accept", "*/*")
+                .header("Range", "bytes=0-0")
+                .build()
+        )
+        return try {
+            val response = call.execute()
+            response.use { res ->
+                if (res.code != 206) {
+                    null
+                } else {
+                    val range = res.header("Content-Range")
+                    if (range == null) null
+                    else Regex("/\\s*(\\d+)\\s*$").find(range)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                }
+            }
+        } catch (error: Throwable) {
+            null
+        }
+    }
+
+    /** Splits a file into at most [SEGMENTS] ranges, each at least 512 KB. */
+    private fun segmentsOf(total: Long): List<Pair<Long, Long>> {
+        val count = SEGMENTS.coerceAtMost(((total / (512 * 1024)) + 1).toInt()).coerceAtLeast(1)
+        val size = total / count
+        val out = ArrayList<Pair<Long, Long>>(count)
+        for (index in 0 until count) {
+            val start = index * size
+            val end = if (index == count - 1) total - 1 else start + size - 1
+            out.add(start to end)
+        }
+        return out
+    }
+
+    /** Three connections into one temporary file, then one local copy to the gallery. */
+    private fun transferSegments(
+        item: MediaItem,
+        source: MediaItem,
+        folder: String,
+        name: String,
+        referer: String,
+        total: Long
+    ): String? {
+        val tempDir = File(cacheDir, "parts").apply { mkdirs() }
+        val temp = File(tempDir, "part-${System.nanoTime()}.bin")
+        val parts = segmentsOf(total)
+        var failure: String? = null
+        var target: Uri? = null
+        var published = false
+        try {
+            RandomAccessFile(temp, "rw").use { file ->
+                file.setLength(total)
+                val channel = file.channel
+                val errors = Collections.synchronizedList(ArrayList<String>())
+                val pool = Executors.newFixedThreadPool(parts.size)
+                val latch = CountDownLatch(parts.size)
+                for ((start, end) in parts) {
+                    pool.execute {
+                        try {
+                            fetchRange(source.url, referer, start, end, channel)
+                        } catch (error: Throwable) {
+                            errors.add(error.message ?: "range failed")
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+                }
+                latch.await()
+                pool.shutdownNow()
+                if (errors.isNotEmpty()) failure = errors.first()
+            }
+            if (failure != null) return failure
+            target = createTarget(item, folder, name)
+            var ok = false
+            try {
+                openTarget(target).use { output ->
+                    temp.inputStream().buffered(COPY_BUFFER).use { input ->
+                        input.copyTo(output, COPY_BUFFER)
+                    }
+                }
+                ok = true
+            } catch (error: Throwable) {
+                failure = error.message ?: "could not save the joined file"
+            }
+            if (ok) {
+                publishTarget(target)
+                DownloadStore.done(item.url)
+                published = true
+                return null
+            }
+            return failure ?: "could not save the joined file"
+        } catch (error: Throwable) {
+            return error.message ?: "parallel download failed"
+        } finally {
+            if (!published) discardTarget(target)
+            try {
+                temp.delete()
+            } catch (error: Exception) {
+                // Cache file: nothing to report.
+            }
+        }
+    }
+
+    /** One range of one file, written at its own offset. */
+    private fun fetchRange(
+        url: String,
+        referer: String,
+        start: Long,
+        end: Long,
+        channel: FileChannel
+    ) {
+        val call = client.newCall(
+            Request.Builder()
+                .url(url)
+                .header("Referer", referer)
+                .header("User-Agent", SiteEngine.USER_AGENT)
+                .header("Accept", "*/*")
+                .header("Range", "bytes=$start-$end")
+                .build()
+        )
+        activeCalls.add(call)
+        var position = start
+        try {
+            val response = call.execute()
+            response.use { res ->
+                if (res.code != 206) throw IllegalStateException("HTTP ${res.code}")
+                val body = res.body ?: throw IllegalStateException("empty answer")
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(COPY_BUFFER)
+                    while (true) {
+                        if (cancelled.get()) throw IllegalStateException("cancelled")
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        var offset = 0
+                        while (offset < read) {
+                            val chunk = ByteBuffer.wrap(buffer, offset, read - offset)
+                            val written = channel.write(chunk, position + offset)
+                            if (written <= 0) throw IllegalStateException("write failed")
+                            offset += written
+                        }
+                        position += read
+                        noteBytes(read.toLong())
+                    }
+                }
+            }
+            if (position < end + 1) throw IllegalStateException("short range")
+        } finally {
+            activeCalls.remove(call)
+        }
     }
 
     /** @return null on success, or a short reason why this host did not work. */
@@ -701,7 +907,10 @@ class DownloadService : Service() {
 
         private const val CHANNEL_ID = "hotpic_downloads"
         private const val NOTIFICATION_ID = 4301
-        private const val WORKERS = 3
+        private const val WORKERS = 4
+        /** Ranges per file when the server offers them. */
+        private const val SEGMENTS = 3
+        private const val SEGMENT_MIN_BYTES = 1_500_000L
         private const val COPY_BUFFER = 128 * 1024
     }
 }

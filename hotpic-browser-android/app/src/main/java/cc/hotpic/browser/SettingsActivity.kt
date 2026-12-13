@@ -93,6 +93,10 @@ class SettingsActivity : Activity() {
             }
         }
 
+        val parallel = findViewById<CheckBox>(R.id.checkParallel)
+        parallel.isChecked = Settings.parallelFetch
+        parallel.setOnCheckedChangeListener { _, checked -> Settings.parallelFetch = checked }
+
         val lock = findViewById<CheckBox>(R.id.checkLock)
         val lockNote = findViewById<TextView>(R.id.lockNote)
         fun paintLock() {

@@ -620,6 +620,16 @@ object Repository {
         }
     }
 
+    /** Remembers a search address that the site itself produced (from the site view). */
+    fun learnSearchAddress(template: String) {
+        if (!Trust.isSiteUrl(template.replace("%s", "x"))) return
+        if (template == searchTemplate) return
+        searchTemplate = template
+        Settings.searchTemplate = template
+        lastSearchReport = "learned from the site: $template"
+        CrashGuard.note("search-template-learned")
+    }
+
     /** Last search: the query and what each attempt answered (Diagnostics). */
     var lastSearchReport: String = "no search yet"
 
@@ -680,7 +690,19 @@ object Repository {
                 callback(true, null)
                 return@search
             }
-            trySearch(engine, candidates, query, 0, ArrayList(), callback)
+            // A script-rendered search can finish after the first settle: read the page
+            // once more before declaring the engine empty-handed.
+            handler.postDelayed({
+                engine.more(0) { again ->
+                    val late = again?.albums.orEmpty()
+                    if (late.isNotEmpty()) {
+                        install(late, "Search: $query", again?.url ?: "", again?.nav.orEmpty(), persist = false)
+                        callback(true, null)
+                    } else {
+                        trySearch(engine, candidates, query, 0, ArrayList(), callback)
+                    }
+                }
+            }, 1500L)
         }
     }
 

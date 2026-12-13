@@ -110,6 +110,25 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * **Later** hides the prompt, **Skip this version** stops that build from being offered
   again. Both live in *Settings → Updates*, which also has **Check now**.
 
+### Speed: several connections
+
+* One tuned HTTP client for pages, pictures and downloads: 48 requests, 16 per host, a
+  pool of 24 connections kept for five minutes (the default of five per host was the
+  queue you could feel).
+* Four files save at a time; a file over 1.5 MB is fetched as three ranges at once after a
+  one-byte probe confirms the server honours `Range`. ZIPs fetch four entries in parallel
+  and write them in order.
+* Switch off in *Settings → Download with several connections* if a network dislikes it.
+
+### Search: what it actually does
+
+* Tag pages over plain HTTP first (the same path categories use), then the site's search
+  addresses, then albums already on the phone.
+* A page with no albums but with picture links becomes a grid of those pictures — a
+  search that answers with photos is an answer, and tapping one opens the file itself.
+* If everything is empty, **Search on the site** opens the site's own page, types the
+  query into its box, and remembers the address it lands on so the next search is native.
+
 ### Paging, menu and the app lock
 
 * "Load more" asks for the site's own next page (its pager link, then `?page=N`,
@@ -193,7 +212,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.11.0-release.apk` from
+1. Grab `HotPicBrowser-1.12.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

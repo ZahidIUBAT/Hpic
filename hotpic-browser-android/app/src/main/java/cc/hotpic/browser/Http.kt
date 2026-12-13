@@ -6,6 +6,7 @@ import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -51,13 +52,30 @@ object Http {
         }
     }
 
+    /**
+     * One dispatcher for the whole app.
+     *
+     * The default ceiling is 5 requests per host, which is why a grid of thumbnails
+     * arrived in queues of five. Phones open many connections to the same CDN quite
+     * happily, and the site's own pages use several sub-domains, so both numbers are
+     * raised here; the connection pool is what keeps them cheap to reuse.
+     */
+    private fun tuned(): OkHttpClient.Builder = OkHttpClient.Builder()
+        .cookieJar(cookies)
+        .dispatcher(
+            okhttp3.Dispatcher(Executors.newCachedThreadPool()).apply {
+                maxRequests = 48
+                maxRequestsPerHost = 16
+            }
+        )
+        .connectionPool(okhttp3.ConnectionPool(24, 5, TimeUnit.MINUTES))
+        .followRedirects(true)
+        .followSslRedirects(true)
+
     val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .cookieJar(cookies)
+        tuned()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
             .build()
     }
 
@@ -84,12 +102,9 @@ object Http {
     }
 
     val downloadClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .cookieJar(cookies)
+        tuned()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
             .build()
     }
 

@@ -29,6 +29,7 @@ object FeedFetcher {
     )
 
     private val ALBUM_PATH = Regex("^/album/[A-Za-z0-9_-]+/?$")
+    private val ITEM_PATH = Regex("^/(?:i|image|photo|v|video)/[A-Za-z0-9_-]+/?$")
     private val TAG_PATH = Regex("^/t/([A-Za-z0-9_-]+)/?$")
     private val NAV_WORDS = setOf(
         "home", "albums", "album", "all", "recent", "latest", "new", "popular",
@@ -45,10 +46,14 @@ object FeedFetcher {
         } catch (error: Throwable) {
             return null
         }
+        val albums = cardsOf(document, url)
         return Page(
             url = url,
             title = titleOf(document),
-            cards = cardsOf(document, url),
+            // A search result is often a wall of single pictures, not albums: when a
+            // page lists no album links at all, its item links become the cards, so a
+            // search that answers with photos is still an answer.
+            cards = albums.ifEmpty { itemCardsOf(document, url) },
             nav = navOf(document),
             tags = tagsOf(document),
             next = nextOf(document, url)
@@ -167,6 +172,34 @@ object FeedFetcher {
 
     private fun clean(raw: String): String {
         return raw.replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
+     * Single pictures and videos as cards.
+     *
+     * The site's search answers with item pages (`/i/<id>`, `/v/<id>`) rather than
+     * albums, so an album-only reader sees an empty page where a browser sees results.
+     * Each item becomes a one-file card; tapping it opens the file itself.
+     */
+    private fun itemCardsOf(document: Document, base: String): List<AlbumCard> {
+        val found = LinkedHashMap<String, AlbumCard>()
+        for (anchor in document.select("a[href]")) {
+            val href = anchor.attr("abs:href")
+            if (href.isBlank() || !Trust.isSiteUrl(href)) continue
+            val path = Trust.parse(href)?.path ?: continue
+            if (!ITEM_PATH.matches(path)) continue
+            val cover = coverOf(anchor)
+            // A link with neither a picture nor a name is navigation, not a result.
+            if (cover == null && clean(anchor.text()).isEmpty()) continue
+            val key = path.lowercase()
+            if (found.containsKey(key)) continue
+            val title = titleOf(anchor).ifBlank {
+                if (path.contains("/v/") || path.contains("/video/")) "Video" else "Photo"
+            }
+            found[key] = AlbumCard(url = href, title = title, cover = cover, count = 1)
+            if (found.size >= 120) break
+        }
+        return found.values.toList()
     }
 
     private fun coverOf(anchor: Element): String? {

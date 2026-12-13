@@ -35,6 +35,11 @@ class BrowserActivity : Activity() {
     private lateinit var address: EditText
     private lateinit var progress: ProgressBar
 
+    /** Set when this view was opened to run a search on the site itself. */
+    private var searchQuery: String? = null
+    private var searchSubmitted = false
+    private var searchStartUrl: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
@@ -59,8 +64,11 @@ class BrowserActivity : Activity() {
             }
         }
 
+        searchQuery = intent?.getStringExtra(EXTRA_SEARCH)?.trim()?.takeIf { it.isNotEmpty() }
         val target = intent?.getStringExtra(EXTRA_URL) ?: Trust.HOME_URL
-        web.loadUrl(if (Trust.isSiteUrl(target)) target else Trust.HOME_URL)
+        searchStartUrl = if (Trust.isSiteUrl(target)) target else Trust.HOME_URL
+        web.loadUrl(searchStartUrl ?: Trust.HOME_URL)
+        if (searchQuery != null) toast("Searching the site for \"$searchQuery\"…")
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -145,6 +153,7 @@ class BrowserActivity : Activity() {
                 super.onPageFinished(view, url)
                 if (url != null) address.setText(url)
                 injectGuard(view)
+                onSearchPageLoaded(view, url)
             }
         }
         web.setDownloadListener { url, _, _, _, _ ->
@@ -156,6 +165,71 @@ class BrowserActivity : Activity() {
             }
         }
     }
+
+    /**
+     * Runs the site's own search, then learns the address it lands on.
+     *
+     * The first page load types the query into whatever search box the site has. Once a
+     * different page arrives, its address is the answer to "where does this site search":
+     * it is stored, so the next search runs natively over HTTP instead of opening a view.
+     */
+    private fun onSearchPageLoaded(view: WebView?, url: String?) {
+        val query = searchQuery ?: return
+        if (view == null) return
+        if (!searchSubmitted) {
+            val start = searchStartUrl
+            if (start == null || url == null || samePage(url, start)) {
+                submitSearch(view, query)
+            }
+            return
+        }
+        val landed = url ?: return
+        if (!Trust.isSiteUrl(landed) || samePage(landed, searchStartUrl ?: "")) return
+        val encoded = try {
+            java.net.URLEncoder.encode(query, "UTF-8")
+        } catch (error: Throwable) {
+            query
+        }
+        val slug = query.lowercase().replace(Regex("\\s+"), "-")
+        val template = when {
+            landed.contains(encoded) -> landed.replace(encoded, "%s")
+            landed.contains(slug) -> landed.replace(slug, "%s")
+            landed.contains(query.replace(" ", "+")) -> landed.replace(query.replace(" ", "+"), "%s")
+            else -> null
+        }
+        if (template != null) {
+            Settings.searchTemplate = template
+            Repository.learnSearchAddress(template)
+            toast("Search address saved — next time it runs natively")
+        } else {
+            toast("Results are in the site's page — copy the address to keep it")
+        }
+        searchQuery = null
+    }
+
+    /** Types the query into the site's search box and presses enter. */
+    private fun submitSearch(view: WebView, query: String) {
+        val literal = try {
+            org.json.JSONObject.quote(query)
+        } catch (error: Throwable) {
+            "\"" + query.replace("\"", "") + "\""
+        }
+        try {
+            view.evaluateJavascript(SEARCH_SCRIPT.replace("__QUERY__", literal)) { result ->
+                val outcome = result?.trim()?.trim('"').orEmpty()
+                if (outcome == "submit" || outcome == "navigate") {
+                    searchSubmitted = true
+                } else {
+                    toast("No search box found on this page")
+                }
+            }
+        } catch (error: Throwable) {
+            toast("Could not run the site's search here")
+        }
+    }
+
+    private fun samePage(a: String, b: String): Boolean =
+        a.trimEnd('/').equals(b.trimEnd('/'), ignoreCase = true)
 
     private fun injectGuard(view: WebView?) {
         if (view == null) return
@@ -223,5 +297,49 @@ class BrowserActivity : Activity() {
 
     companion object {
         const val EXTRA_URL = "browser_url"
+        const val EXTRA_SEARCH = "browser_search"
+
+        /**
+         * Finds the search box, fills it, and submits it. A box without a form is
+         * handled too: the site's header search is exactly that shape, and it answers by
+         * navigating, which is all this view needs.
+         */
+        private val SEARCH_SCRIPT = """
+            (function(q){
+              try {
+                var inputs = Array.prototype.slice.call(
+                  document.querySelectorAll('input[type=search], input[type=text], input[name]'));
+                var input = null;
+                for (var i = 0; i < inputs.length; i++) {
+                  var el = inputs[i];
+                  var type = (el.type || 'text').toLowerCase();
+                  if (type === 'hidden' || type === 'checkbox' || type === 'radio' || type === 'submit') continue;
+                  if (el.offsetParent === null) continue;
+                  input = el;
+                  break;
+                }
+                if (!input) return 'none';
+                input.focus();
+                input.value = q;
+                input.dispatchEvent(new Event('input', {bubbles: true}));
+                input.dispatchEvent(new Event('change', {bubbles: true}));
+                var form = input.form;
+                if (form) {
+                  try { form.requestSubmit ? form.requestSubmit() : form.submit(); return 'submit'; }
+                  catch (e) { }
+                }
+                var keys = ['keydown', 'keypress', 'keyup'];
+                for (var k = 0; k < keys.length; k++) {
+                  input.dispatchEvent(new KeyboardEvent(keys[k], {
+                    key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
+                  }));
+                }
+                var scope = input.closest('form, header, nav, .search, [class*=search]') || document.body;
+                var button = scope.querySelector('button[type=submit], button.search, [class*=search] button, button');
+                if (button) { button.click(); return 'navigate'; }
+                return 'navigate';
+              } catch (e) { return 'none'; }
+            })(__QUERY__)
+        """.trimIndent()
     }
 }

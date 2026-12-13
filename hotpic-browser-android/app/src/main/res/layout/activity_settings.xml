@@ -127,6 +127,24 @@
                 android:layout_marginTop="8dp"
                 android:text="Clear video cache" />
 
+            <CheckBox
+                android:id="@+id/checkParallel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:buttonTint="@color/hp_accent"
+                android:text="Download with several connections"
+                android:textColor="@color/hp_text"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="Large files are fetched in three ranges at once, and four files are saved in parallel. Turn this off if your network dislikes it."
+                android:textColor="@color/hp_text_faint"
+                android:textSize="11sp" />
+
             <Button
                 android:id="@+id/btnClearAll"
                 style="@style/PillButton"
