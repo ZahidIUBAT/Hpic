@@ -30,7 +30,9 @@ class SearchActivity : Activity() {
         val label: String,
         val subtitle: String,
         val query: String,
-        val url: String?
+        val url: String?,
+        /** True when this row should run the site's own search in the site view. */
+        val onSite: Boolean = false
     )
 
     private lateinit var input: EditText
@@ -57,10 +59,13 @@ class SearchActivity : Activity() {
         list.adapter = adapter
         list.setOnItemClickListener { _, _, position, _ ->
             rows.getOrNull(position)?.let { row ->
-                if (row.url != null) {
-                    setResult(RESULT_OK, Intent().putExtra(EXTRA_URL, row.url))
-                } else {
-                    setResult(RESULT_OK, Intent().putExtra(EXTRA_QUERY, row.query))
+                when {
+                    row.onSite -> setResult(
+                        RESULT_OK,
+                        Intent().putExtra(EXTRA_QUERY, row.query).putExtra(EXTRA_SITE, true)
+                    )
+                    row.url != null -> setResult(RESULT_OK, Intent().putExtra(EXTRA_URL, row.url))
+                    else -> setResult(RESULT_OK, Intent().putExtra(EXTRA_QUERY, row.query))
                 }
                 finish()
             }
@@ -107,6 +112,9 @@ class SearchActivity : Activity() {
         val out = ArrayList<Row>()
         if (text.isNotEmpty()) {
             out.add(Row("Search the site for \u201c$text\u201d", "Fetches results from HotPic", text, null))
+            // The escape hatch: the site's own page always searches, because it is the
+            // site doing it. Its address is learned and used natively from then on.
+            out.add(Row("Open the site's search", "Always works — runs in the site view", text, null, onSite = true))
             for (suggestion in Repository.suggestions(text)) {
                 out.add(Row(suggestion.label, suggestion.subtitle, suggestion.query, suggestion.url))
             }
@@ -145,6 +153,7 @@ class SearchActivity : Activity() {
 
     companion object {
         const val EXTRA_QUERY = "search_query"
+        const val EXTRA_SITE = "search_on_site"
         const val EXTRA_URL = "search_url"
     }
 }

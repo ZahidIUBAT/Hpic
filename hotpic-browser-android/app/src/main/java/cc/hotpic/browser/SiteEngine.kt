@@ -589,39 +589,62 @@ class SiteEngine(val webView: WebView) {
          * Fills the first real search box on the page and submits its form.
          * Runs inside the page, so it reaches forms the app cannot see.
          */
+        /**
+         * Types the query into the site's search box and submits it.
+         *
+         * The box is often an `input` with no form and no submit button; in that case
+         * Enter is dispatched on it and the nearest button is clicked. Only when nothing
+         * on the page accepts text does `?q=` get tried, as a last guess.
+         */
         private val SEARCH_SCRIPT = """
             (function(q){
               try {
                 var inputs = Array.prototype.slice.call(
-                  document.querySelectorAll('input[name], input[type=search], input[type=text]'));
-                var form = null, input = null;
+                  document.querySelectorAll('input[type=search], input[type=text], input[name]'));
+                var input = null;
                 for (var i = 0; i < inputs.length; i++) {
                   var el = inputs[i];
                   var type = (el.type || 'text').toLowerCase();
                   if (type === 'hidden' || type === 'checkbox' || type === 'radio' || type === 'submit') continue;
-                  if (el.form) { form = el.form; input = el; break; }
-                }
-                if (!form) {
-                  var forms = document.querySelectorAll('form');
-                  for (var j = 0; j < forms.length; j++) {
-                    var cand = forms[j].querySelector('input[type=search], input[type=text], input[name]');
-                    if (cand && (cand.type || 'text').toLowerCase() !== 'hidden') { form = forms[j]; input = cand; break; }
-                  }
+                  input = el;
+                  if (el.form) break;
                 }
                 if (input) {
                   try { input.focus(); } catch (e) {}
                   input.value = q;
                   try { input.dispatchEvent(new Event('input', {bubbles: true})); } catch (e) {}
                   try { input.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {}
+                  var form = input.form;
+                  if (form) {
+                    try { if (form.requestSubmit) { form.requestSubmit(); return 'submit'; } } catch (e) {}
+                    try { form.submit(); return 'submit'; } catch (e) {}
+                  }
+                  var keys = ['keydown', 'keypress', 'keyup'];
+                  for (var k = 0; k < keys.length; k++) {
+                    try {
+                      input.dispatchEvent(new KeyboardEvent(keys[k], {
+                        key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
+                      }));
+                    } catch (e) {}
+                  }
+                  var scope = input.closest('form, header, nav, .search, [class*=search]') || document.body;
+                  var button = scope.querySelector('button[type=submit], button.search, [class*=search] button, button');
+                  if (button) { try { button.click(); } catch (e) {} return 'navigate'; }
+                  var ms = input.getAttribute('data-action') || input.getAttribute('data-url');
+                  if (ms) { location.href = ms + encodeURIComponent(q); return 'navigate'; }
+                  if (location.search.indexOf('q=') < 0) {
+                    var base = location.href.split('?')[0].replace(/\/$/, '');
+                    location.href = base + '?q=' + encodeURIComponent(q);
+                    return 'navigate';
+                  }
+                  return 'none';
                 }
-                if (form) {
-                  try { if (form.requestSubmit) { form.requestSubmit(); return 'submit'; } } catch (e) {}
-                  try { form.submit(); return 'submit'; } catch (e) {}
-                }
-                if (location.search.indexOf('q=') < 0) {
-                  var base = location.href.split('?')[0].replace(/\/$/, '');
-                  location.href = base + '?q=' + encodeURIComponent(q);
-                  return 'navigate';
+                var forms = document.querySelectorAll('form');
+                for (var j = 0; j < forms.length; j++) {
+                  var cand = forms[j].querySelector('input[type=search], input[type=text], input[name]');
+                  if (cand && (cand.type || 'text').toLowerCase() !== 'hidden') {
+                    try { cand.value = q; forms[j].submit(); return 'submit'; } catch (e) {}
+                  }
                 }
                 return 'none';
               } catch (e) { return 'error'; }

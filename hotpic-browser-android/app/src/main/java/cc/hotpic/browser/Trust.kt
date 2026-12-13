@@ -54,6 +54,15 @@ object Trust {
         extraMediaHosts.add(normalized)
     }
 
+    private val itemPath = Regex("^/(?:i|image|photo|v|video)/[A-Za-z0-9_-]+/?$")
+
+    /** A single picture or video page (`/i/<id>`, `/v/<id>`), not an album. */
+    fun isItemUrl(raw: String?): Boolean {
+        if (!isSiteUrl(raw)) return false
+        val path = parse(raw)?.path ?: return false
+        return itemPath.matches(path)
+    }
+
     fun isMediaUrl(raw: String?): Boolean {
         val uri = parse(raw) ?: return false
         if (uri.scheme?.lowercase() != "https") return false

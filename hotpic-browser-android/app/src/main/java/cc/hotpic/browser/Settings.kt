@@ -19,6 +19,7 @@ object Settings {
     private const val KEY_PRELOAD = "preload_albums"
     private const val KEY_SEARCH_TEMPLATE = "search_template"
     private const val KEY_APP_LOCK = "app_lock"
+    private const val KEY_PARALLEL_FETCH = "parallel_fetch"
     private const val KEY_AUTO_UPDATE = "auto_update"
     private const val KEY_UPDATE_TOKEN = "update_token"
 
@@ -92,6 +93,19 @@ object Settings {
         get() = prefs()?.getString(KEY_SEARCH_TEMPLATE, null)
         set(value) {
             prefs()?.edit()?.putString(KEY_SEARCH_TEMPLATE, value)?.apply()
+        }
+
+    /**
+     * Fetch one file over several connections.
+     *
+     * The CDN honours `Range`, and a phone with a fast link usually reaches its ceiling
+     * per connection rather than in total; three ranges on one file is worth roughly
+     * three times one connection. Off only for a network that dislikes it.
+     */
+    var parallelFetch: Boolean
+        get() = prefs()?.getBoolean(KEY_PARALLEL_FETCH, true) ?: true
+        set(value) {
+            prefs()?.edit()?.putBoolean(KEY_PARALLEL_FETCH, value)?.apply()
         }
 
     /** Ask for fingerprint, face or PIN when the app comes back. Off unless asked. */

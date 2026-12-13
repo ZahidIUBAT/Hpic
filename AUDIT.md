@@ -128,6 +128,57 @@ and persists. Ad blocking runs there too.
 Also: the search button moved into the top bar, and saving an access token now re-runs
 the update check instead of leaving the old error on screen.
 
+### Changed in 1.12.0 — search that answers with pictures, parallel connections
+
+**Why search was empty, plausibly.** `FeedFetcher` only ever turned `/album/…` links into
+cards. A site whose *categories* are album lists but whose *search* answers with single
+pictures (`/i/<id>`, `/v/<id>`) therefore returned zero albums for every query, which is
+indistinguishable from "no results". Now, when a page lists no albums, its item links
+become one-file cards, and tapping one opens the file itself in the app's own viewer
+(resolving the item page for the real media, falling back to the site view).
+
+**Three more nets, in order.** Tag pages over HTTP (unchanged, these work), the site's
+search addresses over HTTP, albums on the phone — then, if all are empty, the app offers
+**Search on the site**: the site's own page is opened in the site view, the query is typed
+into its search box, and the address it lands on is captured and stored as
+`Settings.searchTemplate`, so the *next* search runs natively over HTTP. That makes the
+site itself the diagnose step: what it does is what gets remembered.
+
+**The engine's search box handling is no longer form-only.** The site's header search is an
+`input` with no `form`; the old script returned "none" for it and the app read whatever
+page was already loaded. It now dispatches Enter on the input, clicks the nearest button,
+honours `data-action`, and only then guesses `?q=`. A script-rendered result page also gets
+a second read 1.5 s later before the engine is declared empty.
+
+**Parallel connections.** OkHttp was on the default five-requests-per-host ceiling, which
+is why thumbnails arrived in queues of five. The app now uses one tuned client
+(48 requests, 16 per host, pool of 24 kept for 5 minutes) for pages, images and downloads.
+Album downloads save four files at a time (was three), and a file larger than 1.5 MB is
+fetched as **three ranges at once** into a temporary file, then copied to the gallery —
+`Range` support is probed with a one-byte request first, so servers that ignore ranges get
+the ordinary single stream. ZIP downloads now fetch four entries in parallel and write
+them into the archive in order.
+
+Both are switchable: *Settings → Download with several connections*.
+
+### Audit — 1.12.0
+
+* `transferSegments` publishes the joined file only after the copy succeeds and discards it
+  otherwise; the `finally` block no longer deletes a published file (that bug existed for
+  one edit during this build).
+* Range offsets are written through `FileChannel.write(buffer, position)`, which is
+  thread-safe for positional writes; the range reader verifies it received the whole range
+  and fails the part otherwise, so a truncated range cannot pass as a good file.
+* `probeTotal` and every range call use the same Referer/User-Agent as the single-stream
+  path, because the CDN rejects bare requests.
+* The ZIP pool bounds itself to four workers; cancelled downloads cancel queued entries
+  instead of leaving threads fetching.
+* Item cards are capped at 120 per page and only created when a page has no album links,
+  so the home feed cannot accidentally fill with loose pictures.
+* Search results remain a view (`persist = false`): they still never overwrite the saved
+  home snapshot, and a learned search address is validated with `Trust.isSiteUrl` before
+  it is stored.
+
 ### Changed in 1.11.0 — real paging, a shorter menu, an app lock
 
 **Paging was the bug behind "only the first page".** The loader read page one over HTTP,
