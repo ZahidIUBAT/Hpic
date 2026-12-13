@@ -77,6 +77,20 @@ opened for the user when missing — the pending update then resumes when they c
 The automatic check runs at most every 6 hours, respects **Skip this version**, and can
 be turned off in Settings.
 
+### Fixed in 1.6.1
+
+**The update check answered 404.** Not a bug in the request path: this repository is
+private, and GitHub deliberately returns 404 (not 403) for anonymous API access to a
+private repository so its existence stays hidden. The sandbox's GitHub access is
+authenticated, which is why the same URL answered 200 during development — a reminder
+that an authenticated check proves nothing about an unauthenticated client.
+
+The updater now sends `Authorization: Bearer …` when a token is configured, translates
+404/401/403 into plain English, and points at *Settings → Updates*, where a read-only
+fine-grained token can be pasted once (or the releases page opened for a manual update).
+The drastic alternative is making the repository public, which removes the need for a
+token entirely.
+
 ### Open — needs the phone
 
 1. **Does a video from `/album/FjyZsjRlbW1Bf` now show a picture?** Three paths exist:

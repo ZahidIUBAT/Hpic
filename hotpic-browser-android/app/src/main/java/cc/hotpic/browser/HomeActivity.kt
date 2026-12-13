@@ -489,8 +489,15 @@ class HomeActivity : Activity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (release != null) {
                     showUpdateDialog(release)
+                } else if (problem != null) {
+                    AlertDialog.Builder(this, R.style.HotPicDialog)
+                        .setTitle("Can't check for updates")
+                        .setMessage(problem)
+                        .setPositiveButton("Update settings") { _, _ -> SettingsActivity.open(this) }
+                        .setNegativeButton(R.string.close, null)
+                        .show()
                 } else {
-                    toast(problem ?: "You're on the newest build (${Updater.currentVersion()})")
+                    toast("You're on the newest build (${Updater.currentVersion()})")
                 }
             }
         }

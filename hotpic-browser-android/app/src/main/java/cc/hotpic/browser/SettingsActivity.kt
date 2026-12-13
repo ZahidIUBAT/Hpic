@@ -22,6 +22,7 @@ class SettingsActivity : Activity() {
     private lateinit var videoUsage: TextView
     private lateinit var cacheNote: TextView
     private lateinit var updateStatus: TextView
+    private lateinit var tokenStatus: TextView
     private val worker = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,6 +34,7 @@ class SettingsActivity : Activity() {
         videoUsage = findViewById(R.id.videoUsage)
         cacheNote = findViewById(R.id.cacheNote)
         updateStatus = findViewById(R.id.updateStatus)
+        tokenStatus = findViewById(R.id.tokenStatus)
 
         findViewById<ImageView>(R.id.btnBack).setOnClickListener { finish() }
 
@@ -103,6 +105,9 @@ class SettingsActivity : Activity() {
         updates.setOnCheckedChangeListener { _, checked -> Settings.autoUpdate = checked }
         updateStatus.text = "This build: ${Updater.currentVersion()}"
         findViewById<Button>(R.id.btnCheckUpdates).setOnClickListener { checkForUpdates() }
+        findViewById<Button>(R.id.btnUpdateToken).setOnClickListener { askForToken() }
+        findViewById<Button>(R.id.btnReleasesPage).setOnClickListener { openReleases() }
+        showTokenState()
 
         val preload = findViewById<CheckBox>(R.id.checkPreload)
         preload.isChecked = Settings.preload
@@ -169,6 +174,47 @@ class SettingsActivity : Activity() {
         }
     }
 
+    private fun showTokenState() {
+        tokenStatus.text = if (Settings.updateToken.isBlank()) {
+            "No access token — only a public repository can be checked."
+        } else {
+            "Access token saved — private repository updates work."
+        }
+    }
+
+    private fun askForToken() {
+        val input = android.widget.EditText(this)
+        input.setSingleLine(true)
+        input.hint = "github_pat_…"
+        input.setText(Settings.updateToken)
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        input.setPadding(pad, pad, pad, pad)
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("GitHub access token")
+            .setMessage("A fine-grained token for ZahidIUBAT/Hpic with read-only Contents.")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                Settings.updateToken = input.text.toString()
+                showTokenState()
+            }
+            .setNeutralButton("Clear") { _, _ ->
+                Settings.updateToken = ""
+                showTokenState()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun openReleases() {
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(RELEASES_PAGE))
+            )
+        } catch (error: Throwable) {
+            toast("No browser answered")
+        }
+    }
+
     private fun checkForUpdates() {
         updateStatus.text = "Checking GitHub…"
         Updater.check(this) { release, problem ->
@@ -226,6 +272,8 @@ class SettingsActivity : Activity() {
     }
 
     companion object {
+        private const val RELEASES_PAGE = "https://github.com/ZahidIUBAT/Hpic/releases"
+
         fun open(activity: Activity) {
             try {
                 activity.startActivity(Intent(activity, SettingsActivity::class.java))

@@ -18,6 +18,7 @@ object Settings {
     private const val KEY_SOFTWARE_VIDEO = "video_software"
     private const val KEY_PRELOAD = "preload_albums"
     private const val KEY_AUTO_UPDATE = "auto_update"
+    private const val KEY_UPDATE_TOKEN = "update_token"
 
     /** Picture bytes on disk: thumbnails and the full-size pictures already opened. */
     private val IMAGE_STEPS = intArrayOf(300, 750, 1500, 3000, 6000)
@@ -63,6 +64,20 @@ object Settings {
         get() = prefs()?.getBoolean(KEY_AUTO_UPDATE, true) ?: true
         set(value) {
             prefs()?.edit()?.putBoolean(KEY_AUTO_UPDATE, value)?.apply()
+        }
+
+    /**
+     * Optional GitHub token for a private repository.
+     *
+     * This repository is private, and GitHub answers 404 to anonymous requests for a
+     * private repository — on purpose, so it cannot be discovered. A fine-grained token
+     * limited to this repository with read-only contents is enough to check releases and
+     * download the APK. Left blank, updates are only found for a public repository.
+     */
+    var updateToken: String
+        get() = prefs()?.getString(KEY_UPDATE_TOKEN, "").orEmpty()
+        set(value) {
+            prefs()?.edit()?.putString(KEY_UPDATE_TOKEN, value.trim())?.apply()
         }
 
     /** Read the next few albums before the user gets to them. */

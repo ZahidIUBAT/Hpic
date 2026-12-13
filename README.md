@@ -98,6 +98,11 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * Android asks once for permission to install from HotPic; after that an update is
   "Download & install" and then the system's own confirm button. Nothing in the app is
   wiped by an update — it is the same signing key every time.
+* **This repository is private**, and GitHub answers 404 to anonymous requests for a
+  private repository. Updates therefore need either a **fine-grained token** for
+  `ZahidIUBAT/Hpic` with read-only *Contents* (paste it once in *Settings → Updates*), or
+  the repository made public. With no token, the app says so plainly and offers the
+  releases page.
 * **Later** hides the prompt, **Skip this version** stops that build from being offered
   again. Both live in *Settings → Updates*, which also has **Check now**.
 
@@ -120,7 +125,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.6.0-release.apk` from
+1. Grab `HotPicBrowser-1.6.1-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
