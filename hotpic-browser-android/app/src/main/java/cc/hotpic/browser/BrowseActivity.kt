@@ -32,11 +32,13 @@ class BrowseActivity : Activity() {
         val list = findViewById<ListView>(R.id.sections)
         list.adapter = adapter
         list.setOnItemClickListener { _, _, position, _ ->
-            val section = adapter.sections.getOrNull(position)
-            if (section != null) {
-                setResult(RESULT_OK, Intent().putExtra(EXTRA_URL, section.url))
-                finish()
+            val section = adapter.sections.getOrNull(position) ?: return@setOnItemClickListener
+            if (section.url.isBlank()) {
+                SettingsActivity.open(this)
+                return@setOnItemClickListener
             }
+            setResult(RESULT_OK, Intent().putExtra(EXTRA_URL, section.url))
+            finish()
         }
         adapter.sections = buildSections()
     }
@@ -64,15 +66,26 @@ class BrowseActivity : Activity() {
             out.add(Section(label, subtitle, url))
         }
         val fixed = listOf(
+            Section("Most played", "What everyone is watching", popularUrl()),
             Section("Videos", "All video albums", "https://hotpic.cc/videos/"),
             Section("Gallery", "Everything, newest first", "https://hotpic.cc/t/gallery"),
             Section("Images", "Picture albums", "https://hotpic.cc/t/images"),
             Section("Photos", "Photo albums", "https://hotpic.cc/t/photos"),
             Section("HotPic picks", "Hand-picked albums", "https://hotpic.cc/t/hotpic"),
-            Section("Random", "A random album", "https://hotpic.cc/random")
+            Section("Random", "A random album", "https://hotpic.cc/random"),
+            Section("Storage & cache", "Sizes, limits, clear", "")
         )
         for (section in fixed) if (seen.add(section.url)) out.add(section)
         return out
+    }
+
+    /** The site's own "popular" section if it has one, else the route it usually uses. */
+    private fun popularUrl(): String {
+        for ((key, url) in Repository.nav) {
+            val lower = key.lowercase()
+            if (lower == "popular" || lower == "trending" || lower == "top" || lower == "hot") return url
+        }
+        return "https://hotpic.cc/popular"
     }
 
     private inner class SectionAdapter : BaseAdapter() {

@@ -62,6 +62,11 @@
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <activity
+            android:name=".SettingsActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false" />
+
+        <activity
             android:name=".CrashActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />

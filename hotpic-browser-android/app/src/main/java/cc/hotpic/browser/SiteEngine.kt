@@ -48,8 +48,12 @@ class SiteEngine(val webView: WebView) {
         val url: String,
         val scrolls: Int,
         val priority: Int,
-        val callback: (Page?) -> Unit
-    )
+        val callback: (Page?) -> Unit,
+        /** When set, this job types the query into the site's own search box first. */
+        val query: String? = null
+    ) {
+        var submitted = false
+    }
 
     private val pageScript: String by lazy { asset("hotpic-page.js") }
     private val guardScript: String by lazy { asset("hotpic-guard.js") }
@@ -87,6 +91,16 @@ class SiteEngine(val webView: WebView) {
     }
     private var settling = false
     private var loadedUrl: String? = null
+    private var lastNav: Map<String, String> = emptyMap()
+
+    /** The site's own search page, as advertised by its navigation. */
+    private fun searchPage(): String {
+        val nav = lastNav
+        for (key in listOf("search", "searchresults", "find", "explore")) {
+            for ((name, url) in nav) if (name.lowercase() == key) return url
+        }
+        return Trust.HOME_URL.trimEnd('/') + "/search"
+    }
 
     private val timeout = Runnable { failActive("The site took too long to answer.") }
 
@@ -211,6 +225,11 @@ class SiteEngine(val webView: WebView) {
                 // late injection covers reloads that clear the context.
                 inject()
                 val job = active ?: return
+                if (job.query != null && !job.submitted) {
+                    // This load was only the search page; type the query in now.
+                    submitSearch(job)
+                    return
+                }
                 if (settling) {
                     // A settle is already on its way; make sure one really runs even
                     // if the earlier callback was cancelled.
@@ -241,6 +260,50 @@ class SiteEngine(val webView: WebView) {
         val job = Job(url, scrolls.coerceIn(0, MAX_SCROLLS), priority, callback)
         if (priority >= PRIORITY_HIGH) high.addLast(job) else low.addLast(job)
         pump()
+    }
+
+    /**
+     * Search through the site's own box.
+     *
+     * Guessing URL shapes is what made search return nothing: the site decides where
+     * its results live. This loads its search page, fills the form the way a person
+     * would and reads whatever page comes back.
+     */
+    fun search(query: String, callback: (Page?) -> Unit) {
+        CrashGuard.note("engine-search")
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            callback(null)
+            return
+        }
+        val job = Job(searchPage(), 0, PRIORITY_HIGH, callback, trimmed)
+        high.addLast(job)
+        pump()
+    }
+
+    private fun submitSearch(job: Job) {
+        val query = job.query ?: return
+        job.submitted = true
+        val literal = try {
+            JSONObject.quote(query)
+        } catch (error: Throwable) {
+            "\"" + query.replace("\"", "") + "\""
+        }
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, TIMEOUT_MS)
+        try {
+            webView.evaluateJavascript(SEARCH_SCRIPT.replace("__QUERY__", literal)) { result ->
+                if (active !== job) return@evaluateJavascript
+                val outcome = result?.trim()?.trim('"').orEmpty()
+                if (outcome != "submit" && outcome != "navigate") {
+                    // No search box on that page: read what is already there instead
+                    // of waiting for a navigation that will never come.
+                    handler.postDelayed({ if (active === job) settle(job) }, 900L)
+                }
+            }
+        } catch (error: Throwable) {
+            settle(job)
+        }
     }
 
     /** Re-scrolls the page that is already loaded and extracts it again. */
@@ -333,6 +396,7 @@ class SiteEngine(val webView: WebView) {
             albums.isNotEmpty() -> "list"
             else -> "other"
         }
+        if (nav.isNotEmpty()) lastNav = nav
         return Page(
             url = url,
             title = title,
@@ -466,6 +530,49 @@ class SiteEngine(val webView: WebView) {
         private const val MAX_ALBUMS = 200
         private const val MAX_PAGES = 400
         private const val MAX_ITEMS = 1500
+
+        /**
+         * Fills the first real search box on the page and submits its form.
+         * Runs inside the page, so it reaches forms the app cannot see.
+         */
+        private val SEARCH_SCRIPT = """
+            (function(q){
+              try {
+                var inputs = Array.prototype.slice.call(
+                  document.querySelectorAll('input[name], input[type=search], input[type=text]'));
+                var form = null, input = null;
+                for (var i = 0; i < inputs.length; i++) {
+                  var el = inputs[i];
+                  var type = (el.type || 'text').toLowerCase();
+                  if (type === 'hidden' || type === 'checkbox' || type === 'radio' || type === 'submit') continue;
+                  if (el.form) { form = el.form; input = el; break; }
+                }
+                if (!form) {
+                  var forms = document.querySelectorAll('form');
+                  for (var j = 0; j < forms.length; j++) {
+                    var cand = forms[j].querySelector('input[type=search], input[type=text], input[name]');
+                    if (cand && (cand.type || 'text').toLowerCase() !== 'hidden') { form = forms[j]; input = cand; break; }
+                  }
+                }
+                if (input) {
+                  try { input.focus(); } catch (e) {}
+                  input.value = q;
+                  try { input.dispatchEvent(new Event('input', {bubbles: true})); } catch (e) {}
+                  try { input.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {}
+                }
+                if (form) {
+                  try { if (form.requestSubmit) { form.requestSubmit(); return 'submit'; } } catch (e) {}
+                  try { form.submit(); return 'submit'; } catch (e) {}
+                }
+                if (location.search.indexOf('q=') < 0) {
+                  var base = location.href.split('?')[0].replace(/\/$/, '');
+                  location.href = base + '?q=' + encodeURIComponent(q);
+                  return 'navigate';
+                }
+                return 'none';
+              } catch (e) { return 'error'; }
+            })(__QUERY__)
+        """.trimIndent()
 
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +

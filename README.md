@@ -80,13 +80,29 @@ site view is one menu tap away, and it can only ever show HotPic domains.
   are in the ⋯ menu.
 
 ### Home screen
-* **Browse** chip and menu entry: every section and tag route the site exposes.
-* Search with recent queries, backed by the site's own search form (with fallbacks).
-* Covers, the first three albums and their thumbnails are preloaded in the background.
+* **Browse** chip and menu entry: every section and tag route the site exposes, plus
+  **Most played**, and the feed header names the section you are in (the active chip
+  stays lit).
+* Category chips — Videos, Gallery, Pictures, Photos, Picks — switch the whole feed
+  without going through the menu.
+* Search types the query into the site's own search box in the hidden engine and reads
+  the result page; guessed URLs are only the fallback. Individual pictures the site
+  returns are shown as tiles that open themselves.
+* Covers, the first three albums and their thumbnails are preloaded in the background,
+  and each page of scrolled-in albums is read ahead as the feed grows.
+
+### Storage & cache
+* **Menu → Storage & cache**: picture cache (default 1.5 GB) and video cache (default
+  2 GB), each adjustable up to 8 GB, with live usage, and one-tap clears that never
+  touch downloaded files.
+* Videos play through the disk cache, so a rewatch costs no data and seeking is instant.
+* **Force software video decoding** for phones whose hardware decoder shows a black
+  frame while the audio plays.
+* **Preload the next albums** can be switched off to save data.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.4.0-release.apk` from
+1. Grab `HotPicBrowser-1.5.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

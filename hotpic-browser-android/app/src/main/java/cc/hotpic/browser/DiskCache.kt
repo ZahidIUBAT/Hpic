@@ -11,8 +11,14 @@ import java.io.File
  */
 object DiskCache {
 
-    private const val MAX_FILES = 900
-    private const val MAX_BYTES = 80L * 1024 * 1024
+    private const val MAX_FILES = 24000
+    /** Trimming lists the whole directory, so it runs at most this often. */
+    private const val TRIM_EVERY_MS = 12_000L
+
+    @Volatile
+    private var lastTrim = 0L
+
+    private fun maxBytes(): Long = Settings.imageCacheMb.toLong() * 1024L * 1024L
 
     private val dir: File? by lazy {
         val base = HotPicApp.instance?.cacheDir ?: return@lazy null
@@ -63,15 +69,52 @@ object DiskCache {
         }
     }
 
-    private fun trim() {
+    /** The size limit changed; make the next write trim again. */
+    fun forgetTrim() {
+        lastTrim = 0L
+    }
+
+    fun sizeBytes(): Long {
+        val root = dir ?: return 0L
+        return try {
+            root.listFiles()?.sumOf { it.length() } ?: 0L
+        } catch (error: Throwable) {
+            0L
+        }
+    }
+
+    fun count(): Int {
+        val root = dir ?: return 0
+        return try {
+            root.listFiles()?.size ?: 0
+        } catch (error: Throwable) {
+            0
+        }
+    }
+
+    fun clear() {
+        val root = dir ?: return
+        try {
+            root.listFiles()?.forEach { it.delete() }
+        } catch (error: Throwable) {
+            CrashGuard.note("picture-cache-clear-failed")
+        }
+        lastTrim = 0L
+    }
+
+    private fun trim(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastTrim < TRIM_EVERY_MS) return
+        lastTrim = now
         val root = dir ?: return
         val files = root.listFiles() ?: return
+        val limit = maxBytes()
         var total = files.sumOf { it.length() }
-        if (files.size <= MAX_FILES && total <= MAX_BYTES) return
+        if (files.size <= MAX_FILES && total <= limit) return
         val ordered = files.sortedBy { it.lastModified() }
         var remaining = files.size
         for (file in ordered) {
-            if (remaining <= MAX_FILES && total <= MAX_BYTES) break
+            if (remaining <= MAX_FILES && total <= limit) break
             val length = file.length()
             if (file.delete()) {
                 remaining--

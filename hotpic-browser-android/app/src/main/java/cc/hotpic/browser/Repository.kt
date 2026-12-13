@@ -199,6 +199,7 @@ object Repository {
                 callback(false, "Can't load more right now.")
             } else {
                 val added = merge(page.albums)
+                if (added > 0) prefetchNewAlbums()
                 callback(added > 0, if (added == 0) "No more albums." else null)
             }
         }
@@ -234,6 +235,7 @@ object Repository {
 
     /** Fetches the first few albums in the background: opening them then costs nothing. */
     private fun prefetchAlbums(limit: Int = 3) {
+        if (!Settings.preload) return
         val targets = feed.take(limit).map { it.url }.filter { !albums.containsKey(it) }
         val referer = feedUrl
         for (url in targets) {
@@ -259,6 +261,7 @@ object Repository {
 
     /** Warms the first screenful of covers so the grid paints as it scrolls in. */
     fun prefetchCovers(limit: Int = 16) {
+        if (!Settings.preload) return
         val items = feed.mapNotNull { card ->
             val cover = card.cover ?: return@mapNotNull null
             MediaItem(url = cover, kind = KIND_IMAGE, title = card.title)
@@ -288,7 +291,44 @@ object Repository {
         CrashGuard.note("search")
         resolver.execute {
             val candidates = searchCandidates(trimmed)
-            handler.post { trySearch(engine, candidates, trimmed, 0, ArrayList(), callback) }
+            handler.post { trySiteSearch(engine, candidates, trimmed, callback) }
+        }
+    }
+
+    /**
+     * First choice: type the query into the site's own search box. Only when that
+     * yields nothing do the guessed URLs get their turn.
+     */
+    private fun trySiteSearch(
+        engine: SiteEngine,
+        candidates: List<String>,
+        query: String,
+        callback: (Boolean, String?) -> Unit
+    ) {
+        engine.search(query) { page ->
+            val albums = page?.albums.orEmpty()
+            if (albums.isNotEmpty()) {
+                install(albums, "Search: $query", page?.url ?: "", page?.nav.orEmpty())
+                callback(true, null)
+                return@search
+            }
+            // Some searches answer with individual pictures instead of albums.
+            val items = page?.items.orEmpty()
+                .mapNotNull { link ->
+                    if (!Trust.isSiteUrl(link.page)) return@mapNotNull null
+                    AlbumCard(
+                        url = link.page,
+                        title = link.title ?: query,
+                        cover = link.thumb,
+                        count = 1
+                    )
+                }
+            if (items.isNotEmpty()) {
+                install(items, "Search: $query", page?.url ?: "", page?.nav.orEmpty())
+                callback(true, null)
+                return@search
+            }
+            trySearch(engine, candidates, query, 0, ArrayList(), callback)
         }
     }
 
@@ -398,6 +438,33 @@ object Repository {
             }
         }
         return added
+    }
+
+    /** Reads the next few albums of a freshly extended feed in the background. */
+    private fun prefetchNewAlbums() {
+        if (!Settings.preload) return
+        val pending = feed.filter { !albums.containsKey(it.url) }.take(2)
+        if (pending.isEmpty()) return
+        val referer = feedUrl
+        for (card in pending) {
+            if (!prefetching.add(card.url)) continue
+            resolver.execute {
+                val fetched = try {
+                    AlbumFetcher.fetch(card.url, referer)
+                } catch (error: Throwable) {
+                    null
+                }
+                handler.post {
+                    prefetching.remove(card.url)
+                    if (fetched == null || albums.containsKey(card.url)) return@post
+                    val payload = payloadFrom(card.url, fetched)
+                    if (payload.items.isEmpty()) return@post
+                    albums[card.url] = payload
+                    AlbumCache.write(payload)
+                    prefetchImages(payload.items, 12, card.url)
+                }
+            }
+        }
     }
 
     /**

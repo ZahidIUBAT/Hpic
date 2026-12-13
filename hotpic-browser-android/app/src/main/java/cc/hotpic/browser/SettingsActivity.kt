@@ -1,0 +1,170 @@
+package cc.hotpic.browser
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.ImageView
+import android.widget.TextView
+import java.util.concurrent.Executors
+
+/**
+ * Storage and playback settings.
+ *
+ * The caches are the reason the app feels fast, so they are worth showing: how much
+ * is on disk, how much may be, and one tap to get the space back.
+ */
+class SettingsActivity : Activity() {
+
+    private lateinit var imageUsage: TextView
+    private lateinit var videoUsage: TextView
+    private lateinit var cacheNote: TextView
+    private val worker = Executors.newSingleThreadExecutor()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        CrashGuard.note("settings-screen")
+        setContentView(R.layout.activity_settings)
+
+        imageUsage = findViewById(R.id.imageUsage)
+        videoUsage = findViewById(R.id.videoUsage)
+        cacheNote = findViewById(R.id.cacheNote)
+
+        findViewById<ImageView>(R.id.btnBack).setOnClickListener { finish() }
+
+        findViewById<Button>(R.id.btnImageLimit).setOnClickListener {
+            chooseLimit(
+                title = "Pictures on disk",
+                current = Settings.imageCacheMb,
+                steps = intArrayOf(300, 750, 1500, 3000, 6000)
+            ) { chosen ->
+                Settings.imageCacheMb = chosen
+                refresh()
+            }
+        }
+
+        findViewById<Button>(R.id.btnVideoLimit).setOnClickListener {
+            chooseLimit(
+                title = "Videos on disk",
+                current = Settings.videoCacheMb,
+                steps = intArrayOf(500, 1000, 2000, 4000, 8000)
+            ) { chosen ->
+                Settings.videoCacheMb = chosen
+                refresh()
+            }
+        }
+
+        findViewById<Button>(R.id.btnClearPictures).setOnClickListener {
+            confirm("Clear the picture cache?") {
+                DiskCache.clear()
+                refresh()
+                toast("Pictures cleared")
+            }
+        }
+
+        findViewById<Button>(R.id.btnClearVideos).setOnClickListener {
+            confirm("Clear the video cache?") {
+                MediaCache.clear()
+                refresh()
+                toast("Videos cleared")
+            }
+        }
+
+        findViewById<Button>(R.id.btnClearAll).setOnClickListener {
+            confirm("Clear every cache?") {
+                DiskCache.clear()
+                MediaCache.clear()
+                Thumbs.forget()
+                refresh()
+                toast("Cache cleared")
+            }
+        }
+
+        val software = findViewById<CheckBox>(R.id.checkSoftware)
+        software.isChecked = Settings.softwareVideo
+        software.setOnCheckedChangeListener { _, checked ->
+            Settings.softwareVideo = checked
+            toast(if (checked) "Software decoding on" else "Software decoding off")
+        }
+
+        val preload = findViewById<CheckBox>(R.id.checkPreload)
+        preload.isChecked = Settings.preload
+        preload.setOnCheckedChangeListener { _, checked -> Settings.preload = checked }
+
+        refresh()
+    }
+
+    override fun onDestroy() {
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun chooseLimit(
+        title: String,
+        current: Int,
+        steps: IntArray,
+        apply: (Int) -> Unit
+    ) {
+        val labels = steps.map { mb ->
+            val gb = mb / 1024f
+            val size = if (mb >= 1024) String.format(java.util.Locale.US, "%.1f GB", gb)
+            else "$mb MB"
+            if (mb == current) "$size  (current)" else size
+        }.toTypedArray()
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(title)
+            .setItems(labels) { _, which -> apply(steps[which]) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun confirm(message: String, run: () -> Unit) {
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(message)
+            .setPositiveButton("Clear") { _, _ -> run() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** Sizes are measured on disk, so they happen off the main thread. */
+    private fun refresh() {
+        val imageLimit = Settings.imageCacheMb
+        val videoLimit = Settings.videoCacheMb
+        imageUsage.text = "Up to ${Settings.formatBytes(imageLimit.toLong() * 1024 * 1024)}…"
+        videoUsage.text = "Up to ${Settings.formatBytes(videoLimit.toLong() * 1024 * 1024)}…"
+        worker.execute {
+            val pictures = DiskCache.sizeBytes()
+            val count = DiskCache.count()
+            val videos = MediaCache.sizeBytes()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                imageUsage.text =
+                    "${Settings.formatBytes(pictures)} used of " +
+                        Settings.formatBytes(imageLimit.toLong() * 1024 * 1024) +
+                        "  ·  $count files"
+                videoUsage.text =
+                    "${Settings.formatBytes(videos)} used of " +
+                        Settings.formatBytes(videoLimit.toLong() * 1024 * 1024)
+                cacheNote.text =
+                    "Clearing a cache never touches what you downloaded: those files live in " +
+                        "Download/HotPic and stay until you delete them."
+            }
+        }
+    }
+
+    private fun toast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        fun open(activity: Activity) {
+            try {
+                activity.startActivity(Intent(activity, SettingsActivity::class.java))
+            } catch (error: Throwable) {
+                CrashGuard.note("settings-open-failed")
+            }
+        }
+    }
+}

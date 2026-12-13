@@ -123,6 +123,11 @@ object Thumbs {
         }
     }
 
+    /** Drops the in-memory bitmaps so a cleared disk cache is really cleared. */
+    fun forget() {
+        cache.evictAll()
+    }
+
     /** Warm the cache for a page the user is about to swipe to. */
     fun prefetch(url: String, referer: String) {
         val key = variants(url).joinToString("|") + "@0"

@@ -36,6 +36,9 @@ class HomeActivity : Activity() {
 
     private var loadingMore = false
     private var loadingFeed = false
+    /** Which section the feed is showing, so its chip can stay lit. */
+    private var activeSection: String? = null
+    private lateinit var feedTitleView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,6 +82,7 @@ class HomeActivity : Activity() {
         blockChip = findViewById(R.id.blockChip)
         navRow = findViewById(R.id.navRow)
         navScroll = findViewById(R.id.navScroll)
+        feedTitleView = findViewById(R.id.feedTitle)
 
         adapter = AlbumCardAdapter(referer = { Repository.feedUrl }) { index -> openAlbum(index) }
         feedView.layoutManager = GridLayoutManager(this, 2)
@@ -178,6 +182,7 @@ class HomeActivity : Activity() {
             this.refresh.isRefreshing = false
             adapter.submit(Repository.feed)
             if (ok && Repository.feed.isNotEmpty()) {
+                activeSection = null
                 hideStatus()
                 buildNav()
                 updateBlockChip()
@@ -208,10 +213,6 @@ class HomeActivity : Activity() {
             lower != "home" && lower != "hotpic"
         }
         navRow.removeAllViews()
-        if (links.isEmpty()) {
-            navScroll.visibility = View.GONE
-            return
-        }
         navScroll.visibility = View.VISIBLE
         val browseChip = TextView(this)
         browseChip.text = "Browse"
@@ -229,23 +230,50 @@ class HomeActivity : Activity() {
         browseChip.setOnClickListener { showCategories() }
         navRow.addView(browseChip)
 
-        for ((label, url) in links) {
-            val chip = TextView(this)
-            chip.text = label.replaceFirstChar { it.uppercase() }
-            chip.setBackgroundResource(R.drawable.bg_chip)
-            val params = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(34)
-            )
-            params.marginEnd = dp(8)
-            chip.layoutParams = params
-            chip.setTextColor(getColor(R.color.hp_text))
-            chip.setTextSize(12f)
-            chip.gravity = android.view.Gravity.CENTER
-            chip.setPadding(dp(14), 0, dp(14), 0)
-            chip.setOnClickListener { openNav(label, url) }
-            navRow.addView(chip)
+        val shown = HashSet(links.values)
+        for ((label, url) in CATEGORIES) {
+            if (!shown.add(url)) continue
+            navRow.addView(chip(label, url))
         }
+        for ((label, url) in links) {
+            val text = label.replaceFirstChar { it.uppercase() }
+            navRow.addView(chip(text, url))
+        }
+        updateFeedTitle()
+    }
+
+    /** The category shortcuts that are always worth having, whatever the site ships. */
+    private val CATEGORIES = listOf(
+        "Videos" to "https://hotpic.cc/videos/",
+        "Gallery" to "https://hotpic.cc/t/gallery",
+        "Pictures" to "https://hotpic.cc/t/images",
+        "Photos" to "https://hotpic.cc/t/photos",
+        "Picks" to "https://hotpic.cc/t/hotpic"
+    )
+
+    private fun chip(label: String, url: String): TextView {
+        val view = TextView(this)
+        view.text = label
+        view.setBackgroundResource(if (url == activeSection) R.drawable.bg_pill_primary else R.drawable.bg_chip)
+        val params = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            dp(34)
+        )
+        params.marginEnd = dp(8)
+        view.layoutParams = params
+        view.setTextColor(getColor(if (url == activeSection) R.color.hp_white else R.color.hp_text))
+        view.setTextSize(12f)
+        view.gravity = android.view.Gravity.CENTER
+        view.setPadding(dp(14), 0, dp(14), 0)
+        view.setOnClickListener { openNav(label, url) }
+        return view
+    }
+
+    /** Names the section above the grid instead of leaving the feed anonymous. */
+    private fun updateFeedTitle() {
+        val title = Repository.feedTitle
+        feedTitleView.text = title
+        feedTitleView.visibility = if (title.isBlank()) View.GONE else View.VISIBLE
     }
 
     private fun openNav(label: String, url: String) {
@@ -253,8 +281,10 @@ class HomeActivity : Activity() {
         Repository.loadFeedFrom(url) { ok, message ->
             adapter.submit(Repository.feed)
             if (ok) {
+                activeSection = url
                 hideStatus()
                 updateBlockChip()
+                buildNav()
                 feedView.scrollToPosition(0)
             } else {
                 showStatus(message ?: "Nothing there.", retry = true)
@@ -301,6 +331,7 @@ class HomeActivity : Activity() {
             getString(R.string.browser_title),
             getString(R.string.shield_title),
             getString(R.string.refresh),
+            "Storage & cache",
             getString(R.string.diagnostics),
             getString(R.string.about_title)
         )
@@ -316,8 +347,9 @@ class HomeActivity : Activity() {
                         adapter.submit(emptyList())
                         loadFeed(refresh = true)
                     }
-                    6 -> showDiagnostics()
-                    7 -> showAbout()
+                    6 -> SettingsActivity.open(this)
+                    7 -> showDiagnostics()
+                    8 -> showAbout()
                 }
             }
             .show()
@@ -397,6 +429,7 @@ class HomeActivity : Activity() {
         showStatus("Searching for \"$query\"…", retry = false)
         Repository.search(query) { ok, message ->
             adapter.submit(Repository.feed)
+            activeSection = null
             buildNav()
             if (ok) {
                 hideStatus()
@@ -439,6 +472,9 @@ class HomeActivity : Activity() {
             append("Blocked requests: ${AdBlocker.blockCount.get()}\n")
             append("Blocked pop-ups: ${AdBlocker.popupCount.get()}\n")
             append("Downloads running: ${DownloadStore.activeCount()}\n")
+            append("Picture cache: ${Settings.formatBytes(DiskCache.sizeBytes())} of ${Settings.imageCacheMb} MB\n")
+            append("Video cache: ${Settings.formatBytes(MediaCache.sizeBytes())} of ${Settings.videoCacheMb} MB\n")
+            append("Software video decoding: ${Settings.softwareVideo}\n")
             append("\n== images ==\n")
             append(ImageLog.summary())
         }

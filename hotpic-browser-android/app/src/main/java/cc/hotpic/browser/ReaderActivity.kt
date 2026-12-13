@@ -17,17 +17,23 @@ import android.util.Rational
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.media3.common.C
+import androidx.media3.common.MediaCodecInfo
+import androidx.media3.common.MediaCodecSelector
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -75,6 +81,11 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private var gestureBrightnessBase = -1f
     private var speed = 1f
     private var dragging = false
+    /** Picture state for the clip on screen: used to tell "buffering" from "black". */
+    private var renderedFirstFrame = false
+    private var sawVideoTrack = false
+    private var softwareOnly = false
+    private var softwareRetried = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -179,7 +190,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     // ------------------------------------------------------------------ player
 
-    private fun buildPlayer() {
+    private fun buildPlayer(software: Boolean = Settings.softwareVideo()) {
+        softwareOnly = software
         val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
         val headers = HashMap<String, String>()
         headers["Referer"] = referer
@@ -201,10 +213,21 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         // Software decoders as a fallback: some phone-shot clips only play when the
         // hardware path is refused, and a black video with running audio is exactly
         // what a failed decoder looks like.
-        val renderers = androidx.media3.exoplayer.DefaultRenderersFactory(this)
+        val renderers = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
+        if (software) {
+            // Only the platform's own (c2.android / OMX.google) decoders. Slower, but
+            // it draws picture on phones whose hardware decoder advertises a format
+            // it cannot actually render.
+            renderers.setMediaCodecSelector { mimeType, requiresSecure, requiresTunneling ->
+                val all = MediaCodecSelector.DEFAULT
+                    .getDecoderInfos(mimeType, requiresSecure, requiresTunneling)
+                val soft = all.filter { info: MediaCodecInfo -> info.softwareOnly }
+                if (soft.isNotEmpty()) soft else all
+            }
+        }
         val built = ExoPlayer.Builder(this, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(MediaCache.wrap(http)))
             .setLoadControl(loadControl)
             .build()
         built.addListener(object : Player.Listener {
@@ -224,9 +247,27 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 }
             }
 
+            override fun onTracksChanged(tracks: Tracks) {
+                for (group in tracks.groups) {
+                    if (group.type != C.TRACK_TYPE_VIDEO) continue
+                    for (track in 0 until group.length) {
+                        if (group.isTrackSupported(track)) sawVideoTrack = true
+                    }
+                }
+            }
+
+            /** The moment a picture exists; until this fires the surface is black. */
+            override fun onRenderedFirstFrame() {
+                renderedFirstFrame = true
+                handler.removeCallbacks(frameWatchdog)
+                hideIssue()
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 updateLoading()
-                toast("Playback failed — the link may have expired")
+                handler.removeCallbacks(frameWatchdog)
+                val reason = error.cause?.javaClass?.simpleName ?: error.javaClass.simpleName
+                showIssue("This clip won't play here ($reason).\nThe link may have expired, or the format isn't supported.")
             }
         })
         player = built
@@ -235,10 +276,17 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private fun isVideoAt(position: Int): Boolean = items.getOrNull(position)?.isVideo == true
 
     /** Only the page the user is looking at may own the player's surface. */
-    private fun attachPlayer(position: Int) {
+    private fun attachPlayer(position: Int, attempt: Int = 0) {
         val built = player ?: return
-        val recycler = pager.getChildAt(0) as? androidx.recyclerview.widget.RecyclerView ?: return
-        val holder = recycler.findViewHolderForAdapterPosition(position) as? VideoHolder ?: return
+        if (position != index) return
+        val recycler = pager.getChildAt(0) as? androidx.recyclerview.widget.RecyclerView
+        val holder = recycler?.findViewHolderForAdapterPosition(position) as? VideoHolder
+        if (holder == null) {
+            // The page may still be laying out; without a surface the audio plays
+            // while the picture has nowhere to go, so keep asking briefly.
+            if (attempt < 4) handler.postDelayed({ attachPlayer(position, attempt + 1) }, 120L)
+            return
+        }
         holder.attach(built)
     }
 
@@ -252,6 +300,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         }
         if (item.isVideo) {
             attachPlayer(position)
+            pager.post { attachPlayer(position) }
+            softwareRetried = false
             prepare(item)
             chromeBottom.visibility = if (controlsVisible) View.VISIBLE else View.GONE
             loading.visibility = View.VISIBLE
@@ -300,16 +350,111 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         }
     }
 
-    private fun startPlayback(item: MediaItem) {
+    private fun startPlayback(item: MediaItem, startAt: Long = 0L) {
         val built = player ?: return
         loading.visibility = View.VISIBLE
+        renderedFirstFrame = false
+        sawVideoTrack = false
+        hideIssue()
         val exo = ExoItem.Builder().setUri(item.url)
         if (item.url.contains(".m3u8", ignoreCase = true)) {
             exo.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
         built.setMediaItem(exo.build())
+        if (startAt > 0) built.seekTo(startAt)
         built.prepare()
         built.playWhenReady = true
+        armWatchdog()
+    }
+
+    // ---------------------------------------------------------- picture check
+
+    /**
+     * Audio without picture is the one failure that looks like a frozen app: the
+     * player reports playing, the surface stays black and nothing ever complains.
+     * This watchdog catches exactly that and does something about it.
+     */
+    private fun armWatchdog() {
+        handler.removeCallbacks(frameWatchdog)
+        handler.postDelayed(frameWatchdog, 3200L)
+    }
+
+    private val frameWatchdog = Runnable {
+        val built = player ?: return@Runnable
+        if (!isVideoAt(index) || renderedFirstFrame) return@Runnable
+        if (!built.isPlaying) return@Runnable
+        if (built.playbackState != Player.STATE_READY) return@Runnable
+        // Nothing to draw is a decode problem, not a missing surface: retry once with
+        // the platform decoders, then say so instead of staying black and silent.
+        if (!softwareRetried) {
+            softwareRetried = true
+            switchToSoftware()
+            return@Runnable
+        }
+        if (!sawVideoTrack) {
+            showIssue("This file has no picture track — the site served it without video.")
+        } else {
+            showIssue(
+                "This clip's picture can't be decoded on this phone.\n" +
+                    "Sound plays, the frame stays black. Try another app from here."
+            )
+        }
+    }
+
+    private fun switchToSoftware() {
+        val position = player?.currentPosition ?: 0L
+        toast("No picture — trying software decoding")
+        rebuildPlayer(software = true, startAt = position)
+    }
+
+    /** Replaces the player without touching the pager, keeping the play position. */
+    private fun rebuildPlayer(software: Boolean = softwareOnly, startAt: Long = 0L) {
+        val old = player
+        player = null
+        try {
+            old?.release()
+        } catch (error: Throwable) {
+            CrashGuard.note("player-release-failed")
+        }
+        buildPlayer(software)
+        attachPlayer(index)
+        pager.post { attachPlayer(index) }
+        val item = items.getOrNull(index) ?: return
+        if (item.isVideo) startPlayback(item, startAt)
+    }
+
+    private fun retryVideo() {
+        hideIssue()
+        softwareRetried = false
+        rebuildPlayer(software = softwareOnly, startAt = player?.currentPosition ?: 0L)
+        toast("Retrying")
+    }
+
+    private fun showIssue(text: String) {
+        val recycler = pager.getChildAt(0) as? RecyclerView
+        val holder = recycler?.findViewHolderForAdapterPosition(index) as? VideoHolder
+        if (holder != null) {
+            holder.showIssue(text)
+        } else {
+            toast(text.lineSequence().firstOrNull().orEmpty())
+        }
+    }
+
+    private fun hideIssue() {
+        val recycler = pager.getChildAt(0) as? RecyclerView ?: return
+        (recycler.findViewHolderForAdapterPosition(index) as? VideoHolder)?.hideIssue()
+    }
+
+    /** Last resort: hand the link to whatever video app the phone has. */
+    private fun openExternally() {
+        val item = items.getOrNull(index) ?: return
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(item.url))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        } catch (error: Throwable) {
+            toast("No video app answered")
+        }
     }
 
     private fun prefetchNeighbours(position: Int) {
@@ -585,19 +730,45 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         private val playerView: PlayerView = view.findViewById(R.id.player)
         private val gestures: GestureOverlay = view.findViewById(R.id.gestures)
         private val badge: ImageView = view.findViewById(R.id.videoBadge)
+        private val issue: LinearLayout = view.findViewById(R.id.videoIssue)
+        private val issueText: TextView = view.findViewById(R.id.videoIssueText)
+        private val issueRetry: Button = view.findViewById(R.id.videoRetry)
+        private val issueExternal: Button = view.findViewById(R.id.videoExternal)
 
         fun bind(item: MediaItem) {
             playerView.useController = false
             playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             gestures.listener = this@ReaderActivity
+            hideIssue()
+            issueRetry.setOnClickListener { retryVideo() }
+            issueExternal.setOnClickListener { openExternally() }
             // Bind happens for preloaded neighbours too; only the visible page takes
             // the surface, otherwise the picture lands on an offscreen view.
             if (bindingAdapterPosition == index) attach(player)
             setPlaying(player?.isPlaying == true)
         }
 
+        /**
+         * The surface only exists once the page is attached to the window. Attaching
+         * the player during bind alone left pages that were bound while offscreen
+         * with a running audio track and no video surface at all.
+         */
+        override fun onViewAttachedToWindow() {
+            super.onViewAttachedToWindow()
+            if (bindingAdapterPosition == index) attach(player)
+        }
+
         fun attach(p: androidx.media3.exoplayer.ExoPlayer?) {
             if (playerView.player !== p) playerView.player = p
+        }
+
+        fun showIssue(text: String) {
+            issueText.text = text
+            issue.visibility = View.VISIBLE
+        }
+
+        fun hideIssue() {
+            issue.visibility = View.GONE
         }
 
         fun setPlaying(playing: Boolean) {
