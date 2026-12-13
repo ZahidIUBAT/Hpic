@@ -105,7 +105,7 @@ class HomeActivity : Activity() {
         })
 
         btnRetry.setOnClickListener { loadFeed(refresh = true) }
-        findViewById<ImageView>(R.id.btnSearch).setOnClickListener { showSearch() }
+        findViewById<ImageView>(R.id.btnSearch).setOnClickListener { openSearch() }
         findViewById<ImageView>(R.id.btnDownloads).setOnClickListener {
             startActivity(Intent(this, DownloadsActivity::class.java))
         }
@@ -378,7 +378,7 @@ class HomeActivity : Activity() {
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> showSearch()
+                    0 -> openSearch()
                     1 -> showCategories()
                     2 -> startActivity(Intent(this, DownloadsActivity::class.java))
                     3 -> startActivity(Intent(this, BrowserActivity::class.java))
@@ -435,6 +435,11 @@ class HomeActivity : Activity() {
         prefs().edit().putString(KEY_SEARCHES, all.take(6).joinToString("\n")).apply()
     }
 
+    /** The search screen: focused field, keyboard up, history underneath. */
+    private fun openSearch() {
+        startActivityForResult(Intent(this, SearchActivity::class.java), REQUEST_SEARCH)
+    }
+
     /** Recents first, then a fresh query. */
     private fun showSearch() {
         val recents = recentSearches()
@@ -475,8 +480,18 @@ class HomeActivity : Activity() {
             buildNav()
             if (ok) {
                 hideStatus()
+                btnRetry.text = getString(R.string.retry)
+                btnRetry.setOnClickListener { loadFeed(refresh = true) }
             } else {
-                showStatus(message ?: "Nothing found.", retry = false)
+                showStatus(message ?: "Nothing found.", retry = true)
+                if ((message ?: "").contains("sign in", ignoreCase = true)) {
+                    // Searching often needs an account; offer the way in right here.
+                    btnRetry.text = "Sign in"
+                    btnRetry.setOnClickListener { signIn() }
+                } else {
+                    btnRetry.text = getString(R.string.retry)
+                    btnRetry.setOnClickListener { runSearch(query) }
+                }
             }
         }
     }
@@ -488,6 +503,19 @@ class HomeActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_SEARCH) {
+            if (resultCode != RESULT_OK) return
+            val query = data?.getStringExtra(SearchActivity.EXTRA_QUERY)
+            if (!query.isNullOrBlank()) {
+                runSearch(query)
+                return
+            }
+            val url = data?.getStringExtra(SearchActivity.EXTRA_URL)
+            if (!url.isNullOrBlank()) {
+                openNav(url.substringAfter("hotpic.cc").trim('/').ifBlank { "Results" }, url)
+            }
+            return
+        }
         if (requestCode == REQUEST_LOGIN) {
             // A session usually changes what the site shows, so start from the top.
             activeSection = null
@@ -704,4 +732,5 @@ class HomeActivity : Activity() {
 
 private const val REQUEST_BROWSE = 41
 private const val REQUEST_LOGIN = 42
+private const val REQUEST_SEARCH = 43
 private const val KEY_SEARCHES = "recent_searches"

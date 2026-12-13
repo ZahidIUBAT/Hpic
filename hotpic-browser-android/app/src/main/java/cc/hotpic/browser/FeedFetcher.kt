@@ -187,29 +187,120 @@ object FeedFetcher {
 object FeedStore {
 
     private const val LAST_URL = "feed:last-url"
+    private const val TAGS_KEY = "struct:tags"
+    private const val NAV_KEY = "struct:nav"
+    private const val PAGE_PREFIX = "struct:page:"
+
+    /** Anything older than this is shown, then refreshed underneath. */
+    const val FRESH_MS = 30L * 60L * 1000L
+
+    /** Tags the site has shown so far, kept across launches. */
+    fun saveTags(tags: List<TagLink>) {
+        if (tags.isEmpty()) return
+        try {
+            val array = JSONArray()
+            tags.forEach { tag -> array.put(JSONObject().put("label", tag.label).put("url", tag.url)) }
+            DiskCache.writeText(TAGS_KEY, array.toString())
+        } catch (error: Throwable) {
+            // Cache only.
+        }
+    }
+
+    fun tags(): List<TagLink> {
+        val text = DiskCache.readText(TAGS_KEY) ?: return emptyList()
+        return try {
+            val array = JSONArray(text)
+            val out = ArrayList<TagLink>(array.length())
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val url = item.optString("url")
+                if (!Trust.isSiteUrl(url)) continue
+                out.add(TagLink(label = item.optString("label"), url = url))
+            }
+            out
+        } catch (error: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun saveNav(nav: Map<String, String>) {
+        if (nav.isEmpty()) return
+        try {
+            val json = JSONObject()
+            nav.forEach { (key, value) -> json.put(key, value) }
+            DiskCache.writeText(NAV_KEY, json.toString())
+        } catch (error: Throwable) {
+            // Cache only.
+        }
+    }
+
+    fun nav(): Map<String, String> {
+        val text = DiskCache.readText(NAV_KEY) ?: return emptyMap()
+        return try {
+            val json = JSONObject(text)
+            val out = LinkedHashMap<String, String>()
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = json.optString(key)
+                if (Trust.isSiteUrl(value)) out[key] = value
+            }
+            out
+        } catch (error: Throwable) {
+            emptyMap()
+        }
+    }
+
+    /** One section page (cards, title, nav, tags) on disk, keyed by its address. */
+    fun savePage(url: String, title: String, cards: List<AlbumCard>, nav: Map<String, String>, tags: List<TagLink>) {
+        if (url.isBlank() || cards.isEmpty()) return
+        try {
+            DiskCache.writeText(PAGE_PREFIX + url, encode(url, title, cards, nav, tags))
+        } catch (error: Throwable) {
+            // Cache only.
+        }
+    }
+
+    fun readPage(url: String): Snapshot? {
+        val text = DiskCache.readText(PAGE_PREFIX + url) ?: return null
+        return decode(text, url)
+    }
 
     fun save(url: String, title: String, cards: List<AlbumCard>, nav: Map<String, String>, tags: List<TagLink>) {
         if (cards.isEmpty()) return
         try {
-            val json = JSONObject()
-                .put("url", url)
-                .put("title", title)
-                .put("at", System.currentTimeMillis())
-                .put("cards", JSONArray().apply { cards.forEach { put(it.toJson()) } })
-                .put("nav", JSONObject().apply { nav.forEach { (key, value) -> put(key, value) } })
-                .put(
-                    "tags",
-                    JSONArray().apply {
-                        tags.forEach { tag ->
-                            put(JSONObject().put("label", tag.label).put("url", tag.url))
-                        }
-                    }
-                )
-            DiskCache.writeText(key(url), json.toString())
+            DiskCache.writeText(key(url), encode(url, title, cards, nav, tags))
             DiskCache.writeText(LAST_URL, url)
+            savePage(url, title, cards, nav, tags)
+            saveTags(tags)
+            saveNav(nav)
         } catch (error: Throwable) {
             // Cache only.
         }
+    }
+
+    private fun encode(
+        url: String,
+        title: String,
+        cards: List<AlbumCard>,
+        nav: Map<String, String>,
+        tags: List<TagLink>
+    ): String {
+        val json = JSONObject()
+            .put("url", url)
+            .put("title", title)
+            .put("at", System.currentTimeMillis())
+            .put("cards", JSONArray().apply { cards.forEach { put(it.toJson()) } })
+            .put("nav", JSONObject().apply { nav.forEach { (key, value) -> put(key, value) } })
+            .put(
+                "tags",
+                JSONArray().apply {
+                    tags.forEach { tag ->
+                        put(JSONObject().put("label", tag.label).put("url", tag.url))
+                    }
+                }
+            )
+        return json.toString()
     }
 
     fun last(): Snapshot? {
@@ -219,6 +310,10 @@ object FeedStore {
 
     fun read(url: String): Snapshot? {
         val text = DiskCache.readText(key(url)) ?: return null
+        return decode(text, url)
+    }
+
+    private fun decode(text: String, url: String): Snapshot? {
         return try {
             val json = JSONObject(text)
             val array = json.optJSONArray("cards") ?: return null

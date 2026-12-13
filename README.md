@@ -110,6 +110,15 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * **Later** hides the prompt, **Skip this version** stops that build from being offered
   again. Both live in *Settings → Updates*, which also has **Check now**.
 
+### Caching and search
+
+* List pages, the tag list and the section links are kept on disk: a section opens from
+  the last copy and refreshes quietly when that copy is more than half an hour old.
+  Pictures (1.5 GB) and video (2 GB) have their own caches, both clearable in Settings.
+* The search icon opens a focused field with the keyboard already up. Recent queries sit
+  below it, typing filters tags and albums already on the phone, and the first row
+  searches the site itself.
+
 ### Speed
 * **List pages are read over plain HTTP.** The home feed and every section page are
   server-rendered, so `FeedFetcher` parses the HTML with Jsoup instead of driving the
@@ -164,7 +173,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.8.0-release.apk` from
+1. Grab `HotPicBrowser-1.9.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
