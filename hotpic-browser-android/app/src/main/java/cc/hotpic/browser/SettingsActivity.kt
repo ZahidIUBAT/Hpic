@@ -72,6 +72,7 @@ class SettingsActivity : Activity() {
         findViewById<Button>(R.id.btnClearVideos).setOnClickListener {
             confirm("Clear the video cache?") {
                 MediaCache.clear()
+                Clips.clear(this)
                 refresh()
                 toast("Videos cleared")
             }
@@ -81,6 +82,7 @@ class SettingsActivity : Activity() {
             confirm("Clear every cache?") {
                 DiskCache.clear()
                 MediaCache.clear()
+                Clips.clear(this)
                 Thumbs.forget()
                 refresh()
                 toast("Cache cleared")
@@ -142,7 +144,7 @@ class SettingsActivity : Activity() {
         worker.execute {
             val pictures = DiskCache.sizeBytes()
             val count = DiskCache.count()
-            val videos = MediaCache.sizeBytes()
+            val videos = MediaCache.sizeBytes() + Clips.sizeBytes(this@SettingsActivity)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 imageUsage.text =

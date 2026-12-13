@@ -103,11 +103,14 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * Videos play through the disk cache, so a rewatch costs no data and seeking is instant.
 * **Force software video decoding** for phones whose hardware decoder shows a black
   frame while the audio plays.
+* When a clip cannot be decoded at all, the reader's panel offers **Another app**: it
+  fetches the clip with the HotPic referer and hands the file to the system player,
+  which brings its own decoders. A plain link would be refused by the media host.
 * **Preload the next albums** can be switched off to save data.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.5.1-release.apk` from
+1. Grab `HotPicBrowser-1.5.2-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

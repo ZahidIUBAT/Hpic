@@ -88,6 +88,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private var softwareRetried = false
     /** A cache that failed once is left out, so playback still has a plain path. */
     private var cacheDisabled = false
+    /** True while a clip is being fetched for another app. */
+    private var savingClip = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -477,15 +479,72 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         (recycler.findViewHolderForAdapterPosition(index) as? VideoHolder)?.hideIssue()
     }
 
-    /** Last resort: hand the link to whatever video app the phone has. */
+    /**
+     * Last resort: fetch the clip with the right headers and hand the file to whatever
+     * player the phone has. A plain remote link is not enough — the media host needs
+     * the HotPic referer, which no external app sends.
+     */
     private fun openExternally() {
         val item = items.getOrNull(index) ?: return
+        if (savingClip) return
+        if (item.isStreamManifest()) {
+            toast("A streaming clip can't be handed to another app")
+            return
+        }
+        savingClip = true
+        setIssueText("Saving the clip for your gallery app…")
+        val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
+        Clips.fetch(
+            context = this,
+            item = item,
+            referer = referer,
+            position = index,
+            progress = { written, total -> setIssueText(Clips.caption(written, total)) },
+            done = { file ->
+                savingClip = false
+                launchClip(file, item)
+            },
+            fail = { message ->
+                savingClip = false
+                VideoLog.failure("clip handoff: $message")
+                setIssueText("Couldn't save the clip ($message).\nOpening the link instead.")
+                openRemote(item)
+            }
+        )
+    }
+
+    private fun launchClip(file: java.io.File, item: MediaItem) {
+        handler.post {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(Clips.uri(this, file), item.mimeType())
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                startActivity(intent)
+                hideIssue()
+            } catch (error: Throwable) {
+                toast("No video app answered")
+                openRemote(item)
+            }
+        }
+    }
+
+    /** Plain remote link: works only when the host does not insist on a referer. */
+    private fun openRemote(item: MediaItem) {
         try {
             val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(item.url))
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(intent)
         } catch (error: Throwable) {
             toast("No video app answered")
+        }
+    }
+
+    /** Rewrites the text on the video's problem panel (any thread). */
+    private fun setIssueText(text: String) {
+        handler.post {
+            val recycler = pager.getChildAt(0) as? RecyclerView
+            val holder = recycler?.findViewHolderForAdapterPosition(index) as? VideoHolder
+            holder?.showIssue(text)
         }
     }
 

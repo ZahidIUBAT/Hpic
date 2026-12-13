@@ -55,6 +55,16 @@ Items marked **fixed** are in 1.5.1.
 - **Version name/code** are baked from `BUILD_VERSION.txt`, the APK badging is verified in
   CI, and every build is signed with the same sideload key so it installs as an update.
 
+### Added in 1.5.2
+
+The reserve item from the 1.5.1 audit: **hand the clip to another app properly.**
+ExoPlayer's decoder set is the app's; the system player's is not. The reader's panel now
+downloads the media with the correct `Referer` into `cacheDir/clips` and opens it through
+a `FileProvider` content URI (with `FLAG_GRANT_READ_URI_PERMISSION`), instead of passing a
+remote link the media host would refuse. Progress is shown on the panel itself, a failed
+fetch falls back to the remote link, and the clips directory is cleared with the video
+cache.
+
 ### Open — needs the phone
 
 1. **Does a video from `/album/FjyZsjRlbW1Bf` now show a picture?** Three paths exist:
