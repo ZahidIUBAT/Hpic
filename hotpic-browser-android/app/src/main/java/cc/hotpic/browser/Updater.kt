@@ -49,6 +49,12 @@ object Updater {
 
     private fun prefs(context: Context) = Settings.prefs(context.applicationContext)
 
+    private fun authorise(builder: Request.Builder): Request.Builder {
+        val token = Settings.updateToken
+        if (token.isNotBlank()) builder.header("Authorization", "Bearer " + token)
+        return builder
+    }
+
     fun shouldAutoCheck(context: Context): Boolean {
         if (!Settings.autoUpdate) return false
         val last = prefs(context).getLong(PREFS_CHECKED, 0L)
@@ -68,14 +74,20 @@ object Updater {
             var release: Release? = null
             var problem: String? = null
             try {
-                val request = Request.Builder()
-                    .url(API)
-                    .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "HotPicBrowser/${BuildConfig.VERSION_NAME}")
-                    .build()
+                val request = authorise(
+                    Request.Builder()
+                        .url(API)
+                        .header("Accept", "application/vnd.github+json")
+                        .header("User-Agent", "HotPicBrowser/${BuildConfig.VERSION_NAME}")
+                ).build()
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        problem = "GitHub answered HTTP ${response.code}"
+                        problem = when (response.code) {
+                            404 -> "GitHub can't see this repository. It is private, so it needs " +
+                                "a read-only token in Settings → Updates (or make the repo public)."
+                            401, 403 -> "GitHub refused the token (HTTP ${response.code})."
+                            else -> "GitHub answered HTTP ${response.code}"
+                        }
                         return@use
                     }
                     val body = response.body?.string().orEmpty()
@@ -164,11 +176,12 @@ object Updater {
             val part = File(folder, "$name.part")
             var failure: String? = null
             try {
-                val request = Request.Builder()
-                    .url(release.apkUrl)
-                    .header("Accept", "application/octet-stream")
-                    .header("User-Agent", "HotPicBrowser/${BuildConfig.VERSION_NAME}")
-                    .build()
+                val request = authorise(
+                    Request.Builder()
+                        .url(release.apkUrl)
+                        .header("Accept", "application/octet-stream")
+                        .header("User-Agent", "HotPicBrowser/${BuildConfig.VERSION_NAME}")
+                ).build()
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         failure = "HTTP ${response.code}"

@@ -214,6 +214,37 @@
                 android:text="Check now" />
 
             <TextView
+                android:id="@+id/tokenStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:textColor="@color/hp_text"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnUpdateToken"
+                style="@style/PillButton.Ghost"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="6dp"
+                android:text="Set access token" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="The repository is private, and GitHub hides private repositories from apps without credentials. A fine-grained token for this repository with read-only Contents is enough; paste it here once."
+                android:textColor="@color/hp_text_dim"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnReleasesPage"
+                style="@style/PillButton.Ghost"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="6dp"
+                android:text="Open the releases page" />
+
+            <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="A new version installs over this app; nothing is lost. Android asks once for permission to install from HotPic."
