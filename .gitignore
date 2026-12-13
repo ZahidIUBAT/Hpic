@@ -1,0 +1,17 @@
+# Node (extractor test harness)
+node_modules/
+package-lock.json
+
+# Android build output
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+.idea/
+*.iml
+captures/
+.DS_Store
+
+# Keep the shared sideload signing key
+!hotpic-browser-android/signing/*.p12

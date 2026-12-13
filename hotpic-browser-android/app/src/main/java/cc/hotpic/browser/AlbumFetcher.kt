@@ -1,0 +1,188 @@
+package cc.hotpic.browser
+
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import java.util.Locale
+
+/**
+ * Reads an album page over plain HTTP instead of driving the shared WebView engine.
+ *
+ * Album pages are server-rendered: the grid list and the JSON-LD gallery are already
+ * in the HTML, so there is no reason to queue behind the engine's single navigation
+ * slot (which is what left v1.1.x/1.2.0 albums stuck on "Loading album…").
+ *
+ * Blocking; call it off the main thread.
+ */
+object AlbumFetcher {
+
+    data class Fetched(
+        val pageUrl: String,
+        val title: String,
+        val links: List<AlbumLink>,
+        val media: List<MediaItem>,
+        val details: String = ""
+    )
+
+    fun fetch(albumUrl: String, referer: String): Fetched? {
+        if (!Trust.isSiteUrl(albumUrl)) return null
+        val html = get(albumUrl, referer) ?: return null
+        val document = try {
+            Jsoup.parse(html, albumUrl)
+        } catch (error: Throwable) {
+            return null
+        }
+        return Fetched(
+            pageUrl = albumUrl,
+            title = titleOf(document, albumUrl),
+            links = linksOf(document, albumUrl),
+            media = mediaOf(document),
+            details = detailsOf(document)
+        )
+    }
+
+    /** Author, tags and any counts the page states about itself. */
+    private fun detailsOf(document: Document): String {
+        val lines = StringBuilder()
+        document.selectFirst("a[href*=/u/]")?.text()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            lines.append("By ").append(it).append('\n')
+        }
+        val head = document.selectFirst("main.hp-album-main")
+        val counts = head?.select(".hp-album-head__meta, .hp-album-meta, .meta")?.text()?.trim()
+        if (!counts.isNullOrEmpty() && counts.length < 120) lines.append(counts).append('\n')
+        val tags = document.select("a[href*=/t/]").map { it.text().trim() }.filter { it.isNotEmpty() }.distinct()
+        if (tags.isNotEmpty()) lines.append("Tags: ").append(tags.take(8).joinToString(", ")).append('\n')
+        val description = document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
+        if (!description.isNullOrEmpty() && description.length < 200) lines.append(description).append('\n')
+        return lines.toString().trim()
+    }
+
+    private fun titleOf(document: Document, albumUrl: String): String {
+        val heading = document.selectFirst("main.hp-album-main h1, .hp-album-head__title h1, main h1, h1")
+        val text = heading?.text()?.trim().orEmpty()
+        if (text.isNotEmpty()) return text
+        val raw = document.title().trim()
+        return if (raw.isEmpty()) "HotPic album" else raw.split(" - ", " | ").first().trim()
+    }
+
+    /**
+     * The album's table of contents: one link per file, plus the thumbnail the grid
+     * shows for it. Related-album cards live outside the grid and are never read.
+     */
+    private fun linksOf(document: Document, albumUrl: String): List<AlbumLink> {
+        val gallery = document.selectFirst("main.hp-album-main .hp-album-grid")
+            ?: document.selectFirst(".hp-album-main .hp-album-grid")
+            ?: document.selectFirst("#album-grid")
+            ?: document.selectFirst(".album-grid")
+            ?: document.selectFirst("#album-images")
+            ?: document.selectFirst(".album-images")
+            ?: document.selectFirst(".album-gallery")
+            ?: document.selectFirst(".image-gallery")
+            ?: return emptyList()
+        val seen = HashSet<String>()
+        val out = ArrayList<AlbumLink>(64)
+        for (anchor in gallery.select("a[href]")) {
+            var page = anchor.absUrl("href")
+            if (page.isEmpty()) page = anchor.attr("href")
+            if (!Trust.isSiteUrl(page)) continue
+            if (!ITEM_ROUTE.containsMatchIn(page)) continue
+            if (!seen.add(page)) continue
+            val image = anchor.selectFirst("img")
+            val video = if (image == null) anchor.selectFirst("video[poster]") else null
+            val thumb = thumbOf(image) ?: posterOf(video)
+            val kind = if (VIDEO_ROUTE.containsMatchIn(page) || looksLikeVideo(anchor)) KIND_VIDEO else KIND_IMAGE
+            val title = image?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
+            out.add(AlbumLink(page = page, thumb = thumb, kind = kind, title = title))
+            if (out.size >= MAX_LINKS) break
+        }
+        return out
+    }
+
+    private fun thumbOf(image: org.jsoup.nodes.Element?): String? {
+        if (image == null) return null
+        val candidates = listOf(
+            "data-src", "data-original", "data-lazy-src", "data-full", "src"
+        )
+        for (attribute in candidates) {
+            val value = image.attr(attribute).trim()
+            if (value.isEmpty()) continue
+            val absolute = if (value.startsWith("http") || value.startsWith("//")) {
+                if (value.startsWith("//")) "https:$value" else value
+            } else {
+                image.absUrl(attribute).ifEmpty { value }
+            }
+            val canonical = canonicalMediaUrl(absolute) ?: continue
+            if (Trust.isMediaUrl(canonical)) return canonical
+        }
+        val srcset = image.attr("srcset").trim()
+        if (srcset.isNotEmpty()) {
+            val first = srcset.split(",").firstOrNull()?.trim()?.split(" ")?.firstOrNull()
+            if (first != null) return canonicalMediaUrl(first)
+        }
+        return null
+    }
+
+    /** Videos in a grid are marked with a player, a play badge or a duration. */
+    private fun looksLikeVideo(anchor: org.jsoup.nodes.Element): Boolean {
+        if (anchor.selectFirst("video, .play, .play-icon, .is-video, [class*=play], [data-video]") != null) return true
+        val text = anchor.text()
+        return DURATION.containsMatchIn(text)
+    }
+
+    private fun posterOf(video: org.jsoup.nodes.Element?): String? {
+        if (video == null) return null
+        val raw = video.attr("poster").trim()
+        if (raw.isEmpty()) return null
+        val absolute = if (raw.startsWith("//")) "https:$raw" else video.absUrl("poster").ifEmpty { raw }
+        return canonicalMediaUrl(absolute)
+    }
+
+    /** JSON-LD gallery records are the fallback when a page has no grid markup. */
+    private fun mediaOf(document: Document): List<MediaItem> {
+        val out = ArrayList<MediaItem>(32)
+        val seen = HashSet<String>()
+        for (script in document.select("script[type=application/ld+json]")) {
+            val text = script.data()
+            if (text.isBlank()) continue
+            for (match in CONTENT_URL.findAll(text)) {
+                val canonical = canonicalMediaUrl(unescape(match.groupValues[1])) ?: continue
+                if (!Trust.isMediaUrl(canonical)) continue
+                val path = canonical.lowercase(Locale.US)
+                if (path.contains("/thumb/") || path.contains("/thumbnail/")) continue
+                if (!EXTENSION.containsMatchIn(path)) continue
+                if (!seen.add(canonical)) continue
+                val kind = detectMediaKind(canonical) ?: continue
+                out.add(MediaItem(url = canonical, kind = kind))
+                if (out.size >= MAX_MEDIA) return out
+            }
+        }
+        return out
+    }
+
+    private fun unescape(raw: String): String {
+        return raw.replace("\\/", "/").replace("&amp;", "&").replace("\\u0026", "&")
+    }
+
+    private fun get(url: String, referer: String): String? {
+        val result = Http.get(url, referer) ?: return null
+        if (result.code !in 200..299) return null
+        if (result.body.isEmpty() || !result.body.contains("<html", ignoreCase = true)) return null
+        return result.body
+    }
+
+    private val ITEM_ROUTE = Regex(
+        """^https?://[^/]+/(?:i|x|v|image|photo|picture|video|watch|post|pic|view)/[A-Za-z0-9_-]{2,}""",
+        RegexOption.IGNORE_CASE
+    )
+    private val VIDEO_ROUTE = Regex("""^https?://[^/]+/(?:v|video|videos|watch)/""", RegexOption.IGNORE_CASE)
+    private val CONTENT_URL = Regex(
+        "\"(?:contentUrl|contentURL|url)\"\\s*:\\s*\"([^\"]+)\"",
+        RegexOption.IGNORE_CASE
+    )
+    private val EXTENSION = Regex(
+        """\.(?:jpe?g|png|webp|gif|avif|mp4|webm|mov|m3u8)(?:[?#]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DURATION = Regex("""\b\d{1,2}:\d{2}\b""")
+    private const val MAX_LINKS = 1500
+    private const val MAX_MEDIA = 400
+}

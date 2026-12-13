@@ -1,0 +1,522 @@
+package cc.hotpic.browser
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+
+/**
+ * The app's front door: a native grid of album covers.
+ *
+ * Nothing here is a web page — the hidden [SiteEngine] does the reading and
+ * this screen only draws what it returns.
+ */
+class HomeActivity : Activity() {
+
+    private lateinit var feedView: RecyclerView
+    private lateinit var adapter: AlbumCardAdapter
+    private lateinit var refresh: SwipeRefreshLayout
+    private lateinit var status: LinearLayout
+    private lateinit var statusText: TextView
+    private lateinit var statusSpinner: ProgressBar
+    private lateinit var btnRetry: Button
+    private lateinit var blockChip: TextView
+    private lateinit var navRow: LinearLayout
+    private lateinit var navScroll: View
+
+    private var loadingMore = false
+    private var loadingFeed = false
+    /** Which section the feed is showing, so its chip can stay lit. */
+    private var activeSection: String? = null
+    private lateinit var feedTitleView: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        CrashGuard.note("home-create")
+        // The report lives in its own activity: the home view may have failed to
+        // inflate, and this activity must never call setContentView twice.
+        if (CrashGuard.takeUnseenReport(this) != null) {
+            openCrashScreen()
+            return
+        }
+        try {
+            startUi()
+        } catch (error: Throwable) {
+            CrashGuard.report(this, error)
+            openCrashScreen()
+        }
+    }
+
+    private fun openCrashScreen() {
+        try {
+            startActivity(Intent(this, CrashActivity::class.java))
+        } catch (ignored: Throwable) {
+            // Nothing else to try; at least the report is on disk.
+        }
+        finish()
+    }
+
+    private fun startUi() {
+        CrashGuard.note("home-layout")
+        setContentView(R.layout.activity_home)
+        CrashGuard.note("engine-init")
+        Repository.init(this)
+        DownloadStore.attach(this)
+
+        feedView = findViewById(R.id.feed)
+        refresh = findViewById(R.id.refresh)
+        status = findViewById(R.id.status)
+        statusText = findViewById(R.id.statusText)
+        statusSpinner = findViewById(R.id.statusSpinner)
+        btnRetry = findViewById(R.id.btnRetry)
+        blockChip = findViewById(R.id.blockChip)
+        navRow = findViewById(R.id.navRow)
+        navScroll = findViewById(R.id.navScroll)
+        feedTitleView = findViewById(R.id.feedTitle)
+
+        adapter = AlbumCardAdapter(referer = { Repository.feedUrl }) { index -> openAlbum(index) }
+        feedView.layoutManager = GridLayoutManager(this, 2)
+        feedView.adapter = adapter
+        feedView.setHasFixedSize(false)
+
+        refresh.setColorSchemeColors(getColor(R.color.hp_accent))
+        refresh.setProgressBackgroundColorSchemeColor(getColor(R.color.hp_surface))
+        refresh.setOnRefreshListener { loadFeed(refresh = true) }
+
+        feedView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0) return
+                val manager = view.layoutManager as? GridLayoutManager ?: return
+                if (manager.findLastVisibleItemPosition() >= adapter.itemCount - 5) loadMore()
+            }
+        })
+
+        btnRetry.setOnClickListener { loadFeed(refresh = true) }
+        findViewById<ImageView>(R.id.btnDownloads).setOnClickListener {
+            startActivity(Intent(this, DownloadsActivity::class.java))
+        }
+        findViewById<ImageView>(R.id.btnMenu).setOnClickListener { showMenu() }
+
+        Repository.host(findViewById(R.id.engineHost))
+
+        if (!Repository.isReady) {
+            showStatus(
+                "The web engine couldn't start on this device.\n${Repository.initError ?: ""}".trim(),
+                retry = true
+            )
+            btnRetry.text = "Open site view"
+            btnRetry.setOnClickListener {
+                startActivity(Intent(this, BrowserActivity::class.java))
+            }
+            return
+        }
+        handleIntent(intent)
+        if (Repository.feed.isNotEmpty()) {
+            adapter.submit(Repository.feed)
+            hideStatus()
+            buildNav()
+        } else {
+            showStatus(getString(R.string.loading_feed), retry = false)
+            loadFeed(refresh = true)
+        }
+        CrashGuard.note("ready")
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (!::feedView.isInitialized) return
+        handleIntent(intent)
+    }
+
+    /** A hotpic.cc/album/... link opens that album straight away. */
+    private fun handleIntent(intent: Intent?) {
+        val link = intent?.data?.toString() ?: return
+        if (!Trust.isSiteUrl(link)) return
+        val card = AlbumCard(url = link, title = "HotPic album", cover = null, count = 0)
+        AlbumBus.feed = listOf(card)
+        AlbumBus.feedIndex = 0
+        startActivity(Intent(this, AlbumPagerActivity::class.java))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!::feedView.isInitialized) return
+        Repository.host(findViewById(R.id.engineHost))
+        updateBlockChip()
+        if (Repository.feed.isNotEmpty() && adapter.itemCount == 0) {
+            adapter.submit(Repository.feed)
+            hideStatus()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::refresh.isInitialized) refresh.isRefreshing = false
+        Repository.detach()
+    }
+
+    // ------------------------------------------------------------------ feed
+
+    private fun loadFeed(refresh: Boolean) {
+        if (loadingFeed) return
+        loadingFeed = true
+        if (refresh) {
+            if (adapter.itemCount == 0) showStatus(getString(R.string.loading_feed), retry = false)
+        } else {
+            loadingMore = true
+        }
+        Repository.loadFeed(refresh) { ok, message ->
+            loadingFeed = false
+            loadingMore = false
+            this.refresh.isRefreshing = false
+            adapter.submit(Repository.feed)
+            if (ok && Repository.feed.isNotEmpty()) {
+                activeSection = null
+                hideStatus()
+                buildNav()
+                updateBlockChip()
+            } else if (Repository.feed.isEmpty()) {
+                showStatus(message ?: "Couldn't load albums.", retry = true)
+            } else if (message != null) {
+                toast(message)
+            }
+        }
+    }
+
+    private fun loadMore() {
+        if (loadingMore || loadingFeed) return
+        loadingMore = true
+        Repository.loadFeed(false) { ok, message ->
+            loadingMore = false
+            if (ok) {
+                adapter.submit(Repository.feed)
+            } else if (message != null && message.startsWith("No more")) {
+                toast(message)
+            }
+        }
+    }
+
+    private fun buildNav() {
+        val links = Repository.nav.filterKeys { key ->
+            val lower = key.lowercase()
+            lower != "home" && lower != "hotpic"
+        }
+        navRow.removeAllViews()
+        navScroll.visibility = View.VISIBLE
+        val browseChip = TextView(this)
+        browseChip.text = "Browse"
+        browseChip.setBackgroundResource(R.drawable.bg_chip)
+        val browseParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            dp(34)
+        )
+        browseParams.marginEnd = dp(8)
+        browseChip.layoutParams = browseParams
+        browseChip.setTextColor(getColor(R.color.hp_text))
+        browseChip.setTextSize(12f)
+        browseChip.gravity = android.view.Gravity.CENTER
+        browseChip.setPadding(dp(14), 0, dp(14), 0)
+        browseChip.setOnClickListener { showCategories() }
+        navRow.addView(browseChip)
+
+        val shown = HashSet(links.values)
+        for ((label, url) in CATEGORIES) {
+            if (!shown.add(url)) continue
+            navRow.addView(chip(label, url))
+        }
+        for ((label, url) in links) {
+            val text = label.replaceFirstChar { it.uppercase() }
+            navRow.addView(chip(text, url))
+        }
+        updateFeedTitle()
+    }
+
+    /** The category shortcuts that are always worth having, whatever the site ships. */
+    private val CATEGORIES = listOf(
+        "Videos" to "https://hotpic.cc/videos/",
+        "Gallery" to "https://hotpic.cc/t/gallery",
+        "Pictures" to "https://hotpic.cc/t/images",
+        "Photos" to "https://hotpic.cc/t/photos",
+        "Picks" to "https://hotpic.cc/t/hotpic"
+    )
+
+    private fun chip(label: String, url: String): TextView {
+        val view = TextView(this)
+        view.text = label
+        view.setBackgroundResource(if (url == activeSection) R.drawable.bg_pill_primary else R.drawable.bg_chip)
+        val params = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            dp(34)
+        )
+        params.marginEnd = dp(8)
+        view.layoutParams = params
+        view.setTextColor(getColor(if (url == activeSection) R.color.hp_white else R.color.hp_text))
+        view.setTextSize(12f)
+        view.gravity = android.view.Gravity.CENTER
+        view.setPadding(dp(14), 0, dp(14), 0)
+        view.setOnClickListener { openNav(label, url) }
+        return view
+    }
+
+    /** Names the section above the grid instead of leaving the feed anonymous. */
+    private fun updateFeedTitle() {
+        val title = Repository.feedTitle
+        feedTitleView.text = title
+        feedTitleView.visibility = if (title.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    private fun openNav(label: String, url: String) {
+        showStatus("Loading $label…", retry = false)
+        Repository.loadFeedFrom(url) { ok, message ->
+            adapter.submit(Repository.feed)
+            if (ok) {
+                activeSection = url
+                hideStatus()
+                updateBlockChip()
+                buildNav()
+                feedView.scrollToPosition(0)
+            } else {
+                showStatus(message ?: "Nothing there.", retry = true)
+            }
+        }
+    }
+
+    private fun openAlbum(index: Int) {
+        AlbumBus.feed = Repository.feed.toList()
+        AlbumBus.feedIndex = index.coerceIn(0, (AlbumBus.feed.size - 1).coerceAtLeast(0))
+        Repository.prefetchAround(AlbumBus.feedIndex)
+        startActivity(Intent(this, AlbumPagerActivity::class.java))
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+    }
+
+    // ------------------------------------------------------------------ chrome
+
+    private fun updateBlockChip() {
+        val blocked = Repository.blockedCount
+        if (blocked <= 0) {
+            blockChip.visibility = View.GONE
+        } else {
+            blockChip.visibility = View.VISIBLE
+            blockChip.text = getString(R.string.blocked_count, blocked)
+        }
+    }
+
+    private fun showStatus(message: String, retry: Boolean) {
+        status.visibility = View.VISIBLE
+        statusSpinner.visibility = if (retry) View.GONE else View.VISIBLE
+        statusText.text = message
+        btnRetry.visibility = if (retry) View.VISIBLE else View.GONE
+    }
+
+    private fun hideStatus() {
+        status.visibility = View.GONE
+    }
+
+    private fun showMenu() {
+        val options = arrayOf(
+            "Search",
+            "Categories",
+            getString(R.string.downloads),
+            getString(R.string.browser_title),
+            getString(R.string.shield_title),
+            getString(R.string.refresh),
+            "Storage & cache",
+            getString(R.string.diagnostics),
+            getString(R.string.about_title)
+        )
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> showSearch()
+                    1 -> showCategories()
+                    2 -> startActivity(Intent(this, DownloadsActivity::class.java))
+                    3 -> startActivity(Intent(this, BrowserActivity::class.java))
+                    4 -> showShield()
+                    5 -> {
+                        adapter.submit(emptyList())
+                        loadFeed(refresh = true)
+                    }
+                    6 -> SettingsActivity.open(this)
+                    7 -> showDiagnostics()
+                    8 -> showAbout()
+                }
+            }
+            .show()
+    }
+
+    private fun showShield() {
+        val snapshot = AdBlocker.snapshot()
+        val top = AdBlocker.topHosts(8)
+        val text = StringBuilder()
+        text.append("Pop-ups stopped: ${AdBlocker.popupCount.get()}\n")
+        text.append("Requests blocked: ${AdBlocker.blockCount.get()}\n")
+        text.append("Hosts on the list: ${snapshot.size}\n")
+        if (top.isNotEmpty()) {
+            text.append("\nBusiest hosts:\n")
+            for ((host, count) in top) text.append("• $host — $count\n")
+        }
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(R.string.shield_title)
+            .setMessage(text.toString().trim())
+            .setPositiveButton(R.string.close, null)
+            .setNeutralButton("Reset") { _, _ ->
+                AdBlocker.resetStats()
+                updateBlockChip()
+            }
+            .show()
+    }
+
+    private fun prefs() = getSharedPreferences("hotpic", MODE_PRIVATE)
+
+    private fun recentSearches(): List<String> {
+        val raw = prefs().getString(KEY_SEARCHES, null) ?: return emptyList()
+        return raw.split("\n").filter { it.isNotBlank() }.take(6)
+    }
+
+    private fun rememberSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        val all = ArrayList(recentSearches())
+        all.remove(trimmed)
+        all.add(0, trimmed)
+        prefs().edit().putString(KEY_SEARCHES, all.take(6).joinToString("\n")).apply()
+    }
+
+    /** Recents first, then a fresh query. */
+    private fun showSearch() {
+        val recents = recentSearches()
+        if (recents.isEmpty()) {
+            askForQuery()
+            return
+        }
+        val options = (recents + "New search…").toTypedArray()
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Search")
+            .setItems(options) { _, which ->
+                if (which < recents.size) runSearch(recents[which]) else askForQuery()
+            }
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    private fun askForQuery() {
+        val input = android.widget.EditText(this)
+        input.hint = "Search albums"
+        input.setSingleLine(true)
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        input.setPadding(pad, pad, pad, pad)
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Search")
+            .setView(input)
+            .setPositiveButton("Go") { _, _ -> runSearch(input.text.toString()) }
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    private fun runSearch(query: String) {
+        rememberSearch(query)
+        showStatus("Searching for \"$query\"…", retry = false)
+        Repository.search(query) { ok, message ->
+            adapter.submit(Repository.feed)
+            activeSection = null
+            buildNav()
+            if (ok) {
+                hideStatus()
+            } else {
+                showStatus(message ?: "Nothing found.", retry = false)
+            }
+        }
+    }
+
+    /** Opens the native Browse screen: every section the site exposes. */
+    private fun showCategories() {
+        startActivityForResult(Intent(this, BrowseActivity::class.java), REQUEST_BROWSE)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_BROWSE) return
+        if (resultCode != RESULT_OK) return
+        val url = data?.getStringExtra(BrowseActivity.EXTRA_URL) ?: return
+        openNav(url.substringAfter("hotpic.cc").trim('/').ifBlank { "Browse" }, url)
+    }
+
+    private fun showDiagnostics() {
+        val webView = try {
+            val info = androidx.webkit.WebViewCompat.getCurrentWebViewPackage(this)
+            if (info == null) "not installed" else "${info.packageName} ${info.versionName}"
+        } catch (error: Throwable) {
+            "unknown"
+        }
+        val text = buildString {
+            append("HotPic ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
+            append("Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})\n")
+            append("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n")
+            append("WebView: $webView\n")
+            append("Engine ready: ${Repository.isReady}\n")
+            append("Engine error: ${Repository.initError ?: "none"}\n")
+            append("Previous run stopped at: ${CrashGuard.previousStage ?: "finished cleanly"}\n")
+            append("Last crash: ${if (CrashGuard.lastReport(this@HomeActivity) != null) "saved" else "none"} (Copy copies the report)\n")
+            append("Feed albums: ${Repository.feed.size}\n")
+            append("Blocked requests: ${AdBlocker.blockCount.get()}\n")
+            append("Blocked pop-ups: ${AdBlocker.popupCount.get()}\n")
+            append("Downloads running: ${DownloadStore.activeCount()}\n")
+            append("Picture cache: ${Settings.formatBytes(DiskCache.sizeBytes())} of ${Settings.imageCacheMb} MB\n")
+            append("Video cache: ${Settings.formatBytes(MediaCache.sizeBytes())} of ${Settings.videoCacheMb} MB\n")
+            append("Software video decoding: ${Settings.softwareVideo}\n")
+            append("\n== images ==\n")
+            append(ImageLog.summary())
+            append("\n== video ==\n")
+            append(VideoLog.summary())
+        }
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(R.string.diagnostics)
+            .setMessage(text.trim())
+            .setPositiveButton(R.string.close, null)
+            .setNeutralButton("Copy") { _, _ ->
+                val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("HotPic", text))
+                toast("Copied")
+            }
+            .show()
+    }
+
+    private fun showAbout() {
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(R.string.about_title)
+            .setMessage(
+                "HotPic ${BuildConfig.VERSION_NAME}\n\n" +
+                    "Native browser for hotpic.cc. Albums, pictures and videos are read by a " +
+                    "hidden engine and shown in the app's own screens — there is no web view " +
+                    "to poke at.\n\nDownloads run three files at a time into " +
+                    "Download/HotPic/<album>/."
+            )
+            .setPositiveButton(R.string.close, null)
+            .show()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    override fun onBackPressed() {
+        finish()
+    }
+
+    private fun toast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+private const val REQUEST_BROWSE = 41
+private const val KEY_SEARCHES = "recent_searches"

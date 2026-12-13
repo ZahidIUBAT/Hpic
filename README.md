@@ -1,1 +1,229 @@
-# Hpic
+# HotPic
+
+A native Android app for [hotpic.cc](https://hotpic.cc) albums: covers on the home
+screen, an album grid you can flick through, your own photo/video player, and downloads
+that land as plain files in a folder — without the ad and pop-up circus.
+
+Version 1.1 is a real app, not a browser in a window. There is no address bar, no web
+page on screen, and no "site chrome" to fight with: a hidden engine reads the site and
+every pixel you touch is drawn by the app.
+
+| | |
+|---|---|
+| **App** | `cc.hotpic.browser` · min Android 8.0 (API 26) · targets API 34 |
+| **Source** | [`hotpic-browser-android/`](hotpic-browser-android) |
+| **Build** | GitHub Actions → signed APK + versioned source archive ([workflow](.github/workflows/android.yml)) |
+| **Latest** | [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest) |
+
+## What it does
+
+If an album cannot be read, its message is tappable and opens an **album probe**: the
+HTTP status, page title, which selectors matched, the links that were found and the
+start of the body, all copyable — so a broken album can be diagnosed without guessing.
+
+Album pages are read as plain HTML (server-rendered, so nothing waits on the hidden
+WebView), which is why albums open even while the engine is busy elsewhere. Their
+grids only carry thumbnails, so the app reads every `/i/<id>` and `/v/<id>`
+item page the grid links to and pulls the real file from the download button, the
+main image or the video player. Media that HotPic lists on its own host under
+`/uploads/` is fetched from the CDN mirror (`cdn3.kiwi99.space`) with the album page
+as `Referer`, because the CDN rejects a bare referer.
+
+### A native home screen
+* A dark two-column grid of album covers — title, cover and file count, nothing else.
+  Pull down to refresh, scroll to the end to load more, and the site's own section links
+  (Albums / Latest / Random / …) appear as chips along the top.
+* Tapping a card opens the album pager. Nothing is opened "in a browser", ever.
+
+### Instant album switching
+* Albums live side by side in a horizontal pager: swipe once per album.
+* The album you are on pre-loads its neighbours (data *and* thumbnails), and the pager
+  keeps the last two dozen albums in memory, so going back and forth is immediate — no
+  spinner, no reload.
+* Each page filters itself: **All / Photos / Videos**, with the footer offering
+  **Full album**, **Photos only** and **Videos only** downloads for that page.
+
+### Its own player
+* Photos: pinch zoom, double-tap zoom, swipe between items, swipe down to close.
+* Videos: Media3 with the app's own referer/user-agent, so the CDN actually serves the
+  stream. Tap for controls, double-tap left/right to jump 10 s, drag sideways to seek,
+  drag up/down on the left half for brightness and the right half for volume, plus speed
+  cycling (0.5×–2×) and picture-in-picture.
+* Images pre-fetch a couple of items ahead, so swiping through a long album stays smooth.
+
+### Downloads that are just files
+* Chooses a set (full album, photos only, videos only, or a single item) and saves each
+  picture/video as its own file, three at a time, into
+  `Download/HotPic/<album>/`.
+* No ZIP is built by default: the first files are usable while the rest are still
+  arriving. (A `.zip` is only produced if you explicitly ask for the archive via the
+  site's own link.)
+* MediaStore on Android 10+, a plain folder on older versions, with live per-file
+  progress on the Downloads screen, a cancel action, and a notification when it finishes.
+
+### Blocking that stays on
+* A curated host denylist plus path rules, applied to the engine *and* the optional site
+  view; pop-ups, `intent://`/`market://`/`tg://` redirects and off-site navigation are
+  cancelled and counted.
+* A document-start guard script runs before page scripts and strips the usual overlays.
+* The counter chip on the home screen and the Shield dialog show what was stopped.
+
+### Still there for odd pages
+Some corners of the site (account pages, a random page) have no native screen. A locked
+site view is one menu tap away, and it can only ever show HotPic domains.
+
+### Album screen
+* Tiles carry their own save state: a thin progress bar and `42%` / `SAVED` / `FAILED`
+  badge, updated live from the download service.
+* `Photos only` / `Videos only` is remembered between albums and between launches.
+* Album details (author, tags, counts, the page's description) and a copiable probe
+  are in the ⋯ menu.
+
+### Home screen
+* **Browse** chip and menu entry: every section and tag route the site exposes, plus
+  **Most played**, and the feed header names the section you are in (the active chip
+  stays lit).
+* Category chips — Videos, Gallery, Pictures, Photos, Picks — switch the whole feed
+  without going through the menu.
+* Search types the query into the site's own search box in the hidden engine and reads
+  the result page; guessed URLs are only the fallback. Individual pictures the site
+  returns are shown as tiles that open themselves.
+* Covers, the first three albums and their thumbnails are preloaded in the background,
+  and each page of scrolled-in albums is read ahead as the feed grows.
+
+### Diagnostics
+* **Menu → Diagnostics** prints the cache sizes, the last image requests and, under
+  `== video ==`, the last video attempts: URL, every video track's codec and resolution,
+  whether a frame rendered, and which decoder path ran.
+
+### Storage & cache
+* **Menu → Storage & cache**: picture cache (default 1.5 GB) and video cache (default
+  2 GB), each adjustable up to 8 GB, with live usage, and one-tap clears that never
+  touch downloaded files.
+* Videos play through the disk cache, so a rewatch costs no data and seeking is instant.
+* **Force software video decoding** for phones whose hardware decoder shows a black
+  frame while the audio plays.
+* When a clip cannot be decoded at all, the reader's panel offers **Another app**: it
+  fetches the clip with the HotPic referer and hands the file to the system player,
+  which brings its own decoders. A plain link would be refused by the media host.
+* **Preload the next albums** can be switched off to save data.
+
+## Install
+
+1. Grab `HotPicBrowser-1.5.2-release.apk` from
+   [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
+   **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
+2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
+   this source).
+3. Optional: set the app's battery usage to *Unrestricted* on MIUI/One UI so long album
+   downloads are not frozen in the background.
+
+Every CI build is signed with the same sideload key, so newer builds install over older
+ones. The key lives in `hotpic-browser-android/signing/hotpic-ci-keystore.p12` (password
+`hotpicci`, alias `hotpic`) and is **only** meant for this kind of personal sideload
+distribution — supply your own keystore through repository secrets for anything else
+(see below).
+
+## If the app doesn't start
+
+1. Install the **release** APK (`HotPicBrowser-<version>-release.apk`). The debug APKs
+   that CI also produces are signed with a throwaway key, so Android refuses to install
+   them over an existing build ("App not installed", or an icon that does nothing). If you
+   are unsure, uninstall the old copy first.
+2. If it closes during startup, **open it once more**: it shows *HotPic closed
+   unexpectedly* with the stack trace and a **Copy report** button. Paste that text where
+   the problem is being discussed — it contains the app version, Android version, device
+   model, engine state and the full stack.
+3. **Menu → Diagnostics** always has the version, Android, the WebView package, whether the
+   engine started, and whether a crash report is saved (with a Copy button).
+
+## Build it yourself
+
+```bash
+cd hotpic-browser-android
+gradle assembleDebug          # or ./gradlew after `gradle wrapper`
+# signed release with your own key:
+gradle assembleRelease \
+  -PhotpicKeystoreFile=/abs/path/release.p12 \
+  -PhotpicKeystorePassword=... -PhotpicKeyAlias=... -PhotpicKeyPassword=...
+```
+
+Requires JDK 17, Android SDK 35 and Gradle 8.9. `BUILD_VERSION.txt` holds
+`versionName` on line 1 and `versionCode` on line 2; the version can also be overridden
+per run (`-PappVersionName=… -PappVersionCode=…`) or through the workflow's dispatch
+inputs.
+
+### Automation
+
+`.github/workflows/android.yml` runs on pushes to `main`, pull requests, `v*` tags and
+manual dispatch:
+
+* **layout check** — `tools/check-layouts.py` fails the build if a layout view has no
+  usable `layout_width`/`layout_height` (a missing one killed 1.1.0–1.1.3 at launch).
+* **js-tests** — jsdom suite for the page engine (`tools/extractor-test`), covering an
+  album page, a home/list page and the scroll helper.
+* **build** — resolves the version, sets up JDK 17 + Gradle 8.9 + Android SDK 35,
+  prepares the signing key (repository secret if present, otherwise the bundled sideload
+  key), assembles debug **and** release, verifies package/version with `aapt dump
+  badging` and `apksigner verify`, writes `SHA256SUMS.txt`, packages
+  `HotPicBrowser-v<version>-Source.zip`, and uploads both artifacts. Gradle failures are
+  surfaced as `::error::` annotations, which is how this project is debugged from CI.
+* **release** — on a `v*` tag, publishes the APKs, checksums and source archive to a
+  GitHub Release.
+
+Optional secrets for a private key (all four):
+
+| Secret | Meaning |
+|---|---|
+| `HOTPIC_KEYSTORE_BASE64` | base64 of your `.p12`/`.jks` |
+| `HOTPIC_KEYSTORE_PASSWORD` | store password |
+| `HOTPIC_KEY_ALIAS` | key alias |
+| `HOTPIC_KEY_PASSWORD` | key password |
+
+Releasing is then just:
+
+```bash
+git tag v1.1.0 && git push origin v1.1.0
+```
+
+## Honest limitations
+
+* The engine reads what the page itself exposes: JSON-LD, DOM attributes, inline JSON,
+  meta tags and the media requests the page makes. Albums hidden behind an encrypted,
+  obfuscated player cannot be read.
+* Album pages that only publish small thumbnails will show (and download) those
+  thumbnails; there is no per-item "resolve full resolution" pass yet.
+* Videos that are HLS/DASH playlists play in the built-in player but are skipped by the
+  downloader — saving a playlist would only write a text file.
+* Blocking is a curated list, not a full EasyList engine, and it is deliberately strict:
+  some legitimately embedded third-party widgets will not load.
+* Nothing here bypasses logins, paywalls, DRM or anti-bot checks, and no credentials are
+  stored. Download only what you are allowed to keep.
+
+## Layout
+
+```
+.github/workflows/android.yml         CI: build, verify, package, release
+hotpic-browser-android/
+  BUILD_VERSION.txt                   version name / code
+  signing/hotpic-ci-keystore.p12      shared sideload key (see above)
+  app/src/main/assets/
+    hotpic-guard.js                   document-start pop-up/ad guard
+    hotpic-page.js                    page introspection: albums, nav, media, scroll
+  app/src/main/java/cc/hotpic/browser/
+    HomeActivity.kt                   native album feed
+    AlbumPagerActivity.kt             swipeable album pages, filters, downloads
+    ReaderActivity.kt                 photo pager + Media3 player + gestures
+    CrashGuard.kt / CrashActivity.kt  last-crash capture and on-device report
+    DownloadsActivity.kt              live per-file download progress
+    BrowserActivity.kt                locked-down site view for odd pages
+    SiteEngine.kt                     hidden WebView engine and its request policy
+    Repository.kt                     feed, album LRU, neighbour prefetching
+    DownloadService.kt                parallel per-file downloader (MediaStore)
+    DownloadStore.kt / DownloadFlow.kt download state and entry point
+    GestureOverlay.kt / ZoomImageView.kt  player and photo gestures
+    AdBlocker.kt / Trust.kt           request policy
+    Media.kt / MediaGridAdapter.kt / AlbumCardAdapter.kt / Ui.kt / HotPicApp.kt
+  app/src/main/res/                   dark theme, layouts, icons
+tools/extractor-test/                 jsdom suite for the page engine
+```

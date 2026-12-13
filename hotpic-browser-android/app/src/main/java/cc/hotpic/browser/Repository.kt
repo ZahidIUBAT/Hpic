@@ -1,0 +1,875 @@
+package cc.hotpic.browser
+
+import android.app.Activity
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.WebView
+import org.jsoup.Jsoup
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * The app's memory of HotPic.
+ *
+ * One headless [SiteEngine] serves every screen, the home feed is kept in
+ * order, and recently opened albums stay in an LRU so paging back and forth is
+ * instant. Everything here runs on the main thread.
+ */
+object Repository {
+
+    private const val FEED_SCROLL_LIMIT = 8
+    private const val ALBUM_CACHE_SIZE = 24
+    private const val MAX_ITEMS_TO_RESOLVE = 400
+    private const val ENGINE_FALLBACK_MS = 30000L
+    private const val MAX_ENGINE_RESOLVE = 24
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var engine: SiteEngine? = null
+
+    private var appContext: Context? = null
+
+    /** Human readable reason the engine could not be created, if any. */
+    @Volatile
+    var initError: String? = null
+        private set
+
+    val feed = ArrayList<AlbumCard>()
+    var feedTitle: String = "HotPic"
+        private set
+    var feedUrl: String = Trust.HOME_URL
+        private set
+    var nav: Map<String, String> = emptyMap()
+        private set
+
+    private var feedScrolls = 0
+    private var feedLoading = false
+    private var feedError: String? = null
+
+    private val albums = object : LinkedHashMap<String, AlbumPayload>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AlbumPayload>?): Boolean {
+            return size > ALBUM_CACHE_SIZE
+        }
+    }
+
+    private val waiting = HashMap<String, MutableList<(AlbumPayload?) -> Unit>>()
+    private val prefetching = HashSet<String>()
+
+    /** Item pages are read off the main thread; six at a time is plenty. */
+    private val resolver = Executors.newFixedThreadPool(8)
+    private val resolving = HashSet<String>()
+    private val resolved = HashSet<String>()
+    private val progress = HashMap<String, Pair<Int, Int>>()
+    private val albumListeners = CopyOnWriteArrayList<(String) -> Unit>()
+    private val galleryFiles = HashMap<String, List<String>>()
+    /** Search route learned from the site's own form, filled lazily. */
+    @Volatile
+    private var searchTemplate: String? = null
+
+    fun init(context: Context) {
+        if (engine != null) return
+        CrashGuard.note("repository-init")
+        appContext = context.applicationContext
+        try {
+            SiteEngine.warmHosts()
+            engine = SiteEngine(WebView(context))
+            initError = null
+        } catch (error: Throwable) {
+            engine = null
+            initError = "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
+        }
+    }
+
+    /**
+     * Moves the engine WebView into a screen's hidden host.
+     *
+     * The engine only needs to be attached to a window for layout-sensitive
+     * page scripts (lazy loading, scroll handlers); it is always invisible.
+     */
+    fun host(container: ViewGroup) {
+        var current = engine
+        val owner = current?.webView?.context as? Activity
+        if (owner != null && owner.isDestroyed) {
+            // The screen that created the engine is gone; its WebView must go too.
+            current?.destroy()
+            engine = null
+            try {
+                current = SiteEngine(WebView(container.context))
+                engine = current
+                initError = null
+            } catch (error: Throwable) {
+                engine = null
+                current = null
+                initError = "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
+            }
+        }
+        val view = current?.webView ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+        container.removeAllViews()
+        view.alpha = 0f
+        container.addView(
+            view,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+    }
+
+    fun detach() {
+        val view = engine?.webView ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+    }
+
+    val isReady: Boolean get() = engine != null
+    val blockedCount: Int get() = AdBlocker.blockCount.get()
+
+    fun cached(url: String?): AlbumPayload? {
+        if (url == null) return null
+        return albums[url]
+    }
+
+    fun put(payload: AlbumPayload) {
+        albums[payload.pageUrl] = payload
+    }
+
+    /** True while a first feed page has never arrived. */
+    val feedEmpty: Boolean get() = feed.isEmpty()
+
+    /**
+     * Loads (or extends) the home feed. [refresh] starts over from the site's
+     * home page; otherwise the current list page is scrolled further down.
+     */
+    fun loadFeed(refresh: Boolean, callback: (Boolean, String?) -> Unit) {
+        val engine = engine ?: run {
+            callback(false, "Engine not ready")
+            return
+        }
+        if (feedLoading) {
+            callback(false, null)
+            return
+        }
+        feedLoading = true
+        if (refresh || feed.isEmpty()) {
+            feedScrolls = 0
+            engine.request(Trust.HOME_URL, 0, SiteEngine.PRIORITY_HIGH) { home ->
+                if (home == null) {
+                    feedLoading = false
+                    feedError = "Can't reach HotPic. Check the connection and retry."
+                    callback(false, feedError)
+                    return@request
+                }
+                // The home page may be a hero page with a single featured album;
+                // in that case follow its own "albums" navigation entry.
+                val direct = home.albums
+                if (direct.size >= 2) {
+                    install(direct, home.title, home.url, home.nav)
+                    feedLoading = false
+                    callback(true, null)
+                } else {
+                    val next = albumListLink(home.nav)
+                    if (next == null) {
+                        feedLoading = false
+                        feedError = "No albums found on the home page."
+                        callback(false, feedError)
+                    } else {
+                        engine.request(next, 0, SiteEngine.PRIORITY_HIGH) { list ->
+                            feedLoading = false
+                            if (list == null) {
+                                feedError = "Can't load the album list."
+                                callback(false, feedError)
+                            } else {
+                                install(list.albums, list.title, list.url, list.nav)
+                                feedError = if (feed.isEmpty()) "No albums found." else null
+                                callback(feed.isNotEmpty(), feedError)
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        feedScrolls = (feedScrolls + 1).coerceAtMost(FEED_SCROLL_LIMIT)
+        val onPage: (SiteEngine.Page?) -> Unit = { page ->
+            feedLoading = false
+            if (page == null) {
+                callback(false, "Can't load more right now.")
+            } else {
+                val added = merge(page.albums)
+                if (added > 0) prefetchNewAlbums()
+                callback(added > 0, if (added == 0) "No more albums." else null)
+            }
+        }
+        val current = engine.currentUrl
+        if (current != null && samePage(current, feedUrl)) {
+            engine.more(1, onPage)
+        } else {
+            engine.request(feedUrl, feedScrolls, SiteEngine.PRIORITY_HIGH, onPage)
+        }
+    }
+
+    /** The site's own link to the full album list, under whatever name it uses. */
+    private fun albumListLink(nav: Map<String, String>): String? {
+        val preferred = listOf(
+            "albums", "album", "all", "latest", "recent", "new", "gallery", "popular", "explore"
+        )
+        for (key in preferred) {
+            nav[key]?.let { return it }
+        }
+        return nav.entries.firstOrNull { it.key.contains("album") }?.value
+    }
+
+    private fun install(cards: List<AlbumCard>, title: String, url: String, links: Map<String, String>) {
+        feed.clear()
+        merge(cards)
+        prefetchCovers()
+        prefetchAlbums()
+        if (searchTemplate == null) resolver.execute { rememberSearchTemplate() }
+        if (title.isNotBlank()) feedTitle = title
+        feedUrl = if (url.isNotBlank()) url else Trust.HOME_URL
+        nav = links
+    }
+
+    /** Fetches the first few albums in the background: opening them then costs nothing. */
+    private fun prefetchAlbums(limit: Int = 3) {
+        if (!Settings.preload) return
+        val targets = feed.take(limit).map { it.url }.filter { !albums.containsKey(it) }
+        val referer = feedUrl
+        for (url in targets) {
+            if (!prefetching.add(url)) continue
+            resolver.execute {
+                val fetched = try {
+                    AlbumFetcher.fetch(url, referer)
+                } catch (error: Throwable) {
+                    null
+                }
+                handler.post {
+                    prefetching.remove(url)
+                    if (fetched == null || albums.containsKey(url)) return@post
+                    val payload = payloadFrom(url, fetched)
+                    if (payload.items.isEmpty()) return@post
+                    albums[url] = payload
+                    AlbumCache.write(payload)
+                    prefetchImages(payload.items, 18, url)
+                }
+            }
+        }
+    }
+
+    /** Warms the first screenful of covers so the grid paints as it scrolls in. */
+    fun prefetchCovers(limit: Int = 16) {
+        if (!Settings.preload) return
+        val items = feed.mapNotNull { card ->
+            val cover = card.cover ?: return@mapNotNull null
+            MediaItem(url = cover, kind = KIND_IMAGE, title = card.title)
+        }
+        if (items.isEmpty()) return
+        prefetchImages(items, limit, feedUrl)
+    }
+
+    /**
+     * Runs a search and installs the result as the feed.
+     *
+     * The site is tag based, so there is no single known search route: every plausible
+     * one is tried in order and the first page that actually lists albums wins. When
+     * none does, the error text names the URLs that were tried, which makes the next
+     * fix obvious instead of guesswork.
+     */
+    fun search(query: String, callback: (Boolean, String?) -> Unit) {
+        val engine = engine ?: run {
+            callback(false, "Engine not ready")
+            return
+        }
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            callback(false, "Type something to search for.")
+            return
+        }
+        CrashGuard.note("search")
+        resolver.execute {
+            val candidates = searchCandidates(trimmed)
+            handler.post { trySiteSearch(engine, candidates, trimmed, callback) }
+        }
+    }
+
+    /**
+     * First choice: type the query into the site's own search box. Only when that
+     * yields nothing do the guessed URLs get their turn.
+     */
+    private fun trySiteSearch(
+        engine: SiteEngine,
+        candidates: List<String>,
+        query: String,
+        callback: (Boolean, String?) -> Unit
+    ) {
+        engine.search(query) { page ->
+            val albums = page?.albums.orEmpty()
+            if (albums.isNotEmpty()) {
+                install(albums, "Search: $query", page?.url ?: "", page?.nav.orEmpty())
+                callback(true, null)
+                return@search
+            }
+            // Some searches answer with individual pictures instead of albums.
+            val items = page?.items.orEmpty()
+                .mapNotNull { link ->
+                    if (!Trust.isSiteUrl(link.page)) return@mapNotNull null
+                    AlbumCard(
+                        url = link.page,
+                        title = link.title ?: query,
+                        cover = link.thumb,
+                        count = 1
+                    )
+                }
+            if (items.isNotEmpty()) {
+                install(items, "Search: $query", page?.url ?: "", page?.nav.orEmpty())
+                callback(true, null)
+                return@search
+            }
+            trySearch(engine, candidates, query, 0, ArrayList(), callback)
+        }
+    }
+
+    private fun trySearch(
+        engine: SiteEngine,
+        candidates: List<String>,
+        query: String,
+        index: Int,
+        tried: MutableList<String>,
+        callback: (Boolean, String?) -> Unit
+    ) {
+        if (index >= candidates.size) {
+            val list = tried.joinToString("\n") { it.substringAfter("hotpic.cc") }
+            callback(false, "Nothing found for \"$query\".\nTried:\n$list")
+            return
+        }
+        val url = candidates[index]
+        tried.add(url)
+        engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
+            if (page != null && page.albums.isNotEmpty()) {
+                install(page.albums, "Search: $query", page.url, page.nav)
+                callback(true, null)
+            } else {
+                trySearch(engine, candidates, query, index + 1, tried, callback)
+            }
+        }
+    }
+
+    /** Every plausible way this site might answer a query, best first. */
+    private fun searchCandidates(query: String): List<String> {
+        val encoded = try {
+            java.net.URLEncoder.encode(query, "UTF-8")
+        } catch (error: Throwable) {
+            query
+        }
+        val slug = query.trim().lowercase().replace(Regex("\\s+"), "-")
+        val out = LinkedHashSet<String>()
+        searchTemplate?.let { template -> out.add(template.replace("%s", encoded)) }
+        out.add("https://hotpic.cc/search?q=$encoded")
+        out.add("https://hotpic.cc/search/?q=$encoded")
+        out.add("https://hotpic.cc/search/$encoded")
+        out.add("https://hotpic.cc/s?q=$encoded")
+        out.add("https://hotpic.cc/t/$encoded")
+        out.add("https://hotpic.cc/t/$slug")
+        return out.toList()
+    }
+
+    /** The site's search form, read once from the front page. */
+    private fun rememberSearchTemplate() {
+        if (searchTemplate != null) return
+        val home = try {
+            Http.get(feedUrl, Trust.HOME_URL)?.body
+        } catch (error: Throwable) {
+            null
+        } ?: return
+        try {
+            val document = Jsoup.parse(home, feedUrl)
+            val form = document.selectFirst("form[action~=(?i)search], form[action~=(?i)find], form#search")
+            if (form != null) {
+                var action = form.absUrl("action")
+                if (action.isEmpty()) action = form.attr("action")
+                val field = form.selectFirst("input[name]")?.attr("name")?.ifBlank { null } ?: "q"
+                if (action.startsWith("http")) {
+                    searchTemplate = if (action.contains("?")) "$action&$field=%s" else "$action?$field=%s"
+                    return
+                }
+            }
+        } catch (error: Throwable) {
+            // Fall back to the fixed candidates.
+        }
+    }
+
+    /** Loads an arbitrary site page (a navigation chip, a random album list). */
+    fun loadFeedFrom(url: String, callback: (Boolean, String?) -> Unit) {
+        val engine = engine ?: run {
+            callback(false, "Engine not ready")
+            return
+        }
+        if (!Trust.isSiteUrl(url)) {
+            callback(false, "That is not a HotPic link.")
+            return
+        }
+        if (feedLoading) {
+            callback(false, null)
+            return
+        }
+        feedLoading = true
+        feedScrolls = 0
+        engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
+            feedLoading = false
+            if (page == null) {
+                callback(false, "Can't load that page.")
+            } else {
+                install(page.albums, page.title, page.url, page.nav)
+                callback(feed.isNotEmpty(), if (feed.isEmpty()) "No albums on that page." else null)
+            }
+        }
+    }
+
+    private fun merge(cards: List<AlbumCard>): Int {
+        val seen = feed.mapTo(HashSet(feed.size + cards.size)) { it.url }
+        var added = 0
+        for (card in cards) {
+            if (seen.add(card.url)) {
+                feed.add(card)
+                added++
+            }
+        }
+        return added
+    }
+
+    /** Reads the next few albums of a freshly extended feed in the background. */
+    private fun prefetchNewAlbums() {
+        if (!Settings.preload) return
+        val pending = feed.filter { !albums.containsKey(it.url) }.take(2)
+        if (pending.isEmpty()) return
+        val referer = feedUrl
+        for (card in pending) {
+            if (!prefetching.add(card.url)) continue
+            resolver.execute {
+                val fetched = try {
+                    AlbumFetcher.fetch(card.url, referer)
+                } catch (error: Throwable) {
+                    null
+                }
+                handler.post {
+                    prefetching.remove(card.url)
+                    if (fetched == null || albums.containsKey(card.url)) return@post
+                    val payload = payloadFrom(card.url, fetched)
+                    if (payload.items.isEmpty()) return@post
+                    albums[card.url] = payload
+                    AlbumCache.write(payload)
+                    prefetchImages(payload.items, 12, card.url)
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetches one album.
+     *
+     * The album grid only carries thumbnails, so the first callback is deliberately
+     * fast: every entry shows its picture straight away and the real file URLs are
+     * filled in by reading the item pages in the background. [loadProgress] reports
+     * that second phase so the album screen can show "resolving 12/60".
+     */
+    fun loadAlbum(url: String?, callback: (AlbumPayload?) -> Unit) {
+        CrashGuard.note("album-load")
+        if (url == null || !Trust.isSiteUrl(url)) {
+            callback(null)
+            return
+        }
+        val cached = albums[url]
+        if (cached != null) {
+            prefetchNeighbours(url)
+            callback(cached)
+            startResolving(url, cached)
+            return
+        }
+        AlbumCache.read(url)?.let { stored ->
+            albums[url] = stored
+            albums[stored.pageUrl] = stored
+            prefetchNeighbours(url)
+            callback(stored)
+            prefetchImages(stored.items, 24, stored.pageUrl)
+            startResolving(url, stored)
+            refreshInBackground(url)
+            return
+        }
+        val queue = waiting[url]
+        if (queue != null) {
+            queue.add(callback)
+            return
+        }
+        waiting[url] = mutableListOf(callback)
+        val referer = feedUrl
+
+        // Album pages are server-rendered, so read the HTML directly: no WebView
+        // navigation slot to wait for, no 22 s engine timeout to sit through.
+        resolver.execute {
+            val fetched = try {
+                AlbumFetcher.fetch(url, referer)
+            } catch (error: Throwable) {
+                CrashGuard.note("album-fetch-failed")
+                null
+            }
+            handler.post {
+                val payload = fetched?.let { payloadFrom(url, it) }
+                if (payload != null && payload.items.isNotEmpty()) {
+                    deliver(url, payload)
+                    return@post
+                }
+                // Nothing usable in the HTML: fall back to the engine, in case the
+                // page is rendered by script after all.
+                val engine = engine
+                if (engine == null) {
+                    deliver(url, null)
+                    return@post
+                }
+                CrashGuard.note("album-engine-fallback")
+                var answered = false
+                val watchdog = Runnable {
+                    if (answered) return@Runnable
+                    answered = true
+                    CrashGuard.note("album-engine-timeout")
+                    deliver(url, null)
+                }
+                handler.postDelayed(watchdog, ENGINE_FALLBACK_MS)
+                engine.request(url, 1, SiteEngine.PRIORITY_HIGH) { page ->
+                    if (answered) return@request
+                    answered = true
+                    handler.removeCallbacks(watchdog)
+                    val built = page?.let { albumFrom(it) }
+                    deliver(url, if (built != null && built.items.isNotEmpty()) built else null)
+                }
+            }
+        }
+    }
+
+    /** Re-reads an album that came from disk cache, without blocking the screen. */
+    private fun refreshInBackground(url: String) {
+        if (!prefetching.add(url)) return
+        val referer = feedUrl
+        resolver.execute {
+            val fetched = try {
+                AlbumFetcher.fetch(url, referer)
+            } catch (error: Throwable) {
+                null
+            }
+            handler.post {
+                prefetching.remove(url)
+                if (fetched == null) return@post
+                val payload = payloadFrom(url, fetched)
+                if (payload.items.isEmpty()) return@post
+                val previous = albums[url]
+                albums[url] = payload
+                albums[payload.pageUrl] = payload
+                AlbumCache.write(payload)
+                if (previous == null || previous.items.size != payload.items.size) notifyAlbum(url)
+            }
+        }
+    }
+
+    private fun deliver(url: String, payload: AlbumPayload?) {
+        if (payload != null) {
+            albums[url] = payload
+            albums[payload.pageUrl] = payload
+            AlbumCache.write(payload)
+            prefetchImages(payload.items, 30, payload.pageUrl)
+        }
+        val callbacks = waiting.remove(url) ?: mutableListOf()
+        for (entry in callbacks) entry(payload)
+        if (payload != null) startResolving(url, payload)
+    }
+
+    private fun payloadFrom(url: String, fetched: AlbumFetcher.Fetched): AlbumPayload {
+        val items = ArrayList<MediaItem>(fetched.links.size + fetched.media.size)
+        val files = fetched.media
+        // Keep the gallery record around: if an item page cannot be read, this is the
+        // file that album itself declared, so downloads still get full-size media.
+        galleryFiles[url] = files.map { it.url }
+        for ((index, link) in fetched.links.withIndex()) {
+            // The album's own gallery record already lists the files: use it when the
+            // grid only carries a link, so downloads work even if a page is unreadable.
+            val file = files.getOrNull(index)?.url
+            val poster = link.thumb ?: if (link.kind == KIND_IMAGE) file else null
+            items.add(
+                MediaItem(
+                    url = link.thumb ?: link.page,
+                    kind = link.kind,
+                    poster = poster,
+                    page = link.page,
+                    title = link.title,
+                    provisional = true
+                )
+            )
+        }
+        if (items.isEmpty()) {
+            items.addAll(fetched.media)
+        }
+        return AlbumPayload(
+            title = fetched.title.ifBlank { "HotPic album" },
+            pageUrl = url,
+            items = items,
+            details = fetched.details
+        )
+    }
+
+    /** Count of resolved item pages, e.g. 12 to 60, while an album is being read. */
+    fun loadProgress(url: String): Pair<Int, Int>? = progress[url]
+
+    /** Plain-text description of one cached album, for the album probe. */
+    fun describe(url: String): String {
+        val payload = albums[url] ?: return "album not cached\n"
+        val text = StringBuilder()
+        text.append("items: ").append(payload.items.size)
+        text.append(", with thumb: ").append(payload.items.count { it.poster != null })
+        text.append(", provisional: ").append(payload.items.count { it.provisional }).append('\n')
+        progress[url]?.let { text.append("resolving: ").append(it.first).append('/').append(it.second).append('\n') }
+        for (item in payload.items.take(8)) {
+            text.append("  ").append(item.kind).append(' ')
+                .append(if (item.provisional) "page" else "file")
+                .append(" poster=").append(item.poster != null)
+                .append(' ').append(item.url.takeLast(46)).append('\n')
+        }
+        return text.toString()
+    }
+
+    fun addAlbumListener(listener: (String) -> Unit) {
+        albumListeners.add(listener)
+    }
+
+    fun removeAlbumListener(listener: (String) -> Unit) {
+        albumListeners.remove(listener)
+    }
+
+    private fun startResolving(url: String, payload: AlbumPayload) {
+        if (resolved.contains(url) || resolving.contains(url)) return
+        val targets = payload.items
+            .filter { item ->
+                item.page != null && (item.provisional || (item.kind == KIND_VIDEO && item.poster == null))
+            }
+            .take(MAX_ITEMS_TO_RESOLVE)
+        if (targets.isEmpty()) {
+            resolved.add(url)
+            return
+        }
+        resolving.add(url)
+        progress[url] = 0 to targets.size
+        val total = targets.size
+        val done = AtomicInteger(0)
+        val found = ConcurrentHashMap<String, MediaItem>()
+        for (target in targets) {
+            val pageUrl = target.page ?: continue
+            resolver.execute {
+                // A parsing fault on one page must never take the app down.
+                val item = try {
+                    ItemResolver.resolve(pageUrl, url)
+                } catch (error: Throwable) {
+                    ResolveLog.note(pageUrl, "crash: ${error.javaClass.simpleName}")
+                    null
+                }
+                if (item != null) found[pageUrl] = item
+                val count = done.incrementAndGet()
+                handler.post {
+                    try {
+                        progress[url] = count to total
+                        if (count == total || count % 6 == 0) notifyAlbum(url)
+                        if (count >= total) finishResolving(url, found)
+                    } catch (error: Throwable) {
+                        CrashGuard.note("album-update-${error.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun finishResolving(url: String, found: Map<String, MediaItem>) {
+        resolving.remove(url)
+        resolved.add(url)
+        progress.remove(url)
+        merge(url, found)
+        startEngineVideoPass(url)
+    }
+
+    private fun merge(url: String, found: Map<String, MediaItem>) {
+        val current = albums[url] ?: return
+        val files = galleryFiles[url].orEmpty()
+        val updated = current.items.mapIndexed { index, item ->
+            val hit = item.page?.let { found[it] }
+            if (hit != null) {
+                return@mapIndexed item.copy(
+                    url = hit.url,
+                    kind = hit.kind,
+                    poster = item.poster ?: hit.poster,
+                    provisional = false
+                )
+            }
+            // Fall back to the file the album's own gallery record listed.
+            val file = files.getOrNull(index)
+            if (item.provisional && file != null && detectMediaKind(file) == item.kind) {
+                item.copy(url = file, provisional = false)
+            } else {
+                item
+            }
+        }
+        val payload = current.copy(items = updated)
+        albums[url] = payload
+        albums[payload.pageUrl] = payload
+        AlbumCache.write(payload)
+        notifyAlbum(url)
+        prefetchImages(updated, 12, url)
+    }
+
+    /**
+     * Video pages build the file URL in script, so no static scan can see it. The
+     * hidden engine makes the same requests a browser would, and every media request
+     * it performs is captured - that is the last reliable way to get a video file.
+     */
+    private fun startEngineVideoPass(url: String) {
+        val engine = engine ?: return
+        val current = albums[url] ?: return
+        val pending = current.items
+            .filter { it.provisional && it.page != null }
+            .take(MAX_ENGINE_RESOLVE)
+        if (pending.isEmpty()) return
+        val found = ConcurrentHashMap<String, MediaItem>()
+        val queue = ArrayDeque(pending)
+        CrashGuard.note("video-pass-${pending.size}")
+
+        fun step() {
+            val item = queue.removeFirstOrNull()
+            if (item == null) {
+                if (found.isNotEmpty()) merge(url, found)
+                return
+            }
+            val page = item.page
+            if (page == null) {
+                step()
+                return
+            }
+            engine.request(page, 0, SiteEngine.PRIORITY_HIGH) { result ->
+                val media = result?.media.orEmpty()
+                val hit = media.firstOrNull { it.isVideo } ?: media.firstOrNull()
+                if (hit != null) found[page] = hit
+                handler.postDelayed({ step() }, 120)
+            }
+        }
+        step()
+    }
+
+    private fun notifyAlbum(url: String) {
+        for (listener in albumListeners) {
+            try {
+                listener(url)
+            } catch (error: Throwable) {
+                // A screen may be gone; ignore it.
+            }
+        }
+    }
+
+    private fun albumFrom(page: SiteEngine.Page): AlbumPayload {
+        val items = ArrayList<MediaItem>(page.items.size + page.media.size)
+        if (page.items.isNotEmpty()) {
+            for (link in page.items) {
+                val thumb = link.thumb
+                items.add(
+                    MediaItem(
+                        url = thumb ?: link.page,
+                        kind = link.kind,
+                        poster = thumb,
+                        page = link.page,
+                        title = link.title,
+                        provisional = true
+                    )
+                )
+            }
+        } else {
+            items.addAll(page.media)
+        }
+        return AlbumPayload(
+            title = page.title.ifBlank { "HotPic album" },
+            pageUrl = page.url,
+            items = items
+        )
+    }
+
+    /** Quietly loads albums that the user is likely to swipe to next. */
+    fun prefetch(urls: List<String>) {
+        val engine = engine ?: return
+        for (url in urls) {
+            if (url.isBlank() || !Trust.isSiteUrl(url)) continue
+            if (albums.containsKey(url)) continue
+            if (!prefetching.add(url)) continue
+            engine.request(url, 0, SiteEngine.PRIORITY_LOW) { page ->
+                prefetching.remove(url)
+                val payload = page?.let { albumFrom(it) } ?: return@request
+                if (payload.items.isEmpty()) return@request
+                albums[url] = payload
+                albums[payload.pageUrl] = payload
+                prefetchImages(payload.items, 6, payload.pageUrl)
+            }
+        }
+    }
+
+    fun prefetchAround(index: Int) {
+        if (feed.isEmpty()) return
+        val urls = ArrayList<String>(3)
+        if (index > 0) urls.add(feed[index - 1].url)
+        if (index + 1 < feed.size) urls.add(feed[index + 1].url)
+        if (index + 2 < feed.size) urls.add(feed[index + 2].url)
+        prefetch(urls)
+    }
+
+    private fun prefetchNeighbours(url: String) {
+        val index = feed.indexOfFirst { it.url == url }
+        if (index >= 0) prefetchAround(index)
+    }
+
+    /** Warms Coil's cache so a grid appears without a spinner. */
+    fun prefetchImages(items: List<MediaItem>, limit: Int = 12, referer: String = Trust.HOME_URL) {
+        val count = limit.coerceAtMost(items.size)
+        for (index in 0 until count) {
+            val item = items[index]
+            val data = item.thumbUrl() ?: item.url
+            if (!Trust.isMediaUrl(data)) continue
+            // Same loader, same cache the grid paints from.
+            Thumbs.prefetch(data, referer)
+        }
+    }
+
+    fun backToTop(): Boolean {
+        if (feed.isEmpty()) {
+            loadFeed(true) { _, _ -> }
+            return true
+        }
+        val engine = engine ?: return false
+        engine.request(feedUrl, 0, SiteEngine.PRIORITY_HIGH) { page ->
+            if (page != null && page.albums.isNotEmpty()) {
+                feed.clear()
+                merge(page.albums)
+            }
+        }
+        return true
+    }
+
+    private fun samePage(left: String, right: String): Boolean {
+        val a = Trust.parse(left)
+        val b = Trust.parse(right)
+        if (a?.host != b?.host) return false
+        return a?.path?.trimEnd('/') == b?.path?.trimEnd('/')
+    }
+
+    /** Releases engine resources when the app goes away. */
+    fun shutdown() {
+        handler.removeCallbacksAndMessages(null)
+        engine?.destroy()
+        engine = null
+        waiting.clear()
+        prefetching.clear()
+        albums.clear()
+        feed.clear()
+    }
+}

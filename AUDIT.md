@@ -1,0 +1,91 @@
+# Audit — HotPic Browser 1.5.1
+
+Written after the 1.5.0 release: a pass over every file changed since 1.3.1, plus the
+video path end to end, the caches, the settings screen and the release pipeline.
+Items marked **fixed** are in 1.5.1.
+
+## What was examined
+
+| Area | Files |
+| --- | --- |
+| Video playback | `ReaderActivity`, `item_reader_video.xml`, `MediaCache`, `VideoLog` |
+| Caches | `DiskCache`, `MediaCache`, `Thumbs`, `Settings`, `AlbumCache` |
+| Settings screen | `SettingsActivity`, `activity_settings.xml`, `AndroidManifest.xml` |
+| Search | `SiteEngine` (`search`, `submitSearch`, `SEARCH_SCRIPT`), `Repository.trySiteSearch` |
+| Structure | `HomeActivity` (chips, feed title), `BrowseActivity`, `activity_home.xml` |
+| Downloads | `DownloadService.transfer`, `DownloadFlow`, `DownloadStore` |
+| Release | `.github/workflows/android.yml`, `BUILD_VERSION.txt`, README |
+
+## Findings
+
+### Fixed in 1.5.1
+
+1. **Settings screen scrolled but could not reach its last rows.** The `ScrollView` was
+   `match_parent` under a header, so it was laid out full-height and the bottom of the
+   page fell off screen. Now `0dp` + `layout_weight="1"`. *(found in audit, shipped fix)*
+2. **"Clear picture cache" left the decoded bitmaps in memory**, so the grid kept showing
+   pictures that were no longer on disk. The clear now also drops the in-memory LRU.
+3. **Changing the picture limit did not apply until the next write.** Trimming is
+   throttled to avoid listing 40k files on every thumbnail; the settings screen now
+   forces one trim when the ceiling changes.
+4. **Changing the video limit closed the cache even if a video was playing** (possible
+   with picture-in-picture). Playback now holds a use-count, and a close requested while
+   in use is deferred to the last release.
+5. **File-count ceiling (24 000) capped the cache below its byte budget.** A 1.5 GB
+   picture cache needs ~50k small files, so the byte limit never applied. Raised to
+   40 000; the byte ceiling is now the one that decides.
+6. **A failing video cache could take playback down with it.** Player errors caused by
+   the cache now disable it for the session and play straight from the network.
+7. **No record of what a failed video actually did.** `VideoLog` now stores the last 14
+   playback attempts — URL, every supported video track's MIME/codec/resolution, whether
+   a first frame rendered, and decoder path — and the Diagnostics dialog prints it under
+   `== video ==`. A screenshot of that dialog is enough to identify a codec problem
+   without a debugger.
+
+### Already correct (checked, no change)
+
+- **No `!!` anywhere** in the app sources; the last ones went in 1.4.0.
+- **Receiver registration** in `AlbumPagerActivity` uses `ContextCompat.registerReceiver`
+  with `RECEIVER_NOT_EXPORTED` — required on Android 14+.
+- **Engine callbacks** are wrapped in `try/catch` and `pump()` always runs, so one
+  throwing page cannot stall the queue.
+- **Download retries** try the original host, the original variant and the CDN variant,
+  refuse stream manifests and treat a 0-byte body as a failure.
+- **Every layout** has explicit `layout_width`/`layout_height` (CI check, 15 layouts).
+- **Version name/code** are baked from `BUILD_VERSION.txt`, the APK badging is verified in
+  CI, and every build is signed with the same sideload key so it installs as an update.
+
+### Added in 1.5.2
+
+The reserve item from the 1.5.1 audit: **hand the clip to another app properly.**
+ExoPlayer's decoder set is the app's; the system player's is not. The reader's panel now
+downloads the media with the correct `Referer` into `cacheDir/clips` and opens it through
+a `FileProvider` content URI (with `FLAG_GRANT_READ_URI_PERMISSION`), instead of passing a
+remote link the media host would refuse. Progress is shown on the panel itself, a failed
+fetch falls back to the remote link, and the clips directory is cleared with the video
+cache.
+
+### Open — needs the phone
+
+1. **Does a video from `/album/FjyZsjRlbW1Bf` now show a picture?** Three paths exist:
+   surface attach (fixed in 1.5.0), automatic software-decoder retry, and the
+   "can't decode / another app" panel. Which one you end up in tells us the cause:
+   - picture appears → surface was the bug;
+   - picture appears after a second or two with "No picture — trying software decoding"
+     → the hardware decoder was the bug;
+   - the panel appears → the file's video track cannot be decoded on that phone at all,
+     and `== video ==` in Diagnostics names the codec.
+2. **Search relevance** — the query is now typed into the site's own box, so the results
+   should match what the site shows. Whether the site's search is any good is a separate
+   question; a query that returns nothing on the site will return nothing here.
+3. **Cache behaviour on a full-ish phone** — 1.5 GB + 2 GB is a lot on a 32 GB device;
+   both limits are adjustable and the system may still reclaim `cacheDir`.
+
+### Known limitations
+
+- `MediaCache` stays open for the life of the process; closing it is only needed when the
+  size limit changes, which is exactly the case handled above.
+- Album descriptions and pictures share one disk directory, so clearing the picture cache
+  also drops the cached album listings (they are re-read on the next open).
+- The site's own search page is a guess if the navigation does not advertise one
+  (`/search`); the older URL candidates remain as fallback.

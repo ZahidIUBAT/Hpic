@@ -1,0 +1,331 @@
+name: Build HotPic Browser APK
+
+# Builds the Android app on every push/PR, publishes signed APKs plus a versioned
+# source archive as run artifacts, and attaches everything to a GitHub Release
+# when a v* tag is pushed.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'hotpic-browser-android/**'
+      - 'tools/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Version name override (default: BUILD_VERSION.txt or tag)'
+        required: false
+        type: string
+      version_code:
+        description: 'Version code override (default: BUILD_VERSION.txt)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PROJECT_DIR: hotpic-browser-android
+  GRADLE_VERSION: '8.9'
+
+jobs:
+  js-tests:
+    name: Extractor tests
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install jsdom and run the extractor suite
+        working-directory: tools/extractor-test
+        run: |
+          npm install --no-audit --no-fund
+          node run.js
+
+  build:
+    name: Assemble debug + release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      version_name: ${{ steps.version.outputs.version_name }}
+      version_code: ${{ steps.version.outputs.version_code }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check layout parameters
+        shell: bash
+        run: python3 tools/check-layouts.py
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_CODE: ${{ github.event.inputs.version_code }}
+        run: |
+          set -euo pipefail
+          file_version="$(sed -n '1{s/\r$//;p;}' "$PROJECT_DIR/BUILD_VERSION.txt" | xargs)"
+          file_code="$(sed -n '2{s/\r$//;p;}' "$PROJECT_DIR/BUILD_VERSION.txt" | xargs)"
+          version_name="${INPUT_NAME:-}"
+          if [[ -z "$version_name" && "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            version_name="${GITHUB_REF_NAME#v}"
+          fi
+          version_name="${version_name:-$file_version}"
+          version_code="${INPUT_CODE:-$file_code}"
+          [[ "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Bad version name '$version_name'"; exit 1; }
+          [[ "$version_code" =~ ^[0-9]+$ ]] || { echo "::error::Bad version code '$version_code'"; exit 1; }
+          {
+            echo "version_name=$version_name"
+            echo "version_code=$version_code"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### HotPic Browser $version_name ($version_code)"
+            echo ""
+            echo "| Input | Value |"
+            echo "|---|---|"
+            echo "| BUILD_VERSION.txt | \`$file_version / $file_code\` |"
+            echo "| Build version | \`$version_name / $version_code\` |"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          cache-read-only: false
+
+      - name: Locate the Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$sdk" ]]; then
+            echo "::error::No Android SDK at $sdk"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          ls "$sdk"
+          if [[ -d "$sdk/cmdline-tools/latest/bin" ]]; then
+            echo "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          elif [[ -d "$sdk/cmdline-tools/bin" ]]; then
+            echo "$sdk/cmdline-tools/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install platform and build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            echo "sdkmanager missing; installing command-line tools"
+            curl -fsSL -o /tmp/cmdline-tools.zip \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            mkdir -p "$sdk/cmdline-tools"
+            unzip -q /tmp/cmdline-tools.zip -d "$sdk/cmdline-tools"
+            rm -rf "$sdk/cmdline-tools/latest"
+            mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+            echo "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+            export PATH="$sdk/cmdline-tools/latest/bin:$PATH"
+          fi
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          echo "--- installed build-tools ---"
+          ls "$sdk/build-tools" || true
+          echo "ANDROID_HOME=$sdk"
+
+      - name: Prepare signing key
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.HOTPIC_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${KEYSTORE_BASE64:-}" ]]; then
+            keystore="$RUNNER_TEMP/hotpic-release.p12"
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+            echo "Using repository secret keystore."
+            {
+              echo "file=$keystore"
+              echo "password=${{ secrets.HOTPIC_KEYSTORE_PASSWORD }}"
+              echo "alias=${{ secrets.HOTPIC_KEY_ALIAS }}"
+              echo "key_password=${{ secrets.HOTPIC_KEY_PASSWORD }}"
+            } >> "$GITHUB_OUTPUT"
+          else
+            # Self-signed sideload key checked into the repository so that every
+            # CI build has the same signature and installs as an update.
+            echo "Using the bundled sideload signing key."
+            {
+              echo "file=$GITHUB_WORKSPACE/$PROJECT_DIR/signing/hotpic-ci-keystore.p12"
+              echo "password=hotpicci"
+              echo "alias=hotpic"
+              echo "key_password=hotpicci"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build debug and release APKs
+        working-directory: hotpic-browser-android
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          KEYSTORE_FILE: ${{ steps.signing.outputs.file }}
+          KEYSTORE_PASSWORD: ${{ steps.signing.outputs.password }}
+          KEY_ALIAS: ${{ steps.signing.outputs.alias }}
+          KEY_PASSWORD: ${{ steps.signing.outputs.key_password }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/gradle.log"
+          set +e
+          gradle --no-daemon --stacktrace --console=plain \
+            -PappVersionName="$VERSION_NAME" \
+            -PappVersionCode="$VERSION_CODE" \
+            -PhotpicKeystoreFile="$KEYSTORE_FILE" \
+            -PhotpicKeystorePassword="$KEYSTORE_PASSWORD" \
+            -PhotpicKeyAlias="$KEY_ALIAS" \
+            -PhotpicKeyPassword="$KEY_PASSWORD" \
+            assembleDebug assembleRelease 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [[ "$status" -ne 0 ]]; then
+            # Logs are not always reachable from outside CI; surface the tail as an
+            # annotation so the failure is visible in the PR checks UI and API.
+            {
+              echo "== compiler errors =="
+              grep -E '^e: |error:|Error:|error\[|Execution failed for task' "$log" | head -50
+              echo "== what went wrong =="
+              awk '/What went wrong/{flag=1} flag{print} /^\* Try:/{flag=0}' "$log" | head -40
+            } | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' > "$RUNNER_TEMP/tail.txt"
+            echo "::error::Gradle exited with $status%0A$(cat "$RUNNER_TEMP/tail.txt")"
+            exit "$status"
+          fi
+
+      - name: Verify, rename and checksum
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          aapt="$(find "$ANDROID_HOME/build-tools" -mindepth 2 -maxdepth 2 -name aapt -type f | sort -V | tail -1)"
+          signer="$(find "$ANDROID_HOME/build-tools" -mindepth 2 -maxdepth 2 -name apksigner -type f | sort -V | tail -1)"
+          release_apk="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+          debug_apk="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          for candidate in "$release_apk" "$debug_apk"; do
+            test -f "$candidate" || { echo "::error::Missing $candidate"; exit 1; }
+          done
+          cp "$release_apk" "dist/HotPicBrowser-${VERSION_NAME}-release.apk"
+          cp "$debug_apk" "dist/HotPicBrowser-${VERSION_NAME}-debug.apk"
+          for apk in dist/*.apk; do
+            echo "--- $apk"
+            "$aapt" dump badging "$apk" | head -1
+            "$signer" verify --print-certs "$apk" | head -4
+            grep -q "versionName='${VERSION_NAME}" <("$aapt" dump badging "$apk") || {
+              echo "::error::Version mismatch in $apk"; exit 1; }
+            grep -q "versionCode='${VERSION_CODE}'" <("$aapt" dump badging "$apk") || {
+              echo "::error::Version code mismatch in $apk"; exit 1; }
+          done
+          (cd dist && sha256sum ./*.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          {
+            echo ""
+            echo "### Artifacts"
+            echo ""
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package versioned source archive
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          archive="dist/HotPicBrowser-v${VERSION_NAME}-Source.zip"
+          zip -rq "$archive" "$PROJECT_DIR" \
+            -x "$PROJECT_DIR/build/*" "$PROJECT_DIR/app/build/*" \
+               "$PROJECT_DIR/.gradle/*" "*.apk" "*.p12"
+          unzip -l "$archive" | tail -3
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotpic-apks-${{ steps.version.outputs.version_name }}
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload source archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotpic-source-${{ steps.version.outputs.version_name }}
+          path: dist/HotPicBrowser-v*-Source.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -la dist
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "HotPic Browser $VERSION_NAME"
+            echo
+            echo "- Native album gallery with photo and video filters"
+            echo "- Full album, photos-only and videos-only ZIP downloads (six connections, HTTP range video downloads)"
+            echo "- Built-in Media3 player for MP4, WebM, HLS and DASH"
+            echo "- Document-start pop-up, ad and tracker blocking with browsing locked to HotPic domains"
+            echo "- Signed with the repository sideload key so APKs update in place"
+            echo
+            echo "Install HotPicBrowser-$VERSION_NAME-release.apk. Android will ask you to allow installs from this source."
+          } > "$notes"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "HotPic Browser $VERSION_NAME" --notes-file "$notes"
+          fi

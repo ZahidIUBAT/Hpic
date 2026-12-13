@@ -1,0 +1,12 @@
+{
+  "name": "hotpic-extractor-test",
+  "version": "1.0.0",
+  "private": true,
+  "description": "jsdom smoke test for the HotPic Browser album extractor",
+  "scripts": {
+    "test": "node run.js"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.3"
+  }
+}
