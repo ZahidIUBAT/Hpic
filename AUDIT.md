@@ -128,6 +128,74 @@ and persists. Ad blocking runs there too.
 Also: the search button moved into the top bar, and saving an access token now re-runs
 the update check instead of leaving the old error on screen.
 
+### Changed in 1.11.0 — real paging, a shorter menu, an app lock
+
+**Paging was the bug behind "only the first page".** The loader read page one over HTTP,
+but "load more" still went to the hidden WebView and scrolled it, which a server-rendered
+list never answers. Now `FeedFetcher` reads the site's own next-page link (`rel=next`, a
+pager link, or the next number in the pager) and each "load more" is a page request; the
+numbered guesses (`?page=N`, `/page/N`, `/page/N/`) are the fallback. Sections page the
+same way and their page is merged into the cached copy instead of replacing it, so the
+grid keeps growing. Scrolling still falls back to the engine for lists that really are
+loaded by script.
+
+**The menu is short and has icons.** Search, bookmarks, downloads and refresh already have
+buttons, so they left the menu. What is left is: Categories, Site, Shield & filters,
+Sign in, App lock, Settings, Diagnostics, About — drawn as icon + label + one-line note
+instead of a wall of plain text.
+
+**The bookmark is now a button on the home screen**, left of search, and opens the saved
+albums directly.
+
+**App lock.** Optional fingerprint / face / PIN check, off by default, in Settings →
+Privacy and in the menu. It arms when the whole app leaves the foreground — not when
+moving between its own screens — and a dismissed prompt closes the app rather than showing
+the grid.
+
+**Downloads** asked "start?" and then asked files-or-ZIP, which read as if the archive
+option did not exist. One question with two answers now; the album menu also carries
+"Download this album…".
+
+### Audit — 1.11.0
+
+Fixed while auditing this build:
+
+1. `Repository.remember()` read `sections[working]!!` right after writing it. Replaced with
+   a local value: a non-null assertion in the section path is exactly how a future edit
+   becomes a crash report.
+2. Search had no time bound. Eight candidate addresses, each with a 12 s read timeout,
+   could hold a search for over a minute on a bad network. The whole sweep now stops at
+   15 s and reports the addresses it tried.
+3. "Load more" had the same shape and now stops at the first page that returns albums,
+   with a 12 s budget for the guesses.
+4. `AppLock` asked for `BIOMETRIC_WEAK or DEVICE_CREDENTIAL`, a combination the library
+   only supports from API 30; on Android 8–10 that throws. Older phones now ask for the
+   sensor alone, with a Cancel button, and `authenticate()` is wrapped so an OEM that
+   claims support and then refuses cannot crash the app.
+5. The manifest had no `USE_BIOMETRIC` permission (nor `USE_FINGERPRINT` for API ≤ 28),
+   without which the system prompt fails with a `SecurityException`. Added.
+6. The album download button asked twice. One question, two answers.
+7. `HomeActivity` lost its unused `android.app.Activity` import after moving to
+   `FragmentActivity` (needed for the biometric prompt).
+
+Checked and left alone:
+
+* No `!!`, no `GlobalScope`, no network on the main thread; every new HTTP loop is
+  budgeted and runs on the resolver executor.
+* Receivers and album listeners are still unregistered in `onStop` / `onDestroy`; only
+  `HomeActivity` is exported, the download service is not, and it declares
+  `foregroundServiceType="dataSync"`.
+* ZIP entry names go through `sanitizeFileName` (no `/`, no `..`), each entry is fetched to
+  a temporary file first, temp files are deleted, and a failed archive discards its
+  pending MediaStore row.
+* Bookmarks are album addresses and titles only — no credentials, nothing personal.
+  The lock uses the system prompt exclusively; the app only learns yes or no.
+* `HomeActivity` declares `configChanges`, so rotating the phone does not recreate it and
+  cannot re-trigger the lock prompt.
+
+Still to be confirmed on the phone: which pager shape the site uses. The app follows the
+page's own next link first, so either spelling should page.
+
 ### Changed in 1.10.0 — search that answers, bookmarks, both download styles
 
 **Search.** The 1.9.0 order was still wrong: it asked the hidden WebView first and only

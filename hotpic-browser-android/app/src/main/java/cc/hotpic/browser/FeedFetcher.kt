@@ -23,7 +23,9 @@ object FeedFetcher {
         val title: String,
         val cards: List<AlbumCard>,
         val nav: Map<String, String>,
-        val tags: List<TagLink>
+        val tags: List<TagLink>,
+        /** The site's own "next page" link for this list, when it publishes one. */
+        val next: String? = null
     )
 
     private val ALBUM_PATH = Regex("^/album/[A-Za-z0-9_-]+/?$")
@@ -48,8 +50,66 @@ object FeedFetcher {
             title = titleOf(document),
             cards = cardsOf(document, url),
             nav = navOf(document),
-            tags = tagsOf(document)
+            tags = tagsOf(document),
+            next = nextOf(document, url)
         )
+    }
+
+    /**
+     * The next page of a list, in the order a browser would find it.
+     *
+     * The site renders its pager server-side, so the trustworthy answer is its own
+     * markup: `rel=next` first, then a pager link that says next, then any link whose
+     * address carries a page number higher than this one.
+     */
+    private fun nextOf(document: Document, pageUrl: String): String? {
+        val current = pageNumber(pageUrl) ?: 0
+        try {
+            document.selectFirst("a[rel=next], link[rel=next]")?.let { element ->
+                val href = element.absUrl("href").ifBlank { element.attr("href") }
+                if (Trust.isSiteUrl(href) && href != pageUrl) return href
+            }
+            for (selector in listOf(
+                "a.next", "a.next-page", ".pagination a", ".pager a", ".hp-pager a",
+                "li.next a", "a[aria-label~=(?i)next]"
+            )) {
+                for (element in document.select(selector)) {
+                    val text = element.text().trim().lowercase()
+                    val label = element.attr("aria-label").lowercase()
+                    val rel = element.attr("rel").lowercase()
+                    val href = element.absUrl("href").ifBlank { element.attr("href") }
+                    if (!Trust.isSiteUrl(href)) continue
+                    val isNext = text == "next" || text == "\u203a" || text == "\u00bb" ||
+                        text == ">" || label.contains("next") || rel == "next"
+                    if (!isNext) continue
+                    if (href != pageUrl) return href
+                }
+            }
+            // Last resort: the pager lists numbered links; take the next number up.
+            var best: String? = null
+            var bestNumber = current
+            for (element in document.select(".pagination a, .pager a, .hp-pager a, a[href*=\"page=\"], a[href*=\"/page/\"]")) {
+                val href = element.absUrl("href").ifBlank { element.attr("href") }
+                if (!Trust.isSiteUrl(href)) continue
+                val number = pageNumber(href) ?: continue
+                if (number <= current) continue
+                if (best == null || number < bestNumber) {
+                    best = href
+                    bestNumber = number
+                }
+            }
+            return best
+        } catch (error: Throwable) {
+            return null
+        }
+    }
+
+    /** The page number an address carries: `?page=2`, `/page/2`, `?paged=2`. */
+    private fun pageNumber(url: String): Int? {
+        val match = Regex("[?&](?:page|paged|p)=(\\d+)").find(url)
+            ?: Regex("/page/(\\d+)/?$").find(url)
+            ?: Regex("[?&]pageNum=(\\d+)").find(url)
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
 
     private fun titleOf(document: Document): String {

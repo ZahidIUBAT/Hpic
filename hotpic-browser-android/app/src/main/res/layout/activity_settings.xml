@@ -144,6 +144,33 @@
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="26dp"
+                android:text="Privacy"
+                android:textColor="@color/hp_accent"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <CheckBox
+                android:id="@+id/checkLock"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:buttonTint="@color/hp_accent"
+                android:text="Lock with fingerprint, face or PIN"
+                android:textColor="@color/hp_text"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/lockNote"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="@color/hp_text_faint"
+                android:textSize="11sp" />
+
             <CheckBox
                 android:id="@+id/checkSoftware"
                 android:layout_width="match_parent"

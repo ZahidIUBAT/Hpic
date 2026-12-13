@@ -24,6 +24,10 @@ object Repository {
     private const val SECTION_TTL_MS = 5L * 60L * 1000L
 
     private const val FEED_SCROLL_LIMIT = 8
+    /** How long one "load more" may spend guessing addresses before giving up. */
+    private const val PAGE_BUDGET_MS = 12_000L
+    /** The whole site-search sweep gets this long before it reports what it tried. */
+    private const val SEARCH_BUDGET_MS = 15_000L
     private const val ALBUM_CACHE_SIZE = 24
     private const val MAX_ITEMS_TO_RESOLVE = 400
     private const val ENGINE_FALLBACK_MS = 30000L
@@ -50,6 +54,13 @@ object Repository {
         private set
 
     private var feedScrolls = 0
+
+    /** Where the home list continues, and which page we are on. */
+    private var nextPageUrl: String? = null
+    private var pageNumber = 1
+
+    /** The same, per section: which page each open section is showing. */
+    private val sectionPages = HashMap<String, Int>()
     private var feedLoading = false
     private var feedError: String? = null
 
@@ -57,7 +68,9 @@ object Repository {
         val title: String,
         val cards: List<AlbumCard>,
         val nav: Map<String, String>,
-        val at: Long
+        val at: Long,
+        /** The site's own next-page link for this list, when it has one. */
+        val next: String? = null
     )
 
     /** Section pages already read, so tapping between categories is instant. */
@@ -257,6 +270,8 @@ object Repository {
                 handler.post {
                     if (fast != null && fast.cards.size >= 2) {
                         install(fast.cards, fast.title, fast.url, fast.nav, fast.tags)
+                        nextPageUrl = fast.next
+                        pageNumber = 1
                         feedLoading = false
                         feedError = null
                         Perf.record("feed-http", System.currentTimeMillis() - startedAt)
@@ -270,6 +285,8 @@ object Repository {
         }
 
         feedScrolls = (feedScrolls + 1).coerceAtMost(FEED_SCROLL_LIMIT)
+        // The engine path pages by scrolling; the HTTP next-page link does not apply.
+        nextPageUrl = null
         val onPage: (SiteEngine.Page?) -> Unit = { page ->
             feedLoading = false
             if (page == null) {
@@ -289,6 +306,72 @@ object Repository {
     }
 
     /** The old path, kept for pages that are rendered by script after all. */
+    /**
+     * The next page of the home list.
+     *
+     * The site publishes a pager, so "load more" is a page request, not a scroll: the
+     * link the page itself carries (`rel=next`, a pager link, or the next number in the
+     * pager) is fetched over plain HTTP and merged into the feed. Only when the site
+     * offers no pageable list at all does the engine's scrolling path get a turn, which
+     * keeps lazily-loaded lists working. Each page read is written to the structure
+     * cache, so a page visited once is never fetched twice.
+     */
+    fun loadMoreFeed(callback: (Boolean, String?) -> Unit) {
+        if (feedLoading) {
+            callback(false, null)
+            return
+        }
+        feedLoading = true
+        val candidates = LinkedHashSet<String>()
+        nextPageUrl?.let { candidates.add(it) }
+        val from = pageNumber + 1
+        for (number in from..(from + 2)) {
+            candidates.add("${Trust.HOME_URL}?page=$number")
+            candidates.add("${Trust.HOME_URL}page/$number")
+            candidates.add("${Trust.HOME_URL}page/$number/")
+        }
+        val referer = feedUrl.ifBlank { Trust.HOME_URL }
+        resolver.execute {
+            var found: FeedFetcher.Page? = null
+            val deadline = System.currentTimeMillis() + PAGE_BUDGET_MS
+            for (url in candidates) {
+                if (System.currentTimeMillis() > deadline) break
+                if (!Trust.isSiteUrl(url)) continue
+                val started = System.currentTimeMillis()
+                val page = try {
+                    FeedFetcher.fetch(url, referer)
+                } catch (error: Throwable) {
+                    null
+                }
+                if (page == null || page.cards.isEmpty()) continue
+                Perf.record("page-http", System.currentTimeMillis() - started)
+                found = page
+                break
+            }
+            val result = found
+            handler.post {
+                if (result == null) {
+                    feedLoading = false
+                    // No pager: the list is either complete or lazily loaded by script.
+                    loadFeed(false, callback)
+                    return@post
+                }
+                feedLoading = false
+                pageNumber += 1
+                nextPageUrl = result.next
+                val added = merge(result.cards)
+                if (added > 0) prefetchNewAlbums()
+                val url = result.url
+                val title = result.title
+                val cards = result.cards
+                val navLinks = result.nav
+                val tags = result.tags
+                resolver.execute { FeedStore.savePage(url, title, cards, navLinks, tags) }
+                callback(added > 0, if (added == 0) "No more albums." else null)
+            }
+        }
+    }
+
     private fun loadFeedFromEngine(engine: SiteEngine, callback: (Boolean, String?) -> Unit) {
         val startedAt = System.currentTimeMillis()
         engine.request(Trust.HOME_URL, 0, SiteEngine.PRIORITY_HIGH) { home ->
@@ -467,9 +550,15 @@ object Repository {
                 for (card in cards) found.putIfAbsent(card.url, card)
             }
 
-            // 2. Site search URLs — only if the tags did not already answer.
+            // 2. Site search URLs — only if the tags did not already answer. The whole
+            //    sweep is budgeted: a search must answer or fail, never hang.
             if (found.isEmpty()) {
+                val deadline = System.currentTimeMillis() + SEARCH_BUDGET_MS
                 for (url in searchCandidates(trimmed).take(8)) {
+                    if (System.currentTimeMillis() > deadline) {
+                        trace.add("stopped after ${SEARCH_BUDGET_MS / 1000}s")
+                        break
+                    }
                     val page = FeedFetcher.fetch(url, Trust.HOME_URL)
                     val cards = page?.cards.orEmpty()
                     trace.add("${url.substringAfter("hotpic.cc").ifBlank { url }} -> ${cards.size}")
@@ -780,6 +869,78 @@ object Repository {
         trySection(engine, url, sectionAlternates(url), 0, callback)
     }
 
+    /**
+     * The next page of the section that is on screen.
+     *
+     * A section pages exactly like the home list — the site's own next link when it
+     * publishes one, then the numbered guesses — but the result is merged into that
+     * section's cache so the copy on disk keeps growing instead of being replaced.
+     */
+    fun loadMoreSection(url: String, callback: (Boolean, String?) -> Unit) {
+        if (!Trust.isSiteUrl(url)) {
+            callback(false, "That is not a HotPic link.")
+            return
+        }
+        if (feedLoading) {
+            callback(false, null)
+            return
+        }
+        val section = sections[url] ?: run {
+            callback(false, "Open the section again to page it.")
+            return
+        }
+        feedLoading = true
+        CrashGuard.note("section-more")
+        val number = (sectionPages[url] ?: 1) + 1
+        val base = url.trimEnd('/')
+        val candidates = LinkedHashSet<String>()
+        section.next?.let { candidates.add(it) }
+        candidates.add("$base?page=$number")
+        candidates.add("$base/page/$number")
+        candidates.add("$base/page/$number/")
+        val referer = if (Trust.isSiteUrl(feedUrl)) feedUrl else Trust.HOME_URL
+        resolver.execute {
+            var found: FeedFetcher.Page? = null
+            val deadline = System.currentTimeMillis() + PAGE_BUDGET_MS
+            for (candidate in candidates) {
+                if (System.currentTimeMillis() > deadline) break
+                val page = try {
+                    FeedFetcher.fetch(candidate, referer)
+                } catch (error: Throwable) {
+                    null
+                }
+                if (page == null || page.cards.isEmpty()) continue
+                found = page
+                break
+            }
+            val result = found
+            handler.post {
+                feedLoading = false
+                if (result == null) {
+                    callback(false, "No more albums in this section.")
+                    return@post
+                }
+                sectionPages[url] = number
+                val current = sections[url] ?: section
+                val merged = LinkedHashMap<String, AlbumCard>()
+                for (card in current.cards) merged[card.url] = card
+                for (card in result.cards) if (!merged.containsKey(card.url)) merged[card.url] = card
+                sections[url] = Section(
+                    current.title,
+                    merged.values.toList(),
+                    current.nav,
+                    System.currentTimeMillis(),
+                    result.next
+                )
+                val added = merge(result.cards)
+                if (added > 0) prefetchNewAlbums()
+                val page = result
+                resolver.execute { FeedStore.savePage(page.url, page.title, page.cards, page.nav, page.tags) }
+                callback(added > 0, if (added == 0) "No more albums in this section." else null)
+            }
+        }
+    }
+
     private fun trySection(
         engine: SiteEngine,
         original: String,
@@ -806,7 +967,7 @@ object Repository {
                 if (fast != null && fast.cards.size >= 2) {
                     val title = fast.title.ifBlank { url.substringAfterLast('/') }
                     install(fast.cards, title, url, fast.nav, fast.tags)
-                    remember(original, url, fast.cards, fast.nav)
+                    remember(original, url, fast.cards, fast.nav, fast.next)
                     Perf.record("section-http", System.currentTimeMillis() - startedAt)
                     callback(true, null, url)
                 } else {
@@ -826,10 +987,17 @@ object Repository {
         }
     }
 
-    private fun remember(original: String, working: String, cards: List<AlbumCard>, nav: Map<String, String>) {
+    private fun remember(
+        original: String,
+        working: String,
+        cards: List<AlbumCard>,
+        nav: Map<String, String>,
+        next: String? = null
+    ) {
         val title = feedTitle
-        sections[working] = Section(title, cards.toList(), nav, System.currentTimeMillis())
-        if (original != working) sections[original] = sections[working]!!
+        val section = Section(title, cards.toList(), nav, System.currentTimeMillis(), next)
+        sections[working] = section
+        if (original != working) sections[original] = section
         sectionFailures.remove(original)
         deadSections.remove(original)
     }
