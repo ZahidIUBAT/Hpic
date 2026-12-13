@@ -91,6 +91,18 @@ fine-grained token can be pasted once (or the releases page opened for a manual 
 The drastic alternative is making the repository public, which removes the need for a
 token entirely.
 
+### Fixed in 1.6.2
+
+**A private repository's release asset cannot be downloaded from its web URL.** GitHub
+documentation and the upstream bug reports are consistent: for a private repository,
+`/releases/download/<tag>/<file>` answers 404 even with a valid token; the asset must be
+requested as `/repos/{owner}/{repo}/releases/assets/{id}` with
+`Accept: application/octet-stream`, which answers 302 to a short-lived signed URL — and
+that signed URL rejects a request carrying an `Authorization` header. 1.6.1 parsed the
+release but would have failed at that last step. 1.6.2 keeps the asset id, downloads
+through the API, and follows redirects by hand, dropping the header after the first hop.
+Public repositories still use the plain download URL.
+
 ### Open — needs the phone
 
 1. **Does a video from `/album/FjyZsjRlbW1Bf` now show a picture?** Three paths exist:
