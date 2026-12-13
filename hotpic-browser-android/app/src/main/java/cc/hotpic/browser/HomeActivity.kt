@@ -36,6 +36,9 @@ class HomeActivity : Activity() {
 
     private var loadingMore = false
     private var loadingFeed = false
+    /** An update waiting for the "install from this app" permission. */
+    private var pendingRelease: Updater.Release? = null
+    private var updateDialog: AlertDialog? = null
     /** Which section the feed is showing, so its chip can stay lit. */
     private var activeSection: String? = null
     private lateinit var feedTitleView: TextView
@@ -130,6 +133,7 @@ class HomeActivity : Activity() {
             loadFeed(refresh = true)
         }
         CrashGuard.note("ready")
+        autoCheckUpdates()
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -151,6 +155,11 @@ class HomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        val pending = pendingRelease
+        if (pending != null && Updater.canInstall(this)) {
+            pendingRelease = null
+            startUpdate(pending)
+        }
         if (!::feedView.isInitialized) return
         Repository.host(findViewById(R.id.engineHost))
         updateBlockChip()
@@ -162,6 +171,12 @@ class HomeActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        try {
+            updateDialog?.dismiss()
+        } catch (ignored: Throwable) {
+            // Already gone.
+        }
+        updateDialog = null
         if (::refresh.isInitialized) refresh.isRefreshing = false
         Repository.detach()
     }
@@ -332,6 +347,7 @@ class HomeActivity : Activity() {
             getString(R.string.shield_title),
             getString(R.string.refresh),
             "Storage & cache",
+            "Check for updates",
             getString(R.string.diagnostics),
             getString(R.string.about_title)
         )
@@ -348,8 +364,9 @@ class HomeActivity : Activity() {
                         loadFeed(refresh = true)
                     }
                     6 -> SettingsActivity.open(this)
-                    7 -> showDiagnostics()
-                    8 -> showAbout()
+                    7 -> checkUpdates()
+                    8 -> showDiagnostics()
+                    9 -> showAbout()
                 }
             }
             .show()
@@ -450,6 +467,113 @@ class HomeActivity : Activity() {
         if (resultCode != RESULT_OK) return
         val url = data?.getStringExtra(BrowseActivity.EXTRA_URL) ?: return
         openNav(url.substringAfter("hotpic.cc").trim('/').ifBlank { "Browse" }, url)
+    }
+
+    // ------------------------------------------------------------------ updates
+
+    private fun autoCheckUpdates() {
+        if (!Updater.shouldAutoCheck(this)) return
+        Updater.check(this) { release, _ ->
+            runOnUiThread {
+                if (release == null || isFinishing || isDestroyed) return@runOnUiThread
+                if (Updater.skipped(this) == release.tag) return@runOnUiThread
+                showUpdateDialog(release)
+            }
+        }
+    }
+
+    private fun checkUpdates() {
+        toast("Checking for updates…")
+        Updater.check(this) { release, problem ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (release != null) {
+                    showUpdateDialog(release)
+                } else {
+                    toast(problem ?: "You're on the newest build (${Updater.currentVersion()})")
+                }
+            }
+        }
+    }
+
+    private fun showUpdateDialog(release: Updater.Release) {
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Update ${release.version} available")
+            .setMessage(
+                "This build: ${Updater.currentVersion()}\n\n" +
+                    release.notes.ifBlank { "A newer build is published on GitHub." }
+            )
+            .setPositiveButton("Download & install") { _, _ -> startUpdate(release) }
+            .setNeutralButton("Later", null)
+            .setNegativeButton("Skip this version") { _, _ -> Updater.skip(this, release.tag) }
+            .show()
+    }
+
+    private fun startUpdate(release: Updater.Release) {
+        if (!Updater.canInstall(this)) {
+            pendingRelease = release
+            toast("Allow installs from HotPic, then come back")
+            Updater.askForInstallPermission(this)
+            return
+        }
+        val label = TextView(this)
+        label.setTextColor(getColor(R.color.hp_text))
+        label.textSize = 13f
+        label.text = "Downloading…"
+        val pad = dp(20)
+        label.setPadding(pad, dp(10), pad, 0)
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        bar.max = 100
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.addView(
+            bar,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(6))
+        )
+        box.addView(label)
+        val dialog = AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Updating to ${release.version}")
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        dialog.show()
+        updateDialog = dialog
+
+        Updater.download(
+            context = this,
+            release = release,
+            progress = { written, total ->
+                runOnUiThread {
+                    if (isFinishing) return@runOnUiThread
+                    label.text = Updater.sizeLabel(written, total)
+                    if (total > 0) bar.progress = (written * 100 / total).toInt().coerceIn(0, 100)
+                }
+            },
+            done = { file ->
+                runOnUiThread {
+                    if (!isFinishing) {
+                        try {
+                            dialog.dismiss()
+                        } catch (ignored: Throwable) {
+                            // Already gone.
+                        }
+                        Updater.install(this, file)
+                    }
+                }
+            },
+            fail = { message ->
+                runOnUiThread {
+                    if (isFinishing) return@runOnUiThread
+                    try {
+                        dialog.dismiss()
+                    } catch (ignored: Throwable) {
+                        // Already gone.
+                    }
+                    toast("Update failed: $message")
+                }
+            }
+        )
     }
 
     private fun showDiagnostics() {

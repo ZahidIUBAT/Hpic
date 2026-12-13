@@ -17,6 +17,7 @@ object Settings {
     private const val KEY_VIDEO_MB = "cache_video_mb"
     private const val KEY_SOFTWARE_VIDEO = "video_software"
     private const val KEY_PRELOAD = "preload_albums"
+    private const val KEY_AUTO_UPDATE = "auto_update"
 
     /** Picture bytes on disk: thumbnails and the full-size pictures already opened. */
     private val IMAGE_STEPS = intArrayOf(300, 750, 1500, 3000, 6000)
@@ -55,6 +56,13 @@ object Settings {
         get() = prefs()?.getBoolean(KEY_SOFTWARE_VIDEO, false) ?: false
         set(value) {
             prefs()?.edit()?.putBoolean(KEY_SOFTWARE_VIDEO, value)?.apply()
+        }
+
+    /** Look for a new release in the background (at most every few hours). */
+    var autoUpdate: Boolean
+        get() = prefs()?.getBoolean(KEY_AUTO_UPDATE, true) ?: true
+        set(value) {
+            prefs()?.edit()?.putBoolean(KEY_AUTO_UPDATE, value)?.apply()
         }
 
     /** Read the next few albums before the user gets to them. */

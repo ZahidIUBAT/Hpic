@@ -91,6 +91,16 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * Covers, the first three albums and their thumbnails are preloaded in the background,
   and each page of scrolled-in albums is read ahead as the feed grows.
 
+### Updates
+* **The app updates itself.** It asks GitHub for the newest release (at most every few
+  hours), compares it with the installed build and, when something is newer, offers the
+  new APK with its release notes. One tap downloads and hands it to the installer.
+* Android asks once for permission to install from HotPic; after that an update is
+  "Download & install" and then the system's own confirm button. Nothing in the app is
+  wiped by an update — it is the same signing key every time.
+* **Later** hides the prompt, **Skip this version** stops that build from being offered
+  again. Both live in *Settings → Updates*, which also has **Check now**.
+
 ### Diagnostics
 * **Menu → Diagnostics** prints the cache sizes, the last image requests and, under
   `== video ==`, the last video attempts: URL, every video track's codec and resolution,
@@ -110,7 +120,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.5.2-release.apk` from
+1. Grab `HotPicBrowser-1.6.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
