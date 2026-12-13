@@ -128,6 +128,22 @@ and persists. Ad blocking runs there too.
 Also: the search button moved into the top bar, and saving an access token now re-runs
 the update check instead of leaving the old error on screen.
 
+### Changed in 1.8.0 — speed
+
+The honest summary of why the app felt slow: every list page went through the hidden
+WebView, which costs a navigation, a 650 ms settle and a script injection before the
+first card exists — while the pages themselves are plain server-rendered HTML.
+
+* `FeedFetcher` parses the home feed and section pages with Jsoup over HTTP; the engine
+  is now only the fallback for script-rendered pages (albums already worked this way via
+  `AlbumFetcher`).
+* `FeedStore` keeps the last feed on disk, so a cold start shows the grid immediately and
+  refreshes behind it — no spinner on launch.
+* Settle delay 650 → 420 ms, scroll step 420 → 300 ms, thumbnail threads 4 → 6, bitmap
+  cache 24 → 48 MB, section pages cached for 5 minutes.
+* `Perf` records the average time of each path and prints it in Diagnostics under
+  `== speed ==`, so the claim can be checked on the device instead of believed.
+
 ### Open — needs the phone
 
 1. **Does a video from `/album/FjyZsjRlbW1Bf` now show a picture?** Three paths exist:

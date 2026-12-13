@@ -126,9 +126,11 @@ class HomeActivity : Activity() {
         }
         handleIntent(intent)
         if (Repository.feed.isNotEmpty()) {
+            // Painted from the feed on disk; refresh quietly underneath it.
             adapter.submit(Repository.feed)
             hideStatus()
             buildNav()
+            loadFeed(refresh = true)
         } else {
             showStatus(getString(R.string.loading_feed), retry = false)
             loadFeed(refresh = true)
@@ -657,6 +659,8 @@ class HomeActivity : Activity() {
             append("Software video decoding: ${Settings.softwareVideo}\n")
             append("\n== images ==\n")
             append(ImageLog.summary())
+            append("\n== speed ==\n")
+            append(Perf.summary())
             append("\n== video ==\n")
             append(VideoLog.summary())
         }

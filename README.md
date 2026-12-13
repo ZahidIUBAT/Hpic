@@ -110,6 +110,21 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * **Later** hides the prompt, **Skip this version** stops that build from being offered
   again. Both live in *Settings → Updates*, which also has **Check now**.
 
+### Speed
+* **List pages are read over plain HTTP.** The home feed and every section page are
+  server-rendered, so `FeedFetcher` parses the HTML with Jsoup instead of driving the
+  WebView (no navigation, no settle delay, no script injection). Measured on the device
+  in Diagnostics as `feed-http` versus `feed-engine`; the engine remains the fallback for
+  pages that really are script-rendered.
+* **The last feed is on disk**, so a cold start paints the grid immediately and refreshes
+  underneath it. Same for album screens, which already came from `AlbumCache`.
+* **Sections are cached** (5 minutes) and answered in milliseconds the second time.
+* Thumbnails decode on six threads instead of four, with a 48 MB bitmap cache; the
+  engine's settle delay is 420 ms instead of 650 ms.
+* **Menu → Diagnostics → `== speed ==`** prints the moving average for each path
+  (`feed-http`, `feed-engine`, `section-cache`, `section-http`, `album-http`) with how
+  many times it ran, so "faster" is a number rather than an impression.
+
 ### Search, categories and tags
 * **Search button** sits next to Downloads in the top bar, not only in the menu.
 * A search types into the site's own box, waits for the results to render (including
@@ -149,7 +164,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.7.0-release.apk` from
+1. Grab `HotPicBrowser-1.8.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
