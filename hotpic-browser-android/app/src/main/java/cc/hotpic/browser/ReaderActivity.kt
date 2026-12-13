@@ -379,22 +379,24 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         handler.postDelayed(frameWatchdog, 3200L)
     }
 
-    private val frameWatchdog = Runnable {
-        val built = player ?: return@Runnable
-        if (!isVideoAt(index) || renderedFirstFrame) return@Runnable
-        if (!built.isPlaying) return@Runnable
-        if (built.playbackState != Player.STATE_READY) return@Runnable
+    private val frameWatchdog: Runnable = Runnable { checkPicture() }
+
+    private fun checkPicture() {
+        val built = player ?: return
+        if (!isVideoAt(index) || renderedFirstFrame) return
+        if (!built.isPlaying) return
+        if (built.playbackState != Player.STATE_READY) return
         // Only judge a clip that is really running; a slow start is not a failure.
         if (built.currentPosition < 900) {
             handler.postDelayed(frameWatchdog, 1400L)
-            return@Runnable
+            return
         }
         // Nothing to draw is a decode problem, not a missing surface: retry once with
         // the platform decoders, then say so instead of staying black and silent.
         if (!softwareRetried) {
             softwareRetried = true
             switchToSoftware()
-            return@Runnable
+            return
         }
         if (!sawVideoTrack) {
             showIssue("This file has no picture track — the site served it without video.")
