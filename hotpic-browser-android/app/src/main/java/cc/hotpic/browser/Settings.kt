@@ -18,6 +18,7 @@ object Settings {
     private const val KEY_SOFTWARE_VIDEO = "video_software"
     private const val KEY_PRELOAD = "preload_albums"
     private const val KEY_SEARCH_TEMPLATE = "search_template"
+    private const val KEY_APP_LOCK = "app_lock"
     private const val KEY_AUTO_UPDATE = "auto_update"
     private const val KEY_UPDATE_TOKEN = "update_token"
 
@@ -91,6 +92,13 @@ object Settings {
         get() = prefs()?.getString(KEY_SEARCH_TEMPLATE, null)
         set(value) {
             prefs()?.edit()?.putString(KEY_SEARCH_TEMPLATE, value)?.apply()
+        }
+
+    /** Ask for fingerprint, face or PIN when the app comes back. Off unless asked. */
+    var appLock: Boolean
+        get() = prefs()?.getBoolean(KEY_APP_LOCK, false) ?: false
+        set(value) {
+            prefs()?.edit()?.putBoolean(KEY_APP_LOCK, value)?.apply()
         }
 
     /** Read the next few albums before the user gets to them. */

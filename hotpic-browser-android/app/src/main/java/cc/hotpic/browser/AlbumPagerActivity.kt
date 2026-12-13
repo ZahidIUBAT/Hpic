@@ -227,6 +227,7 @@ class AlbumPagerActivity : Activity() {
         val card = feed.getOrNull(current) ?: return
         val options = arrayOf(
             if (Bookmarks.has(card.url)) "Remove bookmark" else "Bookmark this album",
+            "Download this album…",
             "Copy album link",
             "Open album page in browser",
             "Save the cover",
@@ -239,15 +240,16 @@ class AlbumPagerActivity : Activity() {
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> toggleBookmark()
-                    1 -> copy(card.url)
-                    2 -> openBrowser(card.url)
-                    3 -> saveCover(card)
-                    4 -> {
+                    1 -> adapter.holderAt(current)?.startDownload(FILTER_ALL)
+                    2 -> copy(card.url)
+                    3 -> openBrowser(card.url)
+                    4 -> saveCover(card)
+                    5 -> {
                         val holder = adapter.holderAt(current)
                         holder?.reload()
                     }
-                    5 -> showDetails(card)
-                    6 -> diagnose(card.url)
+                    6 -> showDetails(card)
+                    7 -> diagnose(card.url)
                 }
             }
             .show()
@@ -281,29 +283,19 @@ class AlbumPagerActivity : Activity() {
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 
-    /** Both download styles, chosen per album: separate files, or one archive. */
+    /**
+     * Saves the given files as separate files.
+     *
+     * The two-style choice belongs to the album download buttons (see
+     * [startDownload]); this is the plain path used for a single item, a cover, or a
+     * file picked in the reader.
+     */
     internal fun download(title: String, pageUrl: String, items: List<MediaItem>) {
         if (items.isEmpty()) {
             toast("Nothing to download here")
             return
         }
-        if (items.size == 1) {
-            // One file needs no decision: an archive of one file helps nobody.
-            DownloadFlow.start(this, title, pageUrl, items)
-            return
-        }
-        val count = items.size
-        val options = arrayOf(
-            "Separate files — $count file${if (count == 1) "" else "s"} in a folder",
-            "One ZIP — a single $title.zip"
-        )
-        AlertDialog.Builder(this, R.style.HotPicDialog)
-            .setTitle("Download")
-            .setItems(options) { _, which ->
-                DownloadFlow.start(this, title, pageUrl, items, zip = which == 1)
-            }
-            .setNegativeButton(R.string.close, null)
-            .show()
+        DownloadFlow.start(this, title, pageUrl, items)
     }
 
     internal fun openItemPage(item: MediaItem, onDone: () -> Unit) {
@@ -593,7 +585,7 @@ class AlbumPagerActivity : Activity() {
         private fun albumUrl(): String =
             Repository.cached(card?.url)?.pageUrl ?: payload?.pageUrl ?: card?.url ?: Trust.HOME_URL
 
-        private fun startDownload(mode: Int) {
+        fun startDownload(mode: Int) {
             val items = Repository.cached(card?.url)?.items ?: payload?.items ?: emptyList()
             val selected = when (mode) {
                 FILTER_PHOTOS -> items.filter { !it.isVideo }
@@ -609,11 +601,23 @@ class AlbumPagerActivity : Activity() {
                 FILTER_VIDEOS -> "videos"
                 else -> "files"
             }
+            val title = albumTitle()
+            val pageUrl = albumUrl()
+            // One question, two honest answers. The old build asked "start?" here and
+            // then asked again, which looked like the ZIP option did not exist.
             AlertDialog.Builder(this@AlbumPagerActivity, R.style.HotPicDialog)
-                .setTitle("Download ${selected.size} $label?")
-                .setMessage("Saved to Download/HotPic/${albumTitle()}\nEach file downloads separately, in parallel.")
-                .setPositiveButton("Start") { _, _ ->
-                    download(albumTitle(), albumUrl(), selected)
+                .setTitle("Download ${selected.size} $label")
+                .setItems(
+                    arrayOf(
+                        "Separate files — one per ${if (mode == FILTER_VIDEOS) "video" else "$label"}",
+                        "One ZIP — ${title.take(40)}.zip"
+                    )
+                ) { _, which ->
+                    if (which == 1) {
+                        DownloadFlow.start(this@AlbumPagerActivity, title, pageUrl, selected, zip = true)
+                    } else {
+                        DownloadFlow.start(this@AlbumPagerActivity, title, pageUrl, selected)
+                    }
                 }
                 .setNegativeButton(R.string.close, null)
                 .show()

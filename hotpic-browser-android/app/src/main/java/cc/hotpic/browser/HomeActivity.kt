@@ -1,6 +1,5 @@
 package cc.hotpic.browser
 
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
@@ -11,6 +10,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.fragment.app.FragmentActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
@@ -21,7 +21,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
  * Nothing here is a web page — the hidden [SiteEngine] does the reading and
  * this screen only draws what it returns.
  */
-class HomeActivity : Activity() {
+class HomeActivity : FragmentActivity() {
 
     private lateinit var feedView: RecyclerView
     private lateinit var adapter: AlbumCardAdapter
@@ -41,6 +41,7 @@ class HomeActivity : Activity() {
     private var updateDialog: AlertDialog? = null
     /** Which section the feed is showing, so its chip can stay lit. */
     private var activeSection: String? = null
+    private var lockAsking = false
     private lateinit var feedTitleView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -106,6 +107,13 @@ class HomeActivity : Activity() {
 
         btnRetry.setOnClickListener { loadFeed(refresh = true) }
         findViewById<ImageView>(R.id.btnSearch).setOnClickListener { openSearch() }
+        findViewById<ImageView>(R.id.btnBookmarks).apply {
+            setOnClickListener { showBookmarks() }
+            setOnLongClickListener {
+                showBookmarks()
+                true
+            }
+        }
         findViewById<ImageView>(R.id.btnDownloads).setOnClickListener {
             startActivity(Intent(this, DownloadsActivity::class.java))
         }
@@ -158,6 +166,7 @@ class HomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        askForUnlock()
         val pending = pendingRelease
         if (pending != null && Updater.canInstall(this)) {
             pendingRelease = null
@@ -215,13 +224,21 @@ class HomeActivity : Activity() {
     private fun loadMore() {
         if (loadingMore || loadingFeed) return
         loadingMore = true
-        Repository.loadFeed(false) { ok, message ->
+        val done: (Boolean, String?) -> Unit = { ok, message ->
             loadingMore = false
             if (ok) {
                 adapter.submit(Repository.feed)
             } else if (message != null && message.startsWith("No more")) {
                 toast(message)
             }
+        }
+        // The grid on screen decides what "more" means: a section pages itself, the
+        // home list pages the site's front pages.
+        val section = activeSection
+        if (section != null) {
+            Repository.loadMoreSection(section, done)
+        } else {
+            Repository.loadMoreFeed(done)
         }
     }
 
@@ -361,42 +378,119 @@ class HomeActivity : Activity() {
         status.visibility = View.GONE
     }
 
+    private class MenuRow(
+        val icon: Int,
+        val label: String,
+        val note: String,
+        val action: () -> Unit
+    )
+
+    /**
+     * The menu is deliberately short: anything that already has a button of its own
+     * (search, bookmarks, downloads, refresh) is not repeated here.
+     */
     private fun showMenu() {
-        val options = arrayOf(
-            "Search",
-            "Categories",
-            "Bookmarks (${Bookmarks.count()})",
-            getString(R.string.downloads),
-            getString(R.string.browser_title),
-            getString(R.string.shield_title),
-            getString(R.string.refresh),
-            "Storage & cache",
-            "Check for updates",
-            "Sign in to the site",
-            getString(R.string.diagnostics),
-            getString(R.string.about_title)
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+
+        val rows = arrayListOf(
+            MenuRow(R.drawable.ic_folder, "Categories", "Every category the site publishes") { showCategories() },
+            MenuRow(R.drawable.ic_globe, "Site", "Read a page without the ads") {
+                startActivity(Intent(this, BrowserActivity::class.java))
+            },
+            MenuRow(R.drawable.ic_shield, "Shield & filters", "What is blocked, and where") { showShield() },
+            MenuRow(R.drawable.ic_account, "Sign in to the site", "Opens the site's own login") { signIn() },
+            MenuRow(
+                R.drawable.ic_lock,
+                "App lock",
+                if (Settings.appLock) "On — asks when you come back" else "Off"
+            ) { toggleAppLock() },
+            MenuRow(R.drawable.ic_gear, "Settings", "Storage, cache, updates") {
+                SettingsActivity.open(this)
+            },
+            MenuRow(R.drawable.ic_bug, "Diagnostics", "Caches, speed, last search") { showDiagnostics() },
+            MenuRow(R.drawable.ic_info, "About HotPic Browser", "Version ${Updater.currentVersion()}") { showAbout() }
         )
-        AlertDialog.Builder(this, R.style.HotPicDialog)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> openSearch()
-                    1 -> showCategories()
-                    2 -> showBookmarks()
-                    3 -> startActivity(Intent(this, DownloadsActivity::class.java))
-                    4 -> startActivity(Intent(this, BrowserActivity::class.java))
-                    5 -> showShield()
-                    6 -> {
-                        adapter.submit(emptyList())
-                        loadFeed(refresh = true)
-                    }
-                    7 -> SettingsActivity.open(this)
-                    8 -> checkUpdates()
-                    9 -> signIn()
-                    10 -> showDiagnostics()
-                    11 -> showAbout()
-                }
+
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val dialog = AlertDialog.Builder(this, R.style.HotPicDialog).setView(list).create()
+
+        for (row in rows) {
+            val line = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(20), dp(12), dp(20), dp(12))
+                isClickable = true
+                isFocusable = true
             }
-            .show()
+            val attrs = intArrayOf(android.R.attr.selectableItemBackground)
+            val typed = obtainStyledAttributes(attrs)
+            line.setBackgroundResource(typed.getResourceId(0, 0))
+            typed.recycle()
+
+            line.addView(ImageView(this).apply {
+                setImageResource(row.icon)
+                setColorFilter(getColor(R.color.hp_text_dim))
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(18)
+                }
+            })
+            line.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                addView(TextView(this@HomeActivity).apply {
+                    text = row.label
+                    setTextColor(getColor(R.color.hp_text))
+                    textSize = 15f
+                })
+                addView(TextView(this@HomeActivity).apply {
+                    text = row.note
+                    setTextColor(getColor(R.color.hp_text_faint))
+                    textSize = 11f
+                })
+            })
+            line.setOnClickListener {
+                dialog.dismiss()
+                row.action()
+            }
+            list.addView(line)
+        }
+        dialog.show()
+    }
+
+    /** The app lock, asked once per return to the app. */
+    private fun askForUnlock() {
+        if (lockAsking) return
+        if (!AppLock.shouldPrompt()) return
+        lockAsking = true
+        AppLock.request(
+            this,
+            onUnlocked = { lockAsking = false },
+            onDismissed = {
+                lockAsking = false
+                // No unlock, no app: going back must not leave the grid on screen.
+                finishAffinity()
+            }
+        )
+    }
+
+    /** Turns the fingerprint / face lock on or off, and says why it cannot work. */
+    private fun toggleAppLock() {
+        if (!Settings.appLock && !AppLock.canUse(this)) {
+            toast(AppLock.echo(this))
+            return
+        }
+        val on = !Settings.appLock
+        Settings.appLock = on
+        if (on) {
+            AppLock.markUnlocked()
+            toast("App lock on — it will ask when you come back")
+        } else {
+            toast("App lock off")
+        }
     }
 
     /** The albums saved with the star, drawn in the same grid as everything else. */

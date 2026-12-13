@@ -110,13 +110,23 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * **Later** hides the prompt, **Skip this version** stops that build from being offered
   again. Both live in *Settings → Updates*, which also has **Check now**.
 
+### Paging, menu and the app lock
+
+* "Load more" asks for the site's own next page (its pager link, then `?page=N`,
+  `/page/N`). Sections page the same way and keep what they already had.
+* The ⋮ menu is short and iconised: Categories, Site, Shield, Sign in, App lock, Settings,
+  Diagnostics, About. Search, bookmarks, downloads and refresh have their own buttons.
+* A star sits left of the search button and opens the saved albums.
+* **App lock** (Settings → Privacy, or the menu): fingerprint, face or PIN when the app
+  comes back to the front. Off unless you turn it on.
+
 ### Bookmarks and downloads
 
 * The star in an album header saves the album; `Menu → Bookmarks` draws them in the same
   grid as everything else.
 * The album download button asks once: **separate files** (three at a time, usable
   immediately) or **one ZIP** (`Download/HotPic/<album>.zip`). Single files are saved
-  directly without the question.
+  directly without the question. The album's ⋮ menu carries the same choice.
 
 ### Caching and search
 
@@ -183,7 +193,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.10.0-release.apk` from
+1. Grab `HotPicBrowser-1.11.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

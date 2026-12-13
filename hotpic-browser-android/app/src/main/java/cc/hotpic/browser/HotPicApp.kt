@@ -1,6 +1,8 @@
 package cc.hotpic.browser
 
+import android.app.Activity
 import android.app.Application
+import android.app.Application.ActivityLifecycleCallbacks
 import android.webkit.WebSettings
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -19,6 +21,27 @@ class HotPicApp : Application(), ImageLoaderFactory {
             DownloadStore.attach(this)
         } catch (error: Throwable) {
             CrashGuard.report(this, error)
+        }
+        // The lock cares about the whole app, not one screen: it is armed when the last
+        // of these screens goes away and asked for when one comes back.
+        try {
+            registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: android.app.Activity) {
+                    AppLock.noteVisible()
+                }
+
+                override fun onActivityStopped(activity: android.app.Activity) {
+                    AppLock.noteHidden()
+                }
+
+                override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) = Unit
+                override fun onActivityResumed(activity: android.app.Activity) = Unit
+                override fun onActivityPaused(activity: android.app.Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
+                override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+            })
+        } catch (error: Throwable) {
+            CrashGuard.note("app-lock-callbacks-failed")
         }
     }
 

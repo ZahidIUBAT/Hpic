@@ -93,6 +93,29 @@ class SettingsActivity : Activity() {
             }
         }
 
+        val lock = findViewById<CheckBox>(R.id.checkLock)
+        val lockNote = findViewById<TextView>(R.id.lockNote)
+        fun paintLock() {
+            lock.isChecked = Settings.appLock
+            lockNote.text = if (Settings.appLock) {
+                "On. The app asks when it comes back to the front."
+            } else {
+                AppLock.echo(this)
+            }
+        }
+        paintLock()
+        lock.setOnCheckedChangeListener { _, checked ->
+            if (checked && !AppLock.canUse(this)) {
+                lock.isChecked = false
+                toast(AppLock.echo(this))
+                return@setOnCheckedChangeListener
+            }
+            Settings.appLock = checked
+            if (checked) AppLock.markUnlocked()
+            paintLock()
+            toast(if (checked) "App lock on" else "App lock off")
+        }
+
         val software = findViewById<CheckBox>(R.id.checkSoftware)
         software.isChecked = Settings.softwareVideo
         software.setOnCheckedChangeListener { _, checked ->
