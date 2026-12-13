@@ -29,10 +29,14 @@ object Updater {
         val version: String,
         val apkUrl: String,
         val apkSize: Long,
-        val notes: String
+        val notes: String,
+        /** Needed to download the asset of a private repository, see [openStream]. */
+        val assetId: Long = 0L
     )
 
-    private const val API = "https://api.github.com/repos/ZahidIUBAT/Hpic/releases/latest"
+    private const val OWNER = "ZahidIUBAT"
+    private const val REPO = "Hpic"
+    private const val API = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
     private const val PREFS_CHECKED = "update_checked_at"
     private const val PREFS_SKIPPED = "update_skipped_tag"
     private const val CHECK_EVERY_MS = 6L * 60L * 60L * 1000L
@@ -42,6 +46,14 @@ object Updater {
     private val client by lazy {
         Http.client.newBuilder()
             .readTimeout(45, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Redirects are followed by hand: the signed download URL rejects our headers. */
+    private val redirects by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -101,6 +113,7 @@ object Updater {
                     val assets = json.optJSONArray("assets")
                     var url = ""
                     var size = 0L
+                    var assetId = 0L
                     if (assets != null) {
                         for (index in 0 until assets.length()) {
                             val asset = assets.optJSONObject(index) ?: continue
@@ -108,6 +121,7 @@ object Updater {
                             if (!name.endsWith("-release.apk", ignoreCase = true)) continue
                             url = asset.optString("browser_download_url")
                             size = asset.optLong("size", 0L)
+                            assetId = asset.optLong("id", 0L)
                             break
                         }
                     }
@@ -124,7 +138,8 @@ object Updater {
                             version = version,
                             apkUrl = url,
                             apkSize = size,
-                            notes = trimNotes(json.optString("body"))
+                            notes = trimNotes(json.optString("body")),
+                            assetId = assetId
                         )
                     }
                 }
@@ -176,15 +191,23 @@ object Updater {
             val part = File(folder, "$name.part")
             var failure: String? = null
             try {
-                val request = authorise(
-                    Request.Builder()
-                        .url(release.apkUrl)
-                        .header("Accept", "application/octet-stream")
-                        .header("User-Agent", "HotPicBrowser/${BuildConfig.VERSION_NAME}")
-                ).build()
-                client.newCall(request).execute().use { response ->
+                // A private repository's browser_download_url answers 404 even with a
+                // token; the asset has to come through the API, which redirects to a
+                // short-lived signed URL.
+                val token = Settings.updateToken
+                val viaApi = token.isNotBlank() && release.assetId > 0L
+                val url = if (viaApi) {
+                    "https://api.github.com/repos/$OWNER/$REPO/releases/assets/${release.assetId}"
+                } else {
+                    release.apkUrl
+                }
+                openStream(url, viaApi).use { response ->
                     if (!response.isSuccessful) {
-                        failure = "HTTP ${response.code}"
+                        failure = if (response.code == 404 && !viaApi) {
+                            "HTTP 404 — a private repository needs a token in Settings → Updates"
+                        } else {
+                            "HTTP ${response.code}"
+                        }
                         return@use
                     }
                     val body = response.body
@@ -236,6 +259,39 @@ object Updater {
             } else {
                 done(target)
             }
+        }
+    }
+
+    /**
+     * Opens the byte stream for an APK, following redirects by hand.
+     *
+     * The first hop carries the token; every later hop is a signed storage URL that
+     * rejects a request with an Authorization header, so the header is dropped there.
+     */
+    private fun openStream(url: String, withAuth: Boolean): okhttp3.Response {
+        var current = url
+        var auth = withAuth
+        var hops = 0
+        while (true) {
+            val builder = Request.Builder()
+                .url(current)
+                .header("Accept", "application/octet-stream")
+                .header("User-Agent", "HotPicBrowser/${BuildConfig.VERSION_NAME}")
+            if (auth) builder.header("Authorization", "Bearer " + Settings.updateToken)
+            val response = redirects.newCall(builder.build()).execute()
+            if (!response.isRedirect) return response
+            val location = response.header("Location")
+            try {
+                response.close()
+            } catch (ignored: Throwable) {
+                // Already consumed.
+            }
+            if (location.isNullOrBlank() || hops >= 6) {
+                throw java.io.IOException("the download redirected too many times")
+            }
+            current = location
+            auth = false
+            hops++
         }
     }
 

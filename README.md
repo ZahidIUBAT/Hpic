@@ -103,6 +103,10 @@ site view is one menu tap away, and it can only ever show HotPic domains.
   `ZahidIUBAT/Hpic` with read-only *Contents* (paste it once in *Settings → Updates*), or
   the repository made public. With no token, the app says so plainly and offers the
   releases page.
+* A private release asset is fetched through `releases/assets/<id>` with the token; the
+  plain `releases/download/...` web link answers 404 for private repositories even when
+  authenticated. The redirect that follows is a signed storage URL, which is requested
+  **without** the Authorization header — that is why redirects are followed by hand.
 * **Later** hides the prompt, **Skip this version** stops that build from being offered
   again. Both live in *Settings → Updates*, which also has **Check now**.
 
@@ -125,7 +129,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.6.1-release.apk` from
+1. Grab `HotPicBrowser-1.6.2-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
