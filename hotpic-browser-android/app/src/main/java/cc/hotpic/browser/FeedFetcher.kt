@@ -64,7 +64,8 @@ object FeedFetcher {
     private fun cardsOf(document: Document, base: String): List<AlbumCard> {
         val found = LinkedHashMap<String, AlbumCard>()
         for (anchor in document.select("a[href]")) {
-            val href = anchor.attr("abs:href").ifBlank { return@for }
+            val href = anchor.attr("abs:href")
+            if (href.isBlank()) continue
             if (!Trust.isSiteUrl(href)) continue
             val path = Trust.parse(href)?.path ?: continue
             if (!ALBUM_PATH.matches(path)) continue
@@ -80,7 +81,8 @@ object FeedFetcher {
                     found[key] = existing.copy(cover = cover)
                 }
                 if (existing.count == 0 && count > 0) {
-                    found[key] = found[key]!!.copy(count = count)
+                    val updated = found[key] ?: existing
+                    found[key] = updated.copy(count = count)
                 }
             }
             if (found.size >= 240) break
