@@ -22,9 +22,13 @@ object AlbumCache {
                 MediaItem.fromJson(array.optJSONObject(index))?.let { items.add(it) }
             }
             if (items.isEmpty()) return null
+            // The stored copy must be this album. Anything else is a miss, not a hit:
+            // showing one album's contents under another name is the worst bug there is.
+            val storedUrl = json.optString("pageUrl")
+            if (storedUrl.isNotBlank() && !samePage(storedUrl, url)) return null
             AlbumPayload(
                 title = json.optString("title").ifBlank { "HotPic album" },
-                pageUrl = json.optString("pageUrl").ifBlank { url },
+                pageUrl = storedUrl.ifBlank { url },
                 items = items,
                 details = json.optString("details")
             )
@@ -43,4 +47,7 @@ object AlbumCache {
     }
 
     private fun key(url: String): String = "album:$url"
+
+    private fun samePage(a: String, b: String): Boolean =
+        a.trimEnd('/').equals(b.trimEnd('/'), ignoreCase = true)
 }

@@ -20,15 +20,53 @@ object DiskCache {
 
     private fun maxBytes(): Long = Settings.imageCacheMb.toLong() * 1024L * 1024L
 
+    /** File-name scheme. 2 = SHA-256 names; 1 was the colliding hash-length names. */
+    private const val SCHEMA = "2"
+
     private val dir: File? by lazy {
         val base = HotPicApp.instance?.cacheDir ?: return@lazy null
-        File(base, "hp").apply { mkdirs() }.takeIf { it.isDirectory }
+        val root = File(base, "hp")
+        try {
+            root.mkdirs()
+            val marker = File(root, ".schema")
+            val current = if (marker.isFile) marker.readText().trim() else ""
+            if (current != SCHEMA) {
+                // Old names could collide, so an upgrade throws the old cache away rather
+                // than risk serving one album's pictures for another. A cache is cheap;
+                // a wrong album is not.
+                root.listFiles()?.forEach { file -> if (file != marker) file.deleteRecursively() }
+                marker.writeText(SCHEMA)
+            }
+        } catch (error: Throwable) {
+            CrashGuard.note("cache-schema-failed")
+        }
+        root.takeIf { it.isDirectory }
     }
 
+    /**
+     * A file per key, named by a real digest.
+     *
+     * This used to be `String.hashCode() + "-" + length`, which was wrong in a way that
+     * showed on screen: every album address has the same length, so any two that hashed
+     * alike shared a file — one album's pictures could be served for another. A SHA-256
+     * of the key makes that impossible.
+     */
     private fun fileFor(key: String): File? {
         val root = dir ?: return null
-        val safe = key.hashCode().toUInt().toString(16) + "-" + key.length
-        return File(root, safe)
+        return File(root, digest(key))
+    }
+
+    private fun digest(key: String): String {
+        return try {
+            val bytes = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(key.toByteArray(Charsets.UTF_8))
+            val hex = StringBuilder(bytes.size * 2)
+            for (byte in bytes) hex.append(String.format("%02x", byte))
+            hex.toString()
+        } catch (error: Throwable) {
+            // No digest available: fall back to the old scheme rather than lose the cache.
+            key.hashCode().toUInt().toString(16) + "-" + key.length
+        }
     }
 
     fun readText(key: String): String? {

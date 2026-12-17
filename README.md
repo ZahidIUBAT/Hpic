@@ -110,6 +110,15 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * **Later** hides the prompt, **Skip this version** stops that build from being offered
   again. Both live in *Settings → Updates*, which also has **Check now**.
 
+### Album reliability
+
+* Cache entries are named by a SHA-256 of their address; the old hash-length naming could
+  collide and show one album's pictures under another. The old cache is cleared once on
+  upgrade.
+* A page the site *redirects* away from its album id is refused rather than displayed, and
+  a cached copy must match the address it is asked for.
+* A failed album now has a **Try again** button.
+
 ### Speed: several connections
 
 * One tuned HTTP client for pages, pictures and downloads: 48 requests, 16 per host, a
@@ -212,7 +221,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.12.0-release.apk` from
+1. Grab `HotPicBrowser-1.13.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

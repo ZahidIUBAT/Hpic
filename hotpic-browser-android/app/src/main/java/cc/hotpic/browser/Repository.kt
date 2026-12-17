@@ -1198,7 +1198,32 @@ object Repository {
         }
     }
 
+    /**
+     * True when [served] may be shown as [requested].
+     *
+     * Same address, or the same album id with a cosmetic difference. Anything else is a
+     * different album and must never be delivered under this one's name.
+     */
+    private fun sameAlbum(requested: String, served: String): Boolean {
+        if (served.isBlank()) return true
+        if (served.trimEnd('/').equals(requested.trimEnd('/'), ignoreCase = true)) return true
+        val a = albumIdOf(requested) ?: return true
+        val b = albumIdOf(served) ?: return true
+        return a == b
+    }
+
+    private fun albumIdOf(url: String): String? {
+        val path = Trust.parse(url)?.path ?: return null
+        return Regex("^/album/([A-Za-z0-9_-]+)/?$").find(path)?.groupValues?.getOrNull(1)
+    }
+
     private fun deliver(url: String, payload: AlbumPayload?) {
+        if (payload != null && !sameAlbum(url, payload.pageUrl)) {
+            // Refuse rather than mislabel: a wrong album on screen is worse than an error.
+            CrashGuard.note("album-mismatch")
+            deliver(url, null)
+            return
+        }
         if (payload != null) {
             albums[url] = payload
             albums[payload.pageUrl] = payload

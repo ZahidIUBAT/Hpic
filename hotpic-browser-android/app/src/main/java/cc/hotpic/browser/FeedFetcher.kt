@@ -356,7 +356,14 @@ object FeedStore {
 
     fun readPage(url: String): Snapshot? {
         val text = DiskCache.readText(PAGE_PREFIX + url) ?: return null
-        return decode(text, url)
+        val snapshot = decode(text, url) ?: return null
+        // A cached page must be the page it was asked for; a different address means the
+        // stored copy belongs to something else, which is a miss.
+        val stored = snapshot.url
+        if (stored.isNotBlank() && !stored.trimEnd('/').equals(url.trimEnd('/'), ignoreCase = true)) {
+            return null
+        }
+        return snapshot
     }
 
     fun save(url: String, title: String, cards: List<AlbumCard>, nav: Map<String, String>, tags: List<TagLink>) {
