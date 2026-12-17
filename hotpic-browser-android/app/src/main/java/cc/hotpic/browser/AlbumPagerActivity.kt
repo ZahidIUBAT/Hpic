@@ -373,6 +373,7 @@ class AlbumPagerActivity : Activity() {
         private val statePanel: LinearLayout = view.findViewById(R.id.pageState)
         private val pageProgress: ProgressBar = view.findViewById(R.id.pageProgress)
         private val message: TextView = view.findViewById(R.id.pageMessage)
+        private val btnRetry: Button = view.findViewById(R.id.btnRetryAlbum)
         private val btnFull: Button = view.findViewById(R.id.btnFull)
         private val btnPhotos: Button = view.findViewById(R.id.btnPhotos)
         private val btnVideos: Button = view.findViewById(R.id.btnVideos)
@@ -401,6 +402,7 @@ class AlbumPagerActivity : Activity() {
                 override fun onScrollStateChanged(view: android.widget.AbsListView?, scrollState: Int) = Unit
                 override fun onScroll(view: android.widget.AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) = Unit
             })
+            btnRetry.setOnClickListener { reload() }
             btnFull.setOnClickListener { startDownload(FILTER_ALL) }
             btnPhotos.setOnClickListener { startDownload(FILTER_PHOTOS) }
             btnVideos.setOnClickListener { startDownload(FILTER_VIDEOS) }
@@ -463,6 +465,7 @@ class AlbumPagerActivity : Activity() {
             gridAdapter.data = emptyList()
             pageProgress.visibility = View.VISIBLE
             statePanel.visibility = View.VISIBLE
+            btnRetry.visibility = View.GONE
             message.text = getString(R.string.loading_album)
             newChipsEnabled(false)
         }
@@ -470,6 +473,7 @@ class AlbumPagerActivity : Activity() {
         private fun hideState() {
             statePanel.visibility = View.GONE
             pageProgress.visibility = View.GONE
+            btnRetry.visibility = View.GONE
         }
 
         private fun load(entry: AlbumCard) {
@@ -482,7 +486,8 @@ class AlbumPagerActivity : Activity() {
                 if (loaded == null || loaded.items.isEmpty()) {
                     statePanel.visibility = View.VISIBLE
                     pageProgress.visibility = View.GONE
-                    message.text = getString(R.string.album_failed)
+                    btnRetry.visibility = View.VISIBLE
+                    message.text = getString(R.string.album_failed) + "\nTap the text for details."
                     message.setOnClickListener { diagnose(entry.url) }
                     newChipsEnabled(true)
                 } else {

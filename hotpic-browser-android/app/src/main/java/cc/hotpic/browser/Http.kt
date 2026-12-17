@@ -23,7 +23,9 @@ object Http {
         val code: Int,
         val contentType: String,
         val bytes: Int,
-        val body: String
+        val body: String,
+        /** The address actually served, after any redirects. */
+        val finalUrl: String = ""
     ) {
         val isHtml: Boolean get() = contentType.contains("html", ignoreCase = true) || body.contains("<html", true)
     }
@@ -126,7 +128,8 @@ object Http {
                     code = response.code,
                     contentType = response.header("Content-Type").orEmpty(),
                     bytes = bytes.size,
-                    body = String(bytes, Charsets.UTF_8)
+                    body = String(bytes, Charsets.UTF_8),
+                    finalUrl = response.request.url.toString()
                 )
             }
         } catch (error: Throwable) {

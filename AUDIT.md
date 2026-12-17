@@ -128,6 +128,33 @@ and persists. Ad blocking runs there too.
 Also: the search button moved into the top bar, and saving an access token now re-runs
 the update check instead of leaving the old error on screen.
 
+### Changed in 1.13.0 — one album's pictures can no longer appear under another
+
+Two independent causes were found for the two symptoms you reported ("sometimes an album
+does not load" and "one album's content goes into another"). Both were real.
+
+**1. Cache files were named by a hash that collides.** `DiskCache` stored each entry as
+`String.hashCode() + "-" + key.length`. Every album address has the same length, so any two
+album URLs whose 32-bit hash matched shared one file: the first album read was served for
+the second. Names are now a SHA-256 of the key. On first run the old `hp` cache directory
+is cleared once (a `.schema` marker records the new scheme) — a cache is cheap to rebuild,
+a wrong album is not.
+
+**2. A redirected page was read as the album that asked for it.** When the site redirects
+an expired or forbidden `/album/<id>` to the home page or to another album, the old reader
+parsed whatever came back and labelled it with the requested URL. `Http.Result` now carries
+the address finally served; `AlbumFetcher` refuses a page whose album id differs from the
+one requested, and `Repository.deliver()` refuses any payload whose album id does not match
+— it reports a failure instead of showing the wrong pictures. `AlbumCache.read()` and
+`FeedStore.readPage()` also reject a stored copy that belongs to a different address.
+
+**3. Failed albums can be retried in one tap.** The album screen's failure state now has a
+**Try again** button (the message still opens the album probe for details), instead of
+leaving only a tappable line of text.
+
+Also in this build: cached album pages no longer silently poison each other's entries,
+since both the storage name and the stored `pageUrl` are verified before use.
+
 ### Changed in 1.12.0 — search that answers with pictures, parallel connections
 
 **Why search was empty, plausibly.** `FeedFetcher` only ever turned `/album/…` links into

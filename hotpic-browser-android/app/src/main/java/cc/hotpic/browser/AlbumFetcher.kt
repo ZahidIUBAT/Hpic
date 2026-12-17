@@ -25,14 +25,27 @@ object AlbumFetcher {
 
     fun fetch(albumUrl: String, referer: String): Fetched? {
         if (!Trust.isSiteUrl(albumUrl)) return null
-        val html = get(albumUrl, referer) ?: return null
+        val result = get(albumUrl, referer) ?: return null
+        // The site redirects an expired or forbidden album somewhere else — often to the
+        // home page or to another album. Reading that page as if it were this album is
+        // how one album's pictures appear under another album's name, so a different
+        // album id after redirects is a refusal, not a result.
+        val served = result.finalUrl.ifBlank { albumUrl }
+        val wanted = albumId(albumUrl)
+        val got = albumId(served)
+        if (wanted != null && got != wanted) {
+            ResolveLog.note(albumUrl, "redirected to ${served.take(120)}")
+            return null
+        }
+        val html = result.body
+        if (html.isEmpty() || !html.contains("<html", ignoreCase = true)) return null
         val document = try {
-            Jsoup.parse(html, albumUrl)
+            Jsoup.parse(html, served)
         } catch (error: Throwable) {
             return null
         }
         return Fetched(
-            pageUrl = albumUrl,
+            pageUrl = if (got != null) served else albumUrl,
             title = titleOf(document, albumUrl),
             links = linksOf(document, albumUrl),
             media = mediaOf(document),
@@ -162,11 +175,17 @@ object AlbumFetcher {
         return raw.replace("\\/", "/").replace("&amp;", "&").replace("\\u0026", "&")
     }
 
-    private fun get(url: String, referer: String): String? {
+    private fun get(url: String, referer: String): Http.Result? {
         val result = Http.get(url, referer) ?: return null
         if (result.code !in 200..299) return null
-        if (result.body.isEmpty() || !result.body.contains("<html", ignoreCase = true)) return null
-        return result.body
+        if (result.body.isEmpty()) return null
+        return result
+    }
+
+    /** The `/album/<id>` of an address, when it has one. */
+    private fun albumId(url: String): String? {
+        val path = Trust.parse(url)?.path ?: return null
+        return Regex("^/album/([A-Za-z0-9_-]+)/?$").find(path)?.groupValues?.getOrNull(1)
     }
 
     private val ITEM_ROUTE = Regex(
