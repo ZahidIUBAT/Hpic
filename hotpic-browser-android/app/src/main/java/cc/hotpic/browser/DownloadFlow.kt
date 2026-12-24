@@ -32,9 +32,12 @@ object DownloadFlow {
         items: List<MediaItem>,
         zip: Boolean = false
     ): Boolean {
-        val files = items.filter { !it.isStreamManifest() }
+        // A tile whose page has not been read yet carries a page address or a thumbnail,
+        // not the file. Saving those produced a folder of `.jpg` files that were really
+        // HTML and `.webp` files that were really 200-pixel previews.
+        val files = items.filter { !it.isStreamManifest() && Trust.isMediaUrl(it.url) && !it.provisional }
         if (files.isEmpty()) {
-            activity.toast("Nothing to download here")
+            activity.toast("These files are still being read — try again in a moment")
             return false
         }
         if (isBusy) {

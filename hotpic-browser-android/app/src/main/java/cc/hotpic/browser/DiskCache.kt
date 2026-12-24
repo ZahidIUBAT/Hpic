@@ -13,7 +13,7 @@ object DiskCache {
 
     private const val MAX_FILES = 40000
     /** Trimming lists the whole directory, so it runs at most this often. */
-    private const val TRIM_EVERY_MS = 12_000L
+    private const val TRIM_EVERY_MS = 30_000L
 
     @Volatile
     private var lastTrim = 0L
@@ -143,7 +143,30 @@ object DiskCache {
         lastTrim = 0L
     }
 
+    /**
+     * Trimming walks (and sorts) every cached file, so it is never allowed to run on the
+     * thread that just wrote one: a decoder spent a few hundred milliseconds per trim
+     * doing nothing but listing a directory of tens of thousands of files.
+     */
+    private val trimmer = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val trimPending = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun trim(force: Boolean = false) {
+        if (trimPending.get()) return
+        if (trimPending.compareAndSet(false, true)) {
+            trimmer.execute {
+                try {
+                    trimNowBlocking(force)
+                } catch (error: Throwable) {
+                    CrashGuard.note("cache-trim-failed")
+                } finally {
+                    trimPending.set(false)
+                }
+            }
+        }
+    }
+
+    private fun trimNowBlocking(force: Boolean) {
         val now = System.currentTimeMillis()
         if (!force && now - lastTrim < TRIM_EVERY_MS) return
         lastTrim = now

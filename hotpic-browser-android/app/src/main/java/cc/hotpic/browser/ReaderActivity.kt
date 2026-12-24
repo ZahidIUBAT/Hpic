@@ -39,8 +39,6 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
-import coil.imageLoader
-import coil.request.ImageRequest
 import java.util.Locale
 import androidx.media3.common.MediaItem as ExoItem
 

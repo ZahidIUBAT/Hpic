@@ -209,7 +209,15 @@ object Offline {
         return dir
     }
 
-    /** Records one finished file, so a half-downloaded album still opens offline. */
+    /** Files recorded since the last index write; see [add]. */
+    private var pendingWrites = 0
+
+    /**
+     * Records one finished file, so a half-downloaded album still opens offline.
+     *
+     * The index is rewritten every ten files rather than on every one: a 400-file album
+     * would otherwise serialise the whole growing list 400 times.
+     */
     fun add(albumUrl: String, item: OfflineFile) {
         synchronized(lock) {
             val list = load()
@@ -220,7 +228,21 @@ object Offline {
             items.removeAll { it.name == item.name }
             items.add(item)
             list[index] = album.copy(items = items.sortedBy { it.name })
-            store(list)
+            pendingWrites++
+            if (pendingWrites >= 10) {
+                pendingWrites = 0
+                store(list)
+            } else {
+                rebuildFiles(list)
+            }
+        }
+    }
+
+    /** Writes the index now, whatever the batching counted. */
+    fun flush() {
+        synchronized(lock) {
+            pendingWrites = 0
+            store(load())
         }
     }
 
@@ -230,6 +252,7 @@ object Offline {
             val index = list.indexOfFirst { it.url == albumUrl }
             if (index < 0) return
             list[index] = list[index].copy(complete = complete)
+            pendingWrites = 0
             store(list)
         }
     }
@@ -276,18 +299,27 @@ object Offline {
         return count
     }
 
-    /** Albums that were started but never finished, so the work can be picked up again. */
-    fun unfinished(): List<OfflineAlbum> = all().filter { !it.complete && it.items.size < 1 }
-
     /**
      * Resumes work after a restart: anything favourited but incomplete is queued again.
      * Silently does nothing when offline saving is switched off.
      */
     fun resume(context: Context) {
         if (!Settings.offlineFavourites) return
-        val pending = all().filter { !it.complete }
-        if (pending.isEmpty()) return
-        for (album in pending) OfflineService.request(context, album.url, album.title)
+        // Called from a screen (never from Application.onCreate): a foreground service
+        // may only be started while the app is actually in the foreground, and the index
+        // read is not worth a frame either.
+        val app = context.applicationContext
+        Thread {
+            val pending = try {
+                all().filter { !it.complete }
+            } catch (error: Throwable) {
+                emptyList()
+            }
+            if (pending.isEmpty()) return@Thread
+            for (album in pending) {
+                OfflineService.request(app, album.url, album.title)
+            }
+        }.start()
     }
 
     /** Kicks off saving for a newly favourited album. */

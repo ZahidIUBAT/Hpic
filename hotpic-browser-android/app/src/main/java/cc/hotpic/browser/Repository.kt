@@ -196,8 +196,22 @@ object Repository {
 
     private val albums = object : LinkedHashMap<String, AlbumPayload>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AlbumPayload>?): Boolean {
-            return size > ALBUM_CACHE_SIZE
+            if (size <= ALBUM_CACHE_SIZE) return false
+            // The side tables are keyed by the same addresses; leaving them behind was a
+            // slow leak of one URL per album per session, plus a list of file URLs each.
+            eldest?.let { entry ->
+                forget(entry.key)
+                forget(entry.value.pageUrl)
+            }
+            return true
         }
+    }
+
+    private fun forget(url: String) {
+        galleryFiles.remove(url)
+        resolved.remove(url)
+        progress.remove(url)
+        if (resolved.size > 400) resolved.clear()
     }
 
     private val waiting = HashMap<String, MutableList<(AlbumPayload?) -> Unit>>()
@@ -213,6 +227,15 @@ object Repository {
      * same album, which is what a blank grid after scrolling actually is.
      */
     private val urgent = Executors.newFixedThreadPool(2)
+
+    /**
+     * One thread for album-cache writes.
+     *
+     * A resolved album is rewritten several times while it fills in, and a payload of a
+     * few hundred items is a few hundred kilobytes of JSON. Doing that on the main thread
+     * (where `merge` runs) was a stutter per merge.
+     */
+    private val disk = Executors.newSingleThreadExecutor()
     private val resolving = HashSet<String>()
     private val resolved = HashSet<String>()
     private val progress = HashMap<String, Pair<Int, Int>>()
@@ -290,9 +313,20 @@ object Repository {
         )
     }
 
-    fun detach() {
+    /**
+     * Removes the shared engine from [container], and only from that container.
+     *
+     * The WebView is one instance moved between screens. The old version removed it from
+     * whatever parent it had, so a screen being destroyed could pull the engine out of the
+     * screen that was still visible (and still using it).
+     */
+    fun detach(container: View?) {
         val view = engine?.webView ?: return
-        (view.parent as? ViewGroup)?.removeView(view)
+        val parent = view.parent
+        if (container != null) {
+            if (parent !== container) return
+        }
+        (parent as? ViewGroup)?.removeView(view)
     }
 
     val isReady: Boolean get() = engine != null
@@ -691,7 +725,7 @@ object Repository {
                     val payload = payloadFrom(url, fetched)
                     if (payload.items.isEmpty()) return@post
                     albums[url] = payload
-                    AlbumCache.write(payload)
+                    cacheWrite(payload)
                     prefetchImages(payload.items, 18, url)
                 }
             }
@@ -1293,7 +1327,7 @@ object Repository {
                     val payload = payloadFrom(card.url, fetched)
                     if (payload.items.isEmpty()) return@post
                     albums[card.url] = payload
-                    AlbumCache.write(payload)
+                    cacheWrite(payload)
                     prefetchImages(payload.items, 20, card.url)
                 }
             }
@@ -1321,22 +1355,40 @@ object Repository {
             startResolving(url, cached)
             return
         }
-        AlbumCache.read(url)?.let { stored ->
-            albums[url] = stored
-            albums[stored.pageUrl] = stored
-            prefetchNeighbours(url)
-            callback(stored)
-            prefetchImages(stored.items, 120, stored.pageUrl)
-            startResolving(url, stored)
-            refreshInBackground(url)
-            return
-        }
         val queue = waiting[url]
         if (queue != null) {
             queue.add(callback)
             return
         }
         waiting[url] = mutableListOf(callback)
+        // The stored copy is read off the main thread: an album of a few hundred items is
+        // real JSON, and parsing it on the very tap that opens the album is a stutter the
+        // user feels as "the app is slow to open things".
+        resolver.execute {
+            val stored = AlbumCache.read(url)
+            handler.post {
+                if (stored != null) {
+                    deliverCached(url, stored)
+                } else {
+                    fetchAlbum(url)
+                }
+            }
+        }
+    }
+
+    /** Serves an album that was on disk: paint it, then re-read the page underneath it. */
+    private fun deliverCached(url: String, stored: AlbumPayload) {
+        albums[url] = stored
+        albums[stored.pageUrl] = stored
+        prefetchNeighbours(url)
+        val callbacks = waiting.remove(url).orEmpty()
+        for (entry in callbacks) entry(stored)
+        prefetchImages(stored.items, 120, stored.pageUrl)
+        startResolving(url, stored)
+        refreshInBackground(url)
+    }
+
+    private fun fetchAlbum(url: String) {
         val referer = feedUrl
 
         // Album pages are server-rendered, so read the HTML directly: no WebView
@@ -1383,6 +1435,16 @@ object Repository {
         }
     }
 
+    private fun cacheWrite(payload: AlbumPayload) {
+        disk.execute {
+            try {
+                AlbumCache.write(payload)
+            } catch (error: Throwable) {
+                CrashGuard.note("album-cache-write-failed")
+            }
+        }
+    }
+
     /** Re-reads an album that came from disk cache, without blocking the screen. */
     private fun refreshInBackground(url: String) {
         if (!prefetching.add(url)) return
@@ -1401,7 +1463,7 @@ object Repository {
                 val previous = albums[url]
                 albums[url] = payload
                 albums[payload.pageUrl] = payload
-                AlbumCache.write(payload)
+                cacheWrite(payload)
                 if (previous == null || previous.items.size != payload.items.size) notifyAlbum(url)
             }
         }
@@ -1436,7 +1498,7 @@ object Repository {
         if (payload != null) {
             albums[url] = payload
             albums[payload.pageUrl] = payload
-            AlbumCache.write(payload)
+            cacheWrite(payload)
             prefetchImages(payload.items, 120, payload.pageUrl)
         }
         val callbacks = waiting.remove(url) ?: mutableListOf()
@@ -1613,7 +1675,7 @@ object Repository {
         val payload = current.copy(items = updated)
         albums[url] = payload
         albums[payload.pageUrl] = payload
-        AlbumCache.write(payload)
+        cacheWrite(payload)
         notifyAlbum(url)
         prefetchImages(updated, 20, url)
     }
@@ -1733,6 +1795,9 @@ object Repository {
     }
 
     /** Warms the picture cache so a grid appears without a spinner. */
+    /** When each picture was last queued for preloading, so merges do not repeat it. */
+    private val queuedAt = HashMap<String, Long>()
+
     fun prefetchImages(items: List<MediaItem>, limit: Int = 24, referer: String = Trust.HOME_URL) {
         if (!Settings.preload) return
         val count = limit.coerceAtMost(items.size)
@@ -1742,6 +1807,13 @@ object Repository {
             val item = items[index]
             val data = item.thumbUrl()
             if (data == null || !Trust.isMediaUrl(data)) continue
+            // An album is merged several times while it resolves, and each merge used to
+            // queue the same 120 pictures again. One queue per picture per ten seconds.
+            val now = System.currentTimeMillis()
+            val queued = queuedAt[data]
+            if (queued != null && now - queued < 10_000L) continue
+            if (queuedAt.size > 4000) queuedAt.clear()
+            queuedAt[data] = now
             val delay = (index * 25L).coerceAtMost(4000L)
             if (delay <= 0L) {
                 Thumbs.prefetch(data, referer)

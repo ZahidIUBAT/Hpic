@@ -146,6 +146,9 @@ class HomeActivity : FragmentActivity() {
             loadFeed(refresh = true)
         }
         CrashGuard.note("ready")
+        // Favourites that were still being saved when the app was last killed are picked up
+        // here, where the app is unambiguously in the foreground.
+        Offline.resume(this)
         openRequestedSection(intent)
         autoCheckUpdates()
     }
@@ -209,7 +212,7 @@ class HomeActivity : FragmentActivity() {
         }
         updateDialog = null
         if (::refresh.isInitialized) refresh.isRefreshing = false
-        Repository.detach()
+        Repository.detach(findViewById(R.id.engineHost))
     }
 
     // ------------------------------------------------------------------ feed

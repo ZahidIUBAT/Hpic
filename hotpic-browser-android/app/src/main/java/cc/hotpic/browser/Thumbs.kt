@@ -86,6 +86,9 @@ object Thumbs {
 
     /** How many times a key has been attempted, so a stall gets one more chance. */
     private val attempts = Collections.synchronizedMap(HashMap<String, Int>())
+
+    /** Prefetches already running, so a repeated request is not queued twice. */
+    private val prefetching = Collections.synchronizedSet(HashSet<String>())
     private const val MAX_ATTEMPTS = 2
 
     fun load(
@@ -102,7 +105,8 @@ object Thumbs {
             for (candidate in variants(alternate)) if (candidate !in candidates) candidates.add(candidate)
         }
         if (candidates.isEmpty()) {
-            ImageLog.skip("no url")
+            // A tile with no address yet is normal while an album's pages are read.
+            if (onBitmap != null) ImageLog.skip("no url")
             onBitmap?.invoke(null)
             return
         }
@@ -183,11 +187,18 @@ object Thumbs {
         if (Offline.isLocal(url)) return
         val key = variants(url).joinToString("|") + "@0"
         if (cache.get(key) != null) return
+        // The album screen calls this again on every merge; without this set the same
+        // picture was queued once per merge, so the pool spent its time re-fetching.
+        if (!prefetching.add(key)) return
         decoder.execute {
-            for (candidate in variants(url)) {
-                val bitmap = fetch(candidate, referer, 0) ?: continue
-                cache.put(key, bitmap)
-                return@execute
+            try {
+                for (candidate in variants(url)) {
+                    val bitmap = fetch(candidate, referer, 0) ?: continue
+                    cache.put(key, bitmap)
+                    return@execute
+                }
+            } finally {
+                prefetching.remove(key)
             }
         }
     }

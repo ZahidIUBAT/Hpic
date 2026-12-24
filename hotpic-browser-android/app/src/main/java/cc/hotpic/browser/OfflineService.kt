@@ -176,6 +176,9 @@ class OfflineService : Service() {
         }
         workers.shutdown()
 
+        // The index is written in batches while files land; make sure the last batch is on
+        // disk before the entry is marked finished.
+        Offline.flush()
         val complete = !cancelled.get() && done.get() >= total
         Offline.finish(albumUrl, complete)
         val saved = Offline.get(albumUrl)
