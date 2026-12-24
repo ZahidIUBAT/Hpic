@@ -59,6 +59,23 @@ object Repository {
     private var nextPageUrl: String? = null
     private var pageNumber = 1
 
+    /**
+     * The next home page, fetched quietly in advance.
+     *
+     * The list pages are server-rendered and the reader is usually a whole page away from
+     * the bottom, so the page after the last one can be ready before it is asked for.
+     * Nothing is shown from it until "load more": it is a warm cache, not a change.
+     */
+    private var pendingPage: FeedFetcher.Page? = null
+    private var warmingPage = false
+
+    /**
+     * True while the grid shows a *view* — search results or bookmarks — rather than the
+     * site's own list. A view has no next page: paging it would append the front page's
+     * albums under a search.
+     */
+    private var feedIsView = false
+
     /** The same, per section: which page each open section is showing. */
     private val sectionPages = HashMap<String, Int>()
     private var feedLoading = false
@@ -93,6 +110,14 @@ object Repository {
         if (tagsSeen.isNotEmpty()) return tagsSeen
         return engine?.tags.orEmpty()
     }
+
+    /** Paging state, printed by the pager probe. */
+    val pagerDebug: String
+        get() = "page number: $pageNumber, next page url: ${nextPageUrl ?: "not known"}, " +
+            "feed url: ${feedUrl.ifBlank { "-" }}"
+
+    /** The hidden engine, for screens that need to ask the live page a question. */
+    val engineHandle: SiteEngine? get() = engine
 
     fun isDeadSection(url: String): Boolean {
         val until = deadSections[url] ?: return false
@@ -283,6 +308,7 @@ object Repository {
                         feedLoading = false
                         feedError = null
                         Perf.record("feed-http", System.currentTimeMillis() - startedAt)
+                        warmNextPage()
                         callback(true, null)
                     } else {
                         loadFeedFromEngine(engine, callback)
@@ -324,7 +350,70 @@ object Repository {
      * keeps lazily-loaded lists working. Each page read is written to the structure
      * cache, so a page visited once is never fetched twice.
      */
+    /**
+     * Fetches the next page of the home list in the background.
+     *
+     * Only the home list is warmed, and only from the addresses the site itself uses
+     * (`rel=next`, then `?page=N`, `/page/N`), so a section or a search never receives
+     * the front page's cards. Failure is silent: the button still works on its own.
+     */
+    fun warmNextPage() {
+        if (warmingPage || pendingPage != null) return
+        if (feed.isEmpty() || feedIsView) return
+        val listUrl = feedUrl.ifBlank { Trust.HOME_URL }
+        if (!samePage(listUrl, Trust.HOME_URL)) return
+        warmingPage = true
+        val candidates = LinkedHashSet<String>()
+        nextPageUrl?.let { candidates.add(it) }
+        val from = pageNumber + 1
+        for (number in from..(from + 2)) {
+            candidates.add("${Trust.HOME_URL}?page=$number")
+            candidates.add("${Trust.HOME_URL}page/$number")
+            candidates.add("${Trust.HOME_URL}page/$number/")
+        }
+        val referer = listUrl
+        resolver.execute {
+            var found: FeedFetcher.Page? = null
+            val deadline = System.currentTimeMillis() + PAGE_BUDGET_MS
+            for (url in candidates) {
+                if (System.currentTimeMillis() > deadline) break
+                if (!Trust.isSiteUrl(url)) continue
+                val page = try {
+                    FeedFetcher.fetch(url, referer)
+                } catch (error: Throwable) {
+                    null
+                }
+                if (page == null || page.cards.isEmpty()) continue
+                // The first page and the home page are the same list: not "more".
+                if (samePage(page.url, listUrl)) continue
+                found = page
+                break
+            }
+            val result = found
+            handler.post {
+                if (!samePage(feedUrl.ifBlank { Trust.HOME_URL }, listUrl)) {
+                    // The list changed while this ran; the page belongs to another list.
+                    pendingPage = null
+                } else {
+                    pendingPage = result
+                }
+                warmingPage = false
+            }
+        }
+    }
+
     fun loadMoreFeed(callback: (Boolean, String?) -> Unit) {
+        if (feedIsView) {
+            callback(false, "No more albums.")
+            return
+        }
+        val warmed = pendingPage
+        if (warmed != null && !feedLoading) {
+            pendingPage = null
+            feedLoading = true
+            applyFeedPage(warmed, callback)
+            return
+        }
         if (feedLoading) {
             callback(false, null)
             return
@@ -365,20 +454,30 @@ object Repository {
                     pageWithEngine(feedUrl, callback)
                     return@post
                 }
-                feedLoading = false
-                pageNumber += 1
-                nextPageUrl = result.next
-                val added = merge(result.cards)
-                if (added > 0) prefetchNewAlbums()
-                val url = result.url
-                val title = result.title
-                val cards = result.cards
-                val navLinks = result.nav
-                val tags = result.tags
-                resolver.execute { FeedStore.savePage(url, title, cards, navLinks, tags) }
-                callback(added > 0, if (added == 0) "No more albums." else null)
+                applyFeedPage(result, callback)
             }
         }
+    }
+
+    /** Merges one already-fetched list page into the feed and caches it. */
+    private fun applyFeedPage(page: FeedFetcher.Page, callback: (Boolean, String?) -> Unit) {
+        feedLoading = false
+        pageNumber += 1
+        nextPageUrl = page.next
+        val added = merge(page.cards)
+        if (added > 0) {
+            prefetchNewAlbums()
+            prefetchCovers()
+        }
+        val url = page.url
+        val title = page.title
+        val cards = page.cards
+        val navLinks = page.nav
+        val tags = page.tags
+        resolver.execute { FeedStore.savePage(url, title, cards, navLinks, tags) }
+        // Warm the page after this one, so the next "load more" is ready too.
+        warmNextPage()
+        handler.post { callback(added > 0, if (added == 0) "No more albums." else null) }
     }
 
     /**
@@ -500,6 +599,9 @@ object Repository {
         /** Search results are a view, not a new home feed: never overwrite the snapshot. */
         persist: Boolean = true
     ) {
+        // A warmed page belongs to the list it was fetched for.
+        pendingPage = null
+        feedIsView = !persist
         feed.clear()
         merge(cards)
         prefetchCovers()
@@ -1156,7 +1258,7 @@ object Repository {
                     if (payload.items.isEmpty()) return@post
                     albums[card.url] = payload
                     AlbumCache.write(payload)
-                    prefetchImages(payload.items, 12, card.url)
+                    prefetchImages(payload.items, 20, card.url)
                 }
             }
         }
@@ -1188,7 +1290,7 @@ object Repository {
             albums[stored.pageUrl] = stored
             prefetchNeighbours(url)
             callback(stored)
-            prefetchImages(stored.items, 24, stored.pageUrl)
+            prefetchImages(stored.items, 60, stored.pageUrl)
             startResolving(url, stored)
             refreshInBackground(url)
             return
@@ -1299,7 +1401,7 @@ object Repository {
             albums[url] = payload
             albums[payload.pageUrl] = payload
             AlbumCache.write(payload)
-            prefetchImages(payload.items, 30, payload.pageUrl)
+            prefetchImages(payload.items, 60, payload.pageUrl)
         }
         val callbacks = waiting.remove(url) ?: mutableListOf()
         for (entry in callbacks) entry(payload)
@@ -1442,7 +1544,7 @@ object Repository {
         albums[payload.pageUrl] = payload
         AlbumCache.write(payload)
         notifyAlbum(url)
-        prefetchImages(updated, 12, url)
+        prefetchImages(updated, 20, url)
     }
 
     /**

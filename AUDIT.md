@@ -1,3 +1,29 @@
+# 1.15.0 — paging from the album screen, a warm next page, a pager probe
+
+## What changed, and why
+
+1. **The next home page is fetched in advance.** `Repository.warmNextPage()` reads the
+   page after the last one in the background (the site's own addresses only: `rel=next`,
+   `?page=N`, `/page/N`) and keeps it in `pendingPage`; `loadMoreFeed` consumes it without a
+   request and warms the following page. The warm page is dropped whenever the list is
+   replaced (`install()`) or the feed URL changes while it was in flight, so a section or a
+   search can never receive the front page's cards.
+2. **The album screen pages too.** Swiping to within two albums of the end of the opened
+   list appends the next page (`loadMoreAlbums()`), announcing only the inserted range.
+   `AlbumBus.feed` is updated, so the counter and further swipes follow.
+3. **Pager probe.** `SiteEngine.pagerReport()` describes the live page's forward controls
+   (tag, class, id, text, `rel`, `href`, page/document height) and `PagerProbe` prints that
+   next to the plain-HTTP view of the same address, `Perf.summary()` and the remembered
+   `pageNumber`/`nextPageUrl`. *Menu → Diagnostics → Pager probe → Copy* is now the way to
+   settle a paging complaint without guessing at markup.
+4. **Reader preload.** `preloadNeighbours()` fetches the pictures either side of the current
+   one at full size when the page settles; album tiles warm up to 60 (was 24–30).
+
+## Still unverified
+
+Sandbox has no route to hotpic.cc and no Android runtime. The pager probe is the report to
+ask for if paging still fails: it names every candidate control the page itself exposes.
+
 # 1.14.0 — paging, preloading, animations
 
 Written from the phone reports: *next page doesn't work*, *albums and posts flicker*,

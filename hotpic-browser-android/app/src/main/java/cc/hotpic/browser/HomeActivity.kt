@@ -891,13 +891,37 @@ class HomeActivity : FragmentActivity() {
             .setTitle(R.string.diagnostics)
             .setMessage(text.trim())
             .setPositiveButton(R.string.close, null)
-            .setNeutralButton("Copy") { _, _ ->
-                val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                    as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("HotPic", text))
-                toast("Copied")
-            }
+            .setNegativeButton("Pager probe") { _, _ -> runPagerProbe() }
+            .setNeutralButton("Copy") { _, _ -> copyToClipboard(text) }
             .show()
+    }
+
+    /**
+     * Asks the live page how it pages.
+     *
+     * Prints the HTTP view of the feed and then the page's own forward controls, so a
+     * report can settle "next page" without another guess.
+     */
+    private fun runPagerProbe() {
+        val url = Repository.feedUrl.ifBlank { Trust.HOME_URL }
+        toast("Probing paging…")
+        PagerProbe.report(url, Repository.engineHandle) { report ->
+            runOnUiThread {
+                AlertDialog.Builder(this, R.style.HotPicDialog)
+                    .setTitle("Pager probe")
+                    .setMessage(report.trim())
+                    .setPositiveButton(R.string.close, null)
+                    .setNeutralButton("Copy") { _, _ -> copyToClipboard(report) }
+                    .show()
+            }
+        }
+    }
+
+    private fun copyToClipboard(text: String) {
+        val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("HotPic", text))
+        toast("Copied")
     }
 
     private fun showAbout() {
