@@ -146,6 +146,8 @@ object Thumbs {
 
     /** Warm the cache for a page the user is about to swipe to. */
     fun prefetch(url: String, referer: String) {
+        // Nothing to warm from the network when the album is already here.
+        if (Offline.isLocal(url)) return
         val key = variants(url).joinToString("|") + "@0"
         if (cache.get(key) != null) return
         decoder.execute {
@@ -184,6 +186,14 @@ object Thumbs {
             // explains a whole grid of blank tiles.
             ImageLog.fail(url, "host not allowed")
             return null
+        }
+        // A favourited album is on the phone: read that copy, never the network.
+        Offline.localFor(url)?.let { file ->
+            try {
+                decode(file.readBytes(), sizePx)?.let { return it }
+            } catch (error: Throwable) {
+                CrashGuard.note("offline-read-failed")
+            }
         }
         val diskKey = "thumb:$url"
         DiskCache.readBytes(diskKey)?.let { bytes ->

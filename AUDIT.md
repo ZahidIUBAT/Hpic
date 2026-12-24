@@ -1,3 +1,28 @@
+# 1.22.0 — a favourite is kept on the phone
+
+## What it does
+
+Starring an album (the star on the album screen) now also saves it: every picture and clip
+is downloaded into `filesDir/offline/<sha-256 of the album url>/`. That directory is app
+private — not in the gallery, not in `Download/`, not readable by any other app, and not
+touched by "clear cache" or by the cache limits.
+
+* `Offline` holds one `index.json` (`OfflineAlbum` → files) so "is this media already here?"
+  is a map lookup, and matching is done on the **path**, not the host: an album saved while
+  `cdn3` was live is still found now that `cdn5` serves it.
+* `OfflineService` is a second foreground service next to `DownloadService`, deliberately
+  not sharing its code path: three files at a time, `.part` → rename, a `text/html` answer
+  is refused (the site answers a missing file with a page, and a page is not a picture),
+  and a file already on disk is skipped so a restart continues instead of starting over.
+* Reading prefers the local copy everywhere it matters: `Thumbs.fetch` (so the grid, the
+  album pages and the reader all use it), `Thumbs.prefetch` skips the network, and
+  `ReaderActivity.startPlayback` hands ExoPlayer a `file://` URI.
+* The album header shows `Offline · 24 files · 118 MB` (or `Saving…`), the ⋯ menu has *Save
+  for offline* / *Remove the offline copy* / *Remove offline copy and un-favourite*, and
+  Settings has the switch, the total, a prune for un-favourited albums and a clear-all.
+* Un-starring deletes the copy — that is the deal the user asked for: favourite = keep.
+* `HotPicApp.onCreate` → `Offline.resume` re-queues anything left incomplete by a kill.
+
 # 1.21.0 — continuous preload, tags that accumulate, a pager that keeps going
 
 ## What changed

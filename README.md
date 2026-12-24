@@ -51,7 +51,18 @@ as `Referer`, because the CDN rejects a bare referer.
   cycling (0.5×–2×) and picture-in-picture.
 * Images pre-fetch a couple of items ahead, so swiping through a long album stays smooth.
 
-### Downloads that are just files
+### Downloads and offline
+
+Two different things, on purpose:
+
+* **Download** (`Download/HotPic/<album>/`, or one ZIP) puts files where the gallery and
+  every other app can see them. That is an export.
+* **Favourite** keeps the album for the app alone, in `filesDir/offline/`. It is not a
+  cache — the app never trims it — and it is skipped by "clear cache". Toggle the behaviour
+  in Settings ("Keep favourited albums on the phone"), where the total size is shown along
+  with *remove un-favourited copies* and *remove every copy*.
+
+## Downloads that are just files
 * Chooses a set (full album, photos only, videos only, or a single item) and saves each
   picture/video as its own file, three at a time, into
   `Download/HotPic/<album>/`.
@@ -268,6 +279,12 @@ site view is one menu tap away, and it can only ever show HotPic domains.
   is instant after the first visit, and a section's printed address is tried in every
   form the site uses (`/videos/`, `/videos`, `/t/videos`) before it is called dead. A
   chip that answers nothing twice disappears instead of failing forever.
+* **A favourite is kept on the phone.** Starring an album saves its pictures and clips into
+  the app's own private storage (`filesDir/offline/<album>/`) — not the gallery, not
+  `Download/`, no other app can see it. Opening a saved album reads those files instead of
+  the network (thumbnails, full-size pictures and video playback all do), so a favourite
+  still opens with no signal. Clearing the caches never touches it; un-starring the album
+  deletes it, and Settings lists what is held with one tap to remove it all.
 * **Tags** the site itself exposes become Browse entries, up to three top-bar chips, and
   a list on the search screen (with the recent queries) so a tag can be opened without
   typing it.
@@ -306,7 +323,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.21.0-release.apk` from
+1. Grab `HotPicBrowser-1.22.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
