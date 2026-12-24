@@ -4,28 +4,46 @@ import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.UnknownHostException
 import java.util.Collections
+import java.util.Random
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
- * Resolves hostnames with a fallback to DNS-over-HTTPS.
+ * Resolves hostnames through four different answers, in increasing order of effort.
  *
- * The phone report was unambiguous: pages on `hotpic.cc` load, but every media address
- * failed with `UnknownHostException` for `cdn3.kiwi99.space` — and `cdn2.kiwi99.space`,
- * the host `hotpic.cc/uploads/...` redirects to. The names simply do not resolve on that
- * network, which is what an ISP-side block of a CDN domain looks like. Nothing in the app
- * can fix a poisoned resolver with the system one, but a resolver reached over HTTPS can:
- * the answer comes from Cloudflare or Google, not from the ISP.
+ * The phone report is specific: `hotpic.cc` resolves (172.67.164.31) and pages load, while
+ * `cdn2.kiwi99.space` and `cdn3.kiwi99.space` answer nothing — and DNS-over-HTTPS answered
+ * nothing either, thirty times over. Two explanations remain, and they need different
+ * fixes: the resolver on that connection is lying (an ISP-side block, common for this kind
+ * of host), or the names no longer exist anywhere.
  *
- * The system resolver is always tried first, so a normal network never pays for this; DoH
- * is used only when the system has no answer, and the result is cached like a normal one.
+ * So one answer is not enough evidence. Each method is tried on its own and recorded:
+ *
+ *  1. the system resolver (fast, and the only one a healthy network ever needs);
+ *  2. plain DNS to Google, Cloudflare and Quad9 by address — a blocked *resolver* usually
+ *     still leaves port 53 to the outside open, and this is what an ISP-level NXDOMAIN
+ *     forgery fails against;
+ *  3. DNS-over-TLS to the same addresses (port 853), for networks that filter port 53;
+ *  4. DNS-over-HTTPS (Cloudflare, then Google, then both by address).
+ *
+ * [diagnose] runs all four for one host and prints exactly what each said, so a report from
+ * a phone can settle which of the two explanations is true instead of assuming one.
  */
 object HostResolver : Dns {
 
     private const val TTL_MS = 10L * 60L * 1000L
     private const val NEGATIVE_TTL_MS = 60L * 1000L
+    private const val UDP_TIMEOUT_MS = 1200
+    private const val TLS_TIMEOUT_MS = 2000
 
     private class Entry(val addresses: List<InetAddress>, val expires: Long, val source: String)
 
@@ -34,9 +52,13 @@ object HostResolver : Dns {
     /** Recent lookups, so Diagnostics can show what the network did. */
     private val recent = Collections.synchronizedList(ArrayList<String>())
 
-    var dohUsed: Int = 0
+    private val publicResolvers = listOf("8.8.8.8", "1.1.1.1", "9.9.9.9")
+
+    private val random = Random()
+
+    var fallbacks: Int = 0
         private set
-    var dohAnswered: Int = 0
+    var answered: Int = 0
         private set
 
     /** Deliberately a plain client: resolving the resolver through itself would loop. */
@@ -50,13 +72,13 @@ object HostResolver : Dns {
     }
 
     private val endpoints = listOf(
-        // Hostname endpoints first: they are what an ISP blocks least often.
         "https://cloudflare-dns.com/dns-query?type=A&name=",
         "https://dns.google/resolve?type=A&name=",
-        // Then the same services by address, for networks that also break their names.
         "https://1.1.1.1/dns-query?type=A&name=",
         "https://8.8.8.8/resolve?type=A&name="
     )
+
+    override fun toString(): String = "HotPic resolver"
 
     override fun lookup(hostname: String): List<InetAddress> {
         val now = System.currentTimeMillis()
@@ -65,7 +87,6 @@ object HostResolver : Dns {
             cache.remove(hostname)
         }
 
-        // A literal address needs no resolver at all.
         literal(hostname)?.let { return listOf(it) }
 
         val system = try {
@@ -78,16 +99,95 @@ object HostResolver : Dns {
             return system
         }
 
-        dohUsed++
-        val answer = resolveOverHttps(hostname)
-        if (answer.isNotEmpty()) {
-            dohAnswered++
-            remember(hostname, answer, now + TTL_MS, "doh")
-            return answer
+        fallbacks++
+        for (server in publicResolvers) {
+            val found = try {
+                udpQuery(hostname, server)
+            } catch (error: Throwable) {
+                emptyList()
+            }
+            if (found.isNotEmpty()) {
+                answered++
+                remember(hostname, found, now + TTL_MS, "udp:$server")
+                return found
+            }
         }
-        // Remember the failure briefly: a grid of 40 tiles must not make 40 lookups.
+
+        for (server in publicResolvers) {
+            val found = try {
+                tlsQuery(hostname, server)
+            } catch (error: Throwable) {
+                emptyList()
+            }
+            if (found.isNotEmpty()) {
+                answered++
+                remember(hostname, found, now + TTL_MS, "dot:$server")
+                return found
+            }
+        }
+
+        val overHttps = resolveOverHttps(hostname)
+        if (overHttps.isNotEmpty()) {
+            answered++
+            remember(hostname, overHttps, now + TTL_MS, "doh")
+            return overHttps
+        }
+
         remember(hostname, emptyList(), now + NEGATIVE_TTL_MS, "failed")
-        throw UnknownHostException("Unable to resolve host \"$hostname\": no answer from the system or DoH")
+        throw UnknownHostException(
+            "No answer for \"$hostname\" from the system resolver, 8.8.8.8, 1.1.1.1, 9.9.9.9 " +
+                "or DNS-over-HTTPS"
+        )
+    }
+
+    /**
+     * What the last lookup of this host found: "system", "udp:8.8.8.8", "doh", "failed",
+     * or null when it was never asked. Used to explain a failure in words a person can act
+     * on instead of an exception name.
+     */
+    fun state(host: String?): String? {
+        if (host.isNullOrBlank()) return null
+        val entry = cache[host.lowercase()] ?: cache[host] ?: return null
+        return entry.source
+    }
+
+    /** System resolver only, for callers that must not wait on the fallbacks. */
+    fun systemOnly(hostname: String): List<InetAddress> = Dns.SYSTEM.lookup(hostname)
+
+    /** Every method, one host, printed. Used by the media probe. */
+    fun diagnose(hostname: String): String {
+        val text = StringBuilder()
+        text.append("dns ").append(hostname).append('\n')
+        text.append("  system: ").append(describe {
+            Dns.SYSTEM.lookup(hostname).joinToString(", ") { it.hostAddress.orEmpty() }
+        }).append('\n')
+        for (server in publicResolvers) {
+            text.append("  udp ").append(server).append(": ").append(describe {
+                udpQuery(hostname, server).joinToString(", ") { it.hostAddress.orEmpty() }
+            }).append('\n')
+        }
+        for (server in publicResolvers) {
+            text.append("  tls ").append(server).append(": ").append(describe {
+                tlsQuery(hostname, server).joinToString(", ") { it.hostAddress.orEmpty() }
+            }).append('\n')
+        }
+        for (endpoint in endpoints) {
+            val label = endpoint.substringAfter("//").substringBefore('/')
+            text.append("  https ").append(label).append(": ").append(describe {
+                val found = httpsQuery(hostname, endpoint)
+                if (found.isEmpty()) "no answer" else found.joinToString(", ") { it.hostAddress.orEmpty() }
+            }).append('\n')
+        }
+        return text.toString()
+    }
+
+    private fun describe(block: () -> String): String {
+        return try {
+            val value = block()
+            if (value.isBlank()) "no answer" else value
+        } catch (error: Throwable) {
+            "FAILED (${error.javaClass.simpleName})"
+        }
     }
 
     private fun literal(hostname: String): InetAddress? {
@@ -101,43 +201,158 @@ object HostResolver : Dns {
         }
     }
 
+    // ------------------------------------------------------------------ wire format
+
+    private fun query(hostname: String): ByteArray {
+        val out = ByteArrayOutputStream(64)
+        val id = random.nextInt(65536)
+        out.write(id shr 8)
+        out.write(id and 0xff)
+        out.write(0x01) // recursion desired
+        out.write(0x00)
+        out.write(0x00); out.write(0x01) // one question
+        out.write(0x00); out.write(0x00)
+        out.write(0x00); out.write(0x00)
+        out.write(0x00); out.write(0x00)
+        for (label in hostname.trim('.').split('.')) {
+            val bytes = label.toByteArray(Charsets.US_ASCII)
+            if (bytes.isEmpty() || bytes.size > 63) continue
+            out.write(bytes.size)
+            out.write(bytes)
+        }
+        out.write(0x00)
+        out.write(0x00); out.write(0x01) // A
+        out.write(0x00); out.write(0x01) // IN
+        return out.toByteArray()
+    }
+
+    /**
+     * Reads the A records out of a DNS answer.
+     *
+     * Only what is needed: questions skipped, answers walked, compression pointers allowed,
+     * IPv4 addresses collected. CNAME chains are left alone because a recursive resolver
+     * normally returns the addresses alongside the alias.
+     */
+    private fun parseAnswers(packet: ByteArray): List<InetAddress> {
+        if (packet.size < 12) return emptyList()
+        val questions = ((packet[4].toInt() and 0xff) shl 8) or (packet[5].toInt() and 0xff)
+        val answers = ((packet[6].toInt() and 0xff) shl 8) or (packet[7].toInt() and 0xff)
+        var pos = 12
+        repeat(questions) {
+            pos = skipName(packet, pos) + 4
+            if (pos < 0 || pos > packet.size) return emptyList()
+        }
+        val found = ArrayList<InetAddress>(2)
+        repeat(answers) {
+            if (pos + 2 > packet.size) return found
+            pos = if ((packet[pos].toInt() and 0xC0) == 0xC0) pos + 2 else skipName(packet, pos)
+            if (pos + 10 > packet.size) return found
+            val type = ((packet[pos].toInt() and 0xff) shl 8) or (packet[pos + 1].toInt() and 0xff)
+            val length = ((packet[pos + 8].toInt() and 0xff) shl 8) or (packet[pos + 9].toInt() and 0xff)
+            val start = pos + 10
+            if (start + length > packet.size) return found
+            if (type == 1 && length == 4) {
+                val address = byteArrayOf(packet[start], packet[start + 1], packet[start + 2], packet[start + 3])
+                try {
+                    found.add(InetAddress.getByAddress(address))
+                } catch (error: Throwable) {
+                    // A bad answer is not an answer.
+                }
+            }
+            pos = start + length
+        }
+        return found
+    }
+
+    private fun skipName(packet: ByteArray, start: Int): Int {
+        var pos = start
+        while (pos < packet.size) {
+            val length = packet[pos].toInt() and 0xff
+            if (length == 0) return pos + 1
+            if ((length and 0xC0) == 0xC0) return pos + 2
+            pos += length + 1
+        }
+        return packet.size
+    }
+
+    // ------------------------------------------------------------------ transports
+
+    private fun udpQuery(hostname: String, server: String): List<InetAddress> {
+        DatagramSocket().use { socket ->
+            socket.soTimeout = UDP_TIMEOUT_MS
+            val payload = query(hostname)
+            socket.send(DatagramPacket(payload, payload.size, InetAddress.getByName(server), 53))
+            val buffer = ByteArray(2048)
+            val packet = DatagramPacket(buffer, buffer.size)
+            socket.receive(packet)
+            return parseAnswers(buffer.copyOf(packet.length))
+        }
+    }
+
+    private fun tlsQuery(hostname: String, server: String): List<InetAddress> {
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val socket = factory.createSocket() as SSLSocket
+        try {
+            socket.connect(InetSocketAddress(server, 853), TLS_TIMEOUT_MS)
+            socket.soTimeout = TLS_TIMEOUT_MS
+            socket.startHandshake()
+            val payload = query(hostname)
+            val stream = socket.outputStream
+            stream.write((payload.size shr 8) and 0xff)
+            stream.write(payload.size and 0xff)
+            stream.write(payload)
+            stream.flush()
+            val input = DataInputStream(socket.inputStream)
+            val length = input.readUnsignedShort()
+            val answer = ByteArray(length)
+            input.readFully(answer)
+            return parseAnswers(answer)
+        } finally {
+            try {
+                socket.close()
+            } catch (error: Throwable) {
+                // Already closed.
+            }
+        }
+    }
+
     private fun resolveOverHttps(hostname: String): List<InetAddress> {
         for (endpoint in endpoints) {
-            val request = try {
-                Request.Builder()
-                    .url(endpoint + java.net.URLEncoder.encode(hostname, "UTF-8"))
-                    .header("Accept", "application/dns-json")
-                    .header("User-Agent", "HotPicBrowser/${BuildConfig.VERSION_NAME}")
-                    .build()
-            } catch (error: Throwable) {
-                continue
-            }
             try {
-                bootstrap.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use
-                    val body = response.body?.string().orEmpty()
-                    if (body.isBlank()) return@use
-                    val json = JSONObject(body)
-                    val answers = json.optJSONArray("Answer") ?: return@use
-                    val found = ArrayList<InetAddress>(2)
-                    for (index in 0 until answers.length()) {
-                        val answer = answers.optJSONObject(index) ?: continue
-                        if (answer.optInt("type") != 1) continue
-                        val text = answer.optString("data")
-                        if (text.isBlank()) continue
-                        try {
-                            found.add(InetAddress.getByName(text))
-                        } catch (error: Throwable) {
-                            // A malformed answer is not an answer.
-                        }
-                    }
-                    if (found.isNotEmpty()) return found
-                }
+                val found = httpsQuery(hostname, endpoint)
+                if (found.isNotEmpty()) return found
             } catch (error: Throwable) {
                 // Try the next endpoint.
             }
         }
         return emptyList()
+    }
+
+    private fun httpsQuery(hostname: String, endpoint: String): List<InetAddress> {
+        val request = Request.Builder()
+            .url(endpoint + java.net.URLEncoder.encode(hostname, "UTF-8"))
+            .header("Accept", "application/dns-json")
+            .header("User-Agent", "HotPicBrowser/${BuildConfig.VERSION_NAME}")
+            .build()
+        bootstrap.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            val body = response.body?.string().orEmpty()
+            if (body.isBlank()) return emptyList()
+            val answers = JSONObject(body).optJSONArray("Answer") ?: return emptyList()
+            val found = ArrayList<InetAddress>(2)
+            for (index in 0 until answers.length()) {
+                val answer = answers.optJSONObject(index) ?: continue
+                if (answer.optInt("type") != 1) continue
+                val text = answer.optString("data")
+                if (text.isBlank()) continue
+                try {
+                    found.add(InetAddress.getByName(text))
+                } catch (error: Throwable) {
+                    // Skip a malformed record.
+                }
+            }
+            return found
+        }
     }
 
     private fun remember(host: String, addresses: List<InetAddress>, expires: Long, source: String) {
@@ -150,8 +365,8 @@ object HostResolver : Dns {
     /** For Diagnostics: what resolution has been doing. */
     fun summary(): String {
         val lines = StringBuilder()
-        lines.append("DoH fallbacks: ").append(dohUsed)
-            .append(", answered: ").append(dohAnswered).append('\n')
+        lines.append("fallbacks used: ").append(fallbacks)
+            .append(", answered: ").append(answered).append('\n')
         val entries = synchronized(recent) { recent.toList() }
         if (entries.isEmpty()) {
             lines.append("no lookups recorded\n")
