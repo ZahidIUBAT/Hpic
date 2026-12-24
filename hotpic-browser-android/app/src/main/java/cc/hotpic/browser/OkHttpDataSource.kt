@@ -2,10 +2,11 @@ package cc.hotpic.browser
 
 import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.TransferListener
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
@@ -14,16 +15,16 @@ import java.io.InputStream
 /**
  * The player's byte source, on the app's own OkHttp client.
  *
- * ExoPlayer's own HTTP source resolves names with the system resolver, and this phone's
- * resolver cannot see the media CDN at all — which is why every clip stopped with
- * `HttpDataSourceException` while the pages kept working. Going through [Http] means the
- * player shares the app's cookies, headers and the DNS-over-HTTPS fallback in
+ * ExoPlayer's own HTTP source resolves names with the system resolver, and the network this
+ * was reported from cannot resolve the media CDN at all — which is why every clip stopped
+ * with `HttpDataSourceException` while the pages kept working. Going through [Http] means
+ * the player shares the app's cookies, headers and the DNS-over-HTTPS fallback in
  * [HostResolver], and a `Range` request for seeking is written the same way everywhere.
  */
 class OkHttpDataSource(
     private val headers: Map<String, String>,
     private val userAgent: String
-) : DataSource {
+) : BaseDataSource(true) {
 
     class Factory(
         private val headers: Map<String, String>,
@@ -32,24 +33,19 @@ class OkHttpDataSource(
         override fun createDataSource(): DataSource = OkHttpDataSource(headers, userAgent)
     }
 
-    private val listeners = ArrayList<TransferListener>(2)
     private var call: okhttp3.Call? = null
     private var response: Response? = null
     private var stream: InputStream? = null
     private var spec: DataSpec? = null
-    private var uri: Uri? = null
+    private var currentUri: Uri? = null
     private var headersSeen: Map<String, List<String>> = emptyMap()
     private var bytesRemaining = C.LENGTH_UNSET.toLong()
     private var opened = false
 
-    override fun addTransferListener(transferListener: TransferListener) {
-        listeners.add(transferListener)
-    }
-
     override fun open(dataSpec: DataSpec): Long {
         spec = dataSpec
-        uri = dataSpec.uri
-        for (listener in listeners) listener.onTransferStart(this, true)
+        currentUri = dataSpec.uri
+        transferInitializing(dataSpec)
 
         val builder = Request.Builder()
             .url(dataSpec.uri.toString())
@@ -81,13 +77,20 @@ class OkHttpDataSource(
             answer.close()
             response = null
             throw HttpDataSource.InvalidResponseCodeException(
-                code, message, headersSeen, dataSpec
+                code, message, null, headersSeen, dataSpec, ByteArray(0)
             )
         }
         val body = answer.body
-            ?: throw HttpDataSource.HttpDataSourceException(
-                "empty body", dataSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN
+        if (body == null) {
+            answer.close()
+            response = null
+            throw HttpDataSource.HttpDataSourceException(
+                "empty body",
+                dataSpec,
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN
             )
+        }
         stream = body.byteStream()
         val contentLength = body.contentLength()
         bytesRemaining = when {
@@ -97,6 +100,7 @@ class OkHttpDataSource(
             else -> C.LENGTH_UNSET.toLong()
         }
         opened = true
+        transferStarted(dataSpec)
         return bytesRemaining
     }
 
@@ -108,8 +112,9 @@ class OkHttpDataSource(
         } else {
             minOf(bytesRemaining, length.toLong()).toInt()
         }
+        val current = stream
         val read = try {
-            stream?.read(buffer, offset, want) ?: C.RESULT_END_OF_INPUT
+            current?.read(buffer, offset, want) ?: C.RESULT_END_OF_INPUT
         } catch (error: IOException) {
             val dataSpec = spec ?: DataSpec(Uri.EMPTY)
             throw HttpDataSource.HttpDataSourceException.createForIOException(
@@ -118,11 +123,11 @@ class OkHttpDataSource(
         }
         if (read == C.RESULT_END_OF_INPUT) return C.RESULT_END_OF_INPUT
         if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= read
-        for (listener in listeners) listener.onBytesTransferred(this, read)
+        bytesTransferred(read)
         return read
     }
 
-    override fun getUri(): Uri? = uri
+    override fun getUri(): Uri? = currentUri
 
     override fun getResponseHeaders(): Map<String, List<String>> = headersSeen
 
@@ -130,7 +135,7 @@ class OkHttpDataSource(
         try {
             stream?.close()
         } catch (error: IOException) {
-            // Nothing useful to do.
+            // Nothing useful to do with it.
         }
         stream = null
         try {
@@ -143,9 +148,9 @@ class OkHttpDataSource(
         call = null
         if (opened) {
             opened = false
-            for (listener in listeners) listener.onTransferEnd(this)
+            transferEnded()
         }
-        uri = null
+        currentUri = null
         spec = null
     }
 }
