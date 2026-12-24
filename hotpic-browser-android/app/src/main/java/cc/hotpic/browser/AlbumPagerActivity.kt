@@ -298,9 +298,10 @@ class AlbumPagerActivity : Activity() {
 
     /** Tests the pictures and clips on screen against the network, and prints the answers. */
     private fun probeMedia() {
+        val card = feed.getOrNull(current) ?: return
         val holder = adapter.holderAt(current)
         toast("Probing media…")
-        MediaProbe.report(albumUrl(), holder?.itemsForProbe().orEmpty()) { report ->
+        MediaProbe.report(card.url, holder?.itemsForProbe().orEmpty()) { report ->
             runOnUiThread {
                 AlertDialog.Builder(this, R.style.HotPicDialog)
                     .setTitle("Media probe")
