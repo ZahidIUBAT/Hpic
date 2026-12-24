@@ -157,17 +157,19 @@ object Thumbs {
         }
     }
 
-    /** Same path on the site host and on the media CDN, site host first. */
+    /**
+     * The address as given first, then the same path on the other host.
+     *
+     * The order matters: `hotpic.cc/uploads/...` answers with an HTML page of its own
+     * (which is not a picture) on some networks, so asking the CDN copy first saves a
+     * wasted round trip; on others the CDN name does not resolve at all and the site-host
+     * copy, which redirects back to the CDN, is the one that works.
+     */
     private fun variants(url: String): List<String> {
         val out = ArrayList<String>(2)
-        val original = Trust.originalVariant(url)
-        if (original != null) {
-            out.add(original)
-            out.add(url)
-            return out
-        }
         out.add(url)
-        Trust.cdnVariant(url)?.let { if (it != url) out.add(it) }
+        val other = Trust.originalVariant(url) ?: Trust.cdnVariant(url)
+        if (other != null && other != url) out.add(other)
         return out
     }
 

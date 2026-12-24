@@ -29,7 +29,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -216,12 +215,11 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         headers["Accept"] = "*/*"
         headers["Accept-Language"] = "en-US,en;q=0.9"
 
-        val http = DefaultHttpDataSource.Factory()
-            .setDefaultRequestProperties(headers)
-            .setUserAgent(SiteEngine.USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(20000)
-            .setReadTimeoutMs(30000)
+        // The player goes through the app's OkHttp client, so a network whose resolver
+        // cannot see the media CDN still plays: same cookies, same headers, same
+        // DNS-over-HTTPS fallback as the thumbnails and downloads.
+        val http: androidx.media3.datasource.DataSource.Factory =
+            OkHttpDataSource.Factory(headers, SiteEngine.USER_AGENT)
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15000, 60000, 1000, 2000)
@@ -445,6 +443,17 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun startPlayback(item: MediaItem, startAt: Long = 0L) {
         val built = player ?: return
+        // A "video" whose address ends in .jpg/.webp is a page's preview image, not a
+        // clip: handing it to the player only produces a decoder error that reads like a
+        // broken file. Say what actually happened instead.
+        if (item.isVideo && PICTURE_EXTENSION.containsMatchIn(item.url)) {
+            VideoLog.failure("resolved to a picture: ${item.url}")
+            showIssue(
+                "This clip's address came back as a picture, so there is nothing to play.\n" +
+                    "Try again, or open the page in the site view."
+            )
+            return
+        }
         loading.visibility = View.VISIBLE
         renderedFirstFrame = false
         sawVideoTrack = false
@@ -961,5 +970,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     companion object {
         private const val TYPE_PHOTO = 0
         private const val TYPE_VIDEO = 1
+        private val PICTURE_EXTENSION =
+            Regex("\\.(?:jpe?g|png|webp|gif|avif|bmp|jfif)$", RegexOption.IGNORE_CASE)
     }
 }
