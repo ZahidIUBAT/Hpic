@@ -64,6 +64,28 @@ object MediaProbe {
                 Trust.cdnVariant(item.url)?.let { variants.add(it) }
                 for (url in variants) probe(url, referer, text)
             }
+
+            // Last, and only for the hosts that could not be reached: every resolver
+            // method on its own. This is the block that says whether a name is blocked
+            // or gone.
+            val broken = LinkedHashSet<String>()
+            for (item in sample) {
+                for (candidate in listOfNotNull(item.url, item.thumbUrl())) {
+                    val host = Trust.hostOf(candidate) ?: continue
+                    if (broken.size >= 1) break
+                    if (broken.contains(host)) continue
+                    val reachable = try {
+                        HostResolver.systemOnly(host).isNotEmpty()
+                    } catch (error: Throwable) {
+                        false
+                    }
+                    if (!reachable) broken.add(host)
+                }
+            }
+            for (host in broken) {
+                text.append("\n== resolvers for ").append(host).append(" ==\n")
+                text.append(HostResolver.diagnose(host))
+            }
             main.post { callback(text.toString()) }
         }
     }
@@ -72,7 +94,9 @@ object MediaProbe {
         val host = Trust.hostOf(url)
         if (host != null) {
             val looked = try {
-                val addresses = HostResolver.lookup(host)
+                // The system resolver only: the full fallback chain is printed once, at
+                // the end, for the hosts that actually failed.
+                val addresses = HostResolver.systemOnly(host)
                 if (addresses.isEmpty()) "no addresses" else addresses.joinToString(", ") { it.hostAddress.orEmpty() }
             } catch (error: Throwable) {
                 "FAILED (${error.javaClass.simpleName})"

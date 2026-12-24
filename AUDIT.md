@@ -1,3 +1,38 @@
+# 1.18.0 — the resolver ladder, and evidence instead of one guess
+
+The 1.17.0 media probe reported `DoH fallbacks: 30, answered: 0` for `cdn2.kiwi99.space` and
+`cdn3.kiwi99.space`, while `hotpic.cc` resolved normally (172.67.164.31) and even an ad
+domain resolved. Two explanations fit that, and they need opposite responses: the resolver
+on that connection is lying, or the names no longer exist anywhere. One method cannot tell
+them apart, so this build uses four and records each.
+
+## What changed
+
+1. **`HostResolver` now tries, in order:** the system resolver → plain DNS over UDP to
+   `8.8.8.8`, `1.1.1.1`, `9.9.9.9` → DNS-over-TLS to the same (port 853) → DNS-over-HTTPS
+   (Cloudflare, Google, then both by address). Own wire-format query and answer parser
+   (question skipping, compression pointers, A records), 1.2 s UDP and 2 s TLS timeouts,
+   results cached 10 minutes and failures 60 seconds. `toString()` is now "HotPic
+   resolver", so failures no longer read `HostResolver@e150d35`.
+2. **`HostResolver.diagnose(host)`** prints every method separately for one host — system,
+   each UDP server, each TLS server, each DoH endpoint — and the media probe appends it for
+   the first host the system resolver could not resolve. That is the block that says
+   "blocked" or "gone" without another round of guessing.
+3. **The reader explains an unreachable host in words**: when the player fails and the
+   media host's last lookup came back empty from every method, the panel says so and points
+   at the site view, instead of showing `HttpDataSourceException`.
+4. The media probe's per-URL `dns` line now uses the system resolver only, so the report
+   stays fast; the full ladder is printed once, at the end.
+
+## What the next report distinguishes
+
+* `udp 8.8.8.8: <address>` and the media loads → the ISP's resolver was lying; the fix
+  already shipped.
+* every method "no answer" for the CDN but `system: 172.67.164.31` for `hotpic.cc` → the
+  names are gone from public DNS. Then no client-side resolver can help: the site is
+  serving links to a host that no longer exists, and the honest options are a third-party
+  relay (a privacy decision, so not done silently) or waiting for the site.
+
 # 1.17.0 — the postmortem the probes made possible
 
 ## What the phone's probes showed

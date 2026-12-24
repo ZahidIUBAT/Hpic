@@ -322,7 +322,17 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                     startPlayback(current)
                     return
                 }
-                showIssue("This clip won't play here ($reason).\nThe link may have expired, or the format isn't supported.")
+                val host = Trust.hostOf(current?.url)
+                val detail = if (host != null && HostResolver.state(host) == "failed") {
+                    "The site's media host ($host) has no address on this network — the system " +
+                        "resolver, Google, Cloudflare and Quad9 all answered nothing. That is the " +
+                        "site's storage being unreachable, not the clip being broken. Open it in " +
+                        "the site view to confirm."
+                } else {
+                    "This clip won't play here ($reason).\nThe link may have expired, or the " +
+                        "format isn't supported."
+                }
+                showIssue(detail)
             }
         })
         player = built
