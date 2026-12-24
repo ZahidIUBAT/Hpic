@@ -1,3 +1,37 @@
+# 1.20.0 — the CDN moved: cdn5 is live, cdn2/cdn3 are gone
+
+## What the 1.19.0 probe found
+
+```
+== other names in that zone ==
+  kiwi99.space:          104.21.56.225, 172.67.156.62
+  cdn5.kiwi99.space:     172.67.156.62, 104.21.56.225     <- live
+  cdn6.kiwi99.space:     172.67.156.62, 104.21.56.225     <- live
+  cdn1/cdn2/cdn4/img/static/files/media/dl: no answer
+== hosts on the page ==
+  hotpic.cc          x171
+  cdn5.kiwi99.space   x63   /uploads/2026/12/02/.../thumb/0...
+```
+
+The site is fine. It moved its storage to **cdn5** and the app was still rewriting every
+`/uploads/` path onto **cdn3**, a name that no longer exists. That single hardcoded host in
+`Trust.cdnVariant` is what broke thumbnails, album pictures, the reader and downloads at the
+same time — not the network, not the resolver, not the referer.
+
+## What changed
+
+1. **`Trust.liveCdnHost()`** — asks the ordinary resolver which of the numbered names still
+   answers (cdn5, cdn6, cdn4, cdn1, cdn3, cdn2) and caches the first hit for the session.
+   `cdnVariant()` writes `/uploads/` paths onto *that* host.
+2. **`Trust.repairCdn(url)`** — rewrites any retired `cdnN.kiwi99.space` address onto the
+   live one, keeping the path. Applied where media enters the app (`canonicalMediaUrl`, so
+   both fresh and cached albums), in `Thumbs.fetch`, and in `ReaderActivity.startPlayback`,
+   so old cache entries and in-flight lists stop pointing at a name that cannot resolve.
+3. **Thumbnail candidate order** is now live-CDN first, then the address as given, then the
+   site-host copy — the site host answers `/uploads/` with an HTML page, so trying it first
+   was a wasted round trip.
+4. `== cdn ==` in Diagnostics and in the media probe prints `live cdn host`.
+
 # 1.19.0 — the CDN is gone from public DNS (and what that means)
 
 ## What the 1.18.0 probe said

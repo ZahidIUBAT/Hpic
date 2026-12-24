@@ -27,7 +27,9 @@ fun canonicalMediaUrl(raw: String?): String? {
         value.startsWith("https://") -> value
         else -> return null
     }
-    return Trust.cdnVariant(withScheme) ?: withScheme
+    // A cached album may still hold a CDN address the site has retired; the live one
+    // serves the same /uploads/ tree, so the name is swapped on the way in.
+    return Trust.cdnVariant(withScheme) ?: Trust.repairCdn(withScheme) ?: withScheme
 }
 
 /** One picture or video inside an album. */

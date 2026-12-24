@@ -877,6 +877,9 @@ class HomeActivity : FragmentActivity() {
             append("Picture cache: ${Settings.formatBytes(DiskCache.sizeBytes())} of ${Settings.imageCacheMb} MB\n")
             append("Video cache: ${Settings.formatBytes(MediaCache.sizeBytes())} of ${Settings.videoCacheMb} MB\n")
             append("Software video decoding: ${Settings.softwareVideo}\n")
+            append("\n== cdn ==\n")
+            val liveCdn = Trust.liveCdnHost() ?: "none answers"
+            append("live cdn host: $liveCdn\n")
             append("\n== dns ==\n")
             append(HostResolver.summary())
             append("\n== images ==\n")

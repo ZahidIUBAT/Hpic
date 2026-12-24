@@ -105,6 +105,67 @@ object Trust {
         }
     }
 
+    /** The numbered CDN names this site has used, the one in use today first. */
+    private val cdnNames = listOf(
+        "cdn5.kiwi99.space", "cdn6.kiwi99.space", "cdn4.kiwi99.space",
+        "cdn1.kiwi99.space", "cdn3.kiwi99.space", "cdn2.kiwi99.space"
+    )
+
+    private val cdnHost = Regex("^cdn\\d+\\.kiwi99\\.space$", RegexOption.IGNORE_CASE)
+
+    private val liveCdn = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+    /**
+     * The CDN host that actually answers, chosen once per session.
+     *
+     * The site moved its files to `cdn5.kiwi99.space` while the app kept rewriting every
+     * upload path to `cdn3` — and `cdn2`/`cdn3` no longer have a DNS record at all, which is
+     * why every thumbnail, picture and clip failed at the same moment. The page's own HTML
+     * names `cdn5`; this asks the ordinary resolver which of the numbered names still
+     * exists and remembers the answer.
+     */
+    fun liveCdnHost(): String? {
+        liveCdn.get()?.let { return it }
+        for (name in cdnNames) {
+            val answers = try {
+                HostResolver.systemOnly(name)
+            } catch (error: Throwable) {
+                emptyList()
+            }
+            if (answers.isEmpty()) continue
+            if (liveCdn.compareAndSet(null, name)) {
+                extraMediaHosts.add(name)
+            }
+            return liveCdn.get()
+        }
+        return null
+    }
+
+    /** Forget the chosen CDN host, so the next request looks again. */
+    fun resetCdnHost() {
+        liveCdn.set(null)
+    }
+
+    /**
+     * Rewrites a retired CDN name onto the live one, keeping the path.
+     *
+     * Everything the app shows is a `/uploads/...` path, and every numbered CDN serves the
+     * same tree, so a cached album full of `cdn3` addresses keeps working after the move.
+     */
+    fun repairCdn(raw: String?): String? {
+        if (raw.isNullOrBlank()) return raw
+        val uri = parse(raw) ?: return raw
+        val host = uri.host?.lowercase() ?: return raw
+        if (!cdnHost.matches(host)) return raw
+        val live = liveCdnHost() ?: return raw
+        if (live.equals(host, ignoreCase = true)) return raw
+        return try {
+            uri.buildUpon().authority(live).build().toString()
+        } catch (error: Throwable) {
+            raw
+        }
+    }
+
     /**
      * The site-host copy of a CDN URL, used as a second attempt for images.
      * Returns null when [raw] is not a CDN media URL.
@@ -113,7 +174,9 @@ object Trust {
         if (raw.isNullOrBlank()) return null
         return try {
             val uri = Uri.parse(raw)
-            if (uri.host?.lowercase() != "cdn3.kiwi99.space") return null
+            val host = uri.host?.lowercase() ?: return null
+            if (isSiteHost(host)) return null
+            if (!host.endsWith(".kiwi99.space")) return null
             val path = uri.path ?: return null
             if (!path.startsWith("/uploads/")) return null
             uri.buildUpon().authority("hotpic.cc").build().toString()
@@ -122,7 +185,7 @@ object Trust {
         }
     }
 
-    /** Rewrites a HotPic /uploads/ path onto the public media CDN. */
+    /** Rewrites a HotPic /uploads/ path onto the CDN that is live today. */
     fun cdnVariant(raw: String): String? {
         return try {
             val uri = Uri.parse(raw)
@@ -130,8 +193,8 @@ object Trust {
             if (!isSiteHost(host)) return null
             val path = uri.path ?: return null
             if (!path.startsWith("/uploads/")) return null
-            val builder = uri.buildUpon().authority("cdn3.kiwi99.space")
-            builder.build().toString()
+            val target = liveCdnHost() ?: "cdn5.kiwi99.space"
+            uri.buildUpon().authority(target).build().toString()
         } catch (error: Exception) {
             null
         }
