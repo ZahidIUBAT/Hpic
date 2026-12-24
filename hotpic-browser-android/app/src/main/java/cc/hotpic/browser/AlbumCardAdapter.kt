@@ -18,11 +18,36 @@ class AlbumCardAdapter(
 
     private val items = ArrayList<AlbumCard>()
 
+    init {
+        // Stable ids keep RecyclerView from rebinding rows that did not change, which is
+        // what "flicker" looks like: every cover re-requested on every update.
+        setHasStableIds(true)
+    }
+
+    /**
+     * Shows [cards]. When the new list is the old list plus more (a page arrived), only
+     * the added rows are notified: the covers already on screen are left alone.
+     */
     fun submit(cards: List<AlbumCard>) {
+        if (cards.isEmpty()) {
+            val had = items.size
+            items.clear()
+            if (had > 0) notifyItemRangeRemoved(0, had)
+            return
+        }
+        if (items.isNotEmpty() && cards.size > items.size && cards.subList(0, items.size) == items) {
+            val start = items.size
+            items.addAll(cards.subList(start, cards.size))
+            notifyItemRangeInserted(start, cards.size - start)
+            return
+        }
         items.clear()
         items.addAll(cards)
         notifyDataSetChanged()
     }
+
+    override fun getItemId(position: Int): Long =
+        items.getOrNull(position)?.url?.hashCode()?.toLong() ?: RecyclerView.NO_ID
 
     fun append(cards: List<AlbumCard>): Int {
         if (cards.isEmpty()) return 0

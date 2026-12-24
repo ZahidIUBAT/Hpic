@@ -42,6 +42,8 @@ class HomeActivity : FragmentActivity() {
     /** Which section the feed is showing, so its chip can stay lit. */
     private var activeSection: String? = null
     private var lockAsking = false
+    /** True once the current grid has no further pages; reset whenever it changes. */
+    private var listEnded = false
     private lateinit var feedTitleView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -207,7 +209,10 @@ class HomeActivity : FragmentActivity() {
             loadingFeed = false
             loadingMore = false
             this.refresh.isRefreshing = false
+            val wasEmpty = adapter.itemCount == 0
             adapter.submit(Repository.feed)
+            listEnded = false
+            if (wasEmpty && Repository.feed.isNotEmpty()) fadeFeedIn()
             if (ok && Repository.feed.isNotEmpty()) {
                 activeSection = null
                 hideStatus()
@@ -222,13 +227,15 @@ class HomeActivity : FragmentActivity() {
     }
 
     private fun loadMore() {
-        if (loadingMore || loadingFeed) return
+        if (loadingMore || loadingFeed || listEnded) return
         loadingMore = true
         val done: (Boolean, String?) -> Unit = { ok, message ->
             loadingMore = false
             if (ok) {
                 adapter.submit(Repository.feed)
             } else if (message != null && message.startsWith("No more")) {
+                // Once a list has nothing more, stop asking on every scroll.
+                listEnded = true
                 toast(message)
             }
         }
@@ -320,6 +327,14 @@ class HomeActivity : FragmentActivity() {
         return view
     }
 
+    /** A short fade the first time a grid has something to show. */
+    private fun fadeFeedIn() {
+        if (!::feedView.isInitialized) return
+        feedView.animate().cancel()
+        feedView.alpha = 0.2f
+        feedView.animate().alpha(1f).setDuration(220L).start()
+    }
+
     /** Names the section above the grid instead of leaving the feed anonymous. */
     private fun updateFeedTitle() {
         val title = Repository.feedTitle
@@ -331,6 +346,7 @@ class HomeActivity : FragmentActivity() {
         showStatus("Loading $label…", retry = false)
         Repository.loadSection(url) { ok, message, used ->
             adapter.submit(Repository.feed)
+            listEnded = false
             if (ok) {
                 activeSection = used ?: url
                 hideStatus()
@@ -642,6 +658,7 @@ class HomeActivity : FragmentActivity() {
         showStatus("Searching for \"$query\"…", retry = false)
         Repository.search(query) { ok, message ->
             adapter.submit(Repository.feed)
+            listEnded = false
             activeSection = null
             buildNav()
             if (ok) {

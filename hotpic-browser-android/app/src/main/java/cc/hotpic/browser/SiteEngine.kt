@@ -332,6 +332,43 @@ class SiteEngine(val webView: WebView) {
         }
     }
 
+    /**
+     * Moves the list on screen to its next page.
+     *
+     * Three ways, in the order a person would try them: the site's own pager link, then
+     * a "load more" style button, then a scroll for lists that simply append. The method
+     * actually used is reported back, so the app can cache what worked and show it in
+     * Diagnostics instead of guessing.
+     */
+    fun nextPage(callback: (Page?, String) -> Unit) {
+        val current = loadedUrl ?: webView.url
+        if (current == null || !Trust.isSiteUrl(current)) {
+            callback(null, "none")
+            return
+        }
+        if (active != null) {
+            callback(null, "busy")
+            return
+        }
+        try {
+            webView.evaluateJavascript(PAGER_SCRIPT) { raw ->
+                val outcome = decodeJson(raw ?: "")
+                when {
+                    outcome == "none" -> callback(null, "none")
+                    outcome == "button" -> handler.postDelayed({
+                        more(2) { page -> callback(page, "button") }
+                    }, 900L)
+                    Trust.isSiteUrl(outcome) -> request(outcome, 0, PRIORITY_HIGH) { page ->
+                        callback(page, "link")
+                    }
+                    else -> callback(null, "none")
+                }
+            }
+        } catch (error: Throwable) {
+            callback(null, "error")
+        }
+    }
+
     /** Re-scrolls the page that is already loaded and extracts it again. */
     fun more(scrolls: Int = 2, callback: (Page?) -> Unit) {
         val current = loadedUrl ?: webView.url
@@ -649,6 +686,49 @@ class SiteEngine(val webView: WebView) {
                 return 'none';
               } catch (e) { return 'error'; }
             })(__QUERY__)
+        """.trimIndent()
+
+        /**
+         * Finds the way forward on a list page: the pager link (returned as a URL), or a
+         * button that loads more (clicked, returns "button"), or nothing.
+         */
+        private val PAGER_SCRIPT = """
+            (function(){
+              try {
+                var links = document.querySelectorAll('a[href]');
+                var next = null;
+                for (var i = 0; i < links.length; i++) {
+                  var a = links[i];
+                  var rel = (a.getAttribute('rel') || '').toLowerCase();
+                  var text = (a.textContent || '').trim().toLowerCase();
+                  var label = (a.getAttribute('aria-label') || '').toLowerCase();
+                  if (rel.indexOf('next') >= 0 || text === 'next' || text === '\u203a' ||
+                      text === '\u00bb' || text === '>' || label.indexOf('next') >= 0) {
+                    next = a; break;
+                  }
+                }
+                if (!next) {
+                  var pager = document.querySelectorAll(
+                    '.pagination a, .pager a, .hp-pager a, [class*=pagination] a, [class*=pager] a');
+                  for (var j = 0; j < pager.length; j++) {
+                    if (pager[j].classList.contains('next') || pager[j].getAttribute('rel') === 'next') {
+                      next = pager[j]; break;
+                    }
+                  }
+                }
+                if (next && next.href) return next.href;
+                var buttons = document.querySelectorAll('button, a[role=button], [class*=more], [class*=load]');
+                for (var k = 0; k < buttons.length; k++) {
+                  var b = buttons[k];
+                  var t = (b.textContent || '').trim().toLowerCase();
+                  if (t.indexOf('more') >= 0 || t.indexOf('load') >= 0 || t.indexOf('next') >= 0 ||
+                      t.indexOf('show') >= 0) {
+                    try { b.click(); return 'button'; } catch (e) {}
+                  }
+                }
+                return 'none';
+              } catch (e) { return 'none'; }
+            })()
         """.trimIndent()
 
         const val USER_AGENT =

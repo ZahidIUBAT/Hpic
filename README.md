@@ -110,8 +110,18 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * **Later** hides the prompt, **Skip this version** stops that build from being offered
   again. Both live in *Settings → Updates*, which also has **Check now**.
 
+### Animations
+
+* One set of transitions for the whole app, declared once in the theme: pages fade and
+  push 7% sideways in 210 ms, dialogs and the site view pop in with a 180 ms scale, and
+  closing reverses it. Cards ripple on press.
+* Nothing waits for an animation to finish: the transitions are view animations, not
+  window transitions, so a tap during one still lands.
+
 ### Album reliability
 
+* A clip that refuses to play is retried once on the other host (the site's own host and
+  the CDN), because the site lists one and serves from the other.
 * Cache entries are named by a SHA-256 of their address; the old hash-length naming could
   collide and show one album's pictures under another. The old cache is cleared once on
   upgrade.
@@ -140,8 +150,14 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ### Paging, menu and the app lock
 
-* "Load more" asks for the site's own next page (its pager link, then `?page=N`,
-  `/page/N`). Sections page the same way and keep what they already had.
+* "Load more" asks the site for its next page in plain HTTP first (its pager link, then
+  `?page=N`, `/page/N`). When none of those answer, the page itself is asked: the hidden
+  engine finds the site's pager link and follows it, or presses its "load more" button,
+  or scrolls a list that appends. Whatever worked is reported in Diagnostics
+  (`page-link`, `page-button`, `page-scroll`), and the page it landed on is read once over
+  HTTP so the next page costs one request.
+* A list that has answered "no more" stops asking on every scroll, and a section is only
+  skipped for ten minutes after failing twice — not for the rest of the session.
 * The ⋮ menu is short and iconised: Categories, Site, Shield, Sign in, App lock, Settings,
   Diagnostics, About. Search, bookmarks, downloads and refresh have their own buttons.
 * A star sits left of the search button and opens the saved albums.
@@ -176,8 +192,13 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * **The last feed is on disk**, so a cold start paints the grid immediately and refreshes
   underneath it. Same for album screens, which already came from `AlbumCache`.
 * **Sections are cached** (5 minutes) and answered in milliseconds the second time.
-* Thumbnails decode on six threads instead of four, with a 48 MB bitmap cache; the
-  engine's settle delay is 420 ms instead of 650 ms.
+* Thumbnails decode on twelve threads with a 96 MB bitmap cache, and pictures fade in
+  over 130 ms instead of popping; the engine's settle delay is 420 ms instead of 650 ms.
+* **Every page and every picture gets one retry** (240 ms apart) before it is called a
+  failure — a dropped connection on a mobile network is the commonest reason a grid
+  "sometimes" does not load. Server errors (5xx) are retried; a real 404 is not.
+* Five neighbouring albums are read in the background around the one on screen, four
+  directions, and the forty covers below the fold are fetched before they are needed.
 * **Menu → Diagnostics → `== speed ==`** prints the moving average for each path
   (`feed-http`, `feed-engine`, `section-cache`, `section-http`, `album-http`) with how
   many times it ran, so "faster" is a number rather than an impression.
@@ -193,7 +214,13 @@ site view is one menu tap away, and it can only ever show HotPic domains.
   is instant after the first visit, and a section's printed address is tried in every
   form the site uses (`/videos/`, `/videos`, `/t/videos`) before it is called dead. A
   chip that answers nothing twice disappears instead of failing forever.
-* **Tags** the site itself exposes become Browse entries and up to three top-bar chips.
+* **Tags** the site itself exposes become Browse entries, up to three top-bar chips, and
+  a list on the search screen (with the recent queries) so a tag can be opened without
+  typing it. A tag page is read like any other list: albums, or the pictures themselves
+  when the tag holds individual files.
+* Picture routes the site uses besides `/i/` and `/v/` — `/p/`, `/pic/`, `/post/`,
+  `/watch/`, `/view/`, `/photo/`, `/picture/` — are recognised as single files, so a tag
+  or search result made of those links opens in the reader instead of being ignored.
 
 ### Signing in
 * *Menu → Sign in to the site* opens the site's own login page in a real WebView.
@@ -221,7 +248,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.13.0-release.apk` from
+1. Grab `HotPicBrowser-1.14.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

@@ -105,7 +105,12 @@ class AlbumPagerActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        adapter.notifyDataSetChanged()
+        // Rebinding every page here made the whole pager flash after any dialog or
+        // download. The visible page only needs its header and download state refreshed.
+        if (::adapter.isInitialized) {
+            updateHeader(current)
+            adapter.onDownloadsChanged(DownloadStore.snapshot().associateBy { it.id })
+        }
     }
 
     override fun onStart() {
@@ -409,10 +414,12 @@ class AlbumPagerActivity : Activity() {
         }
 
         fun bind(entry: AlbumCard, position: Int) {
+            val sameAlbum = card?.url == entry.url
             card = entry
             requested = false
             token++
             filter = prefs().getInt(KEY_FILTER, FILTER_ALL)
+            if (!sameAlbum) gridAdapter.data = emptyList()
             if (gridAdapter.count > 0) hideState()
             title.text = entry.title
             title.visibility = View.GONE

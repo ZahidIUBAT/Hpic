@@ -72,6 +72,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private val handler = Handler(Looper.getMainLooper())
     private val resolver = java.util.concurrent.Executors.newFixedThreadPool(2)
     private var items: List<MediaItem> = emptyList()
+
+    /** One retry on the other host per page, so a broken clip cannot loop. */
+    private var triedAlternate = false
     private var index = 0
     private var player: ExoPlayer? = null
     private var videoAspect: Rational? = null
@@ -291,6 +294,20 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 }
                 val reason = error.cause?.javaClass?.simpleName ?: error.javaClass.simpleName
                 VideoLog.failure("$reason (code ${error.errorCode})")
+                // The site lists media on its own host but serves it from a CDN (and the
+                // other way round). A refusal on one host is often a working file on the
+                // other, so try that before telling the user the clip is broken.
+                val current = items.getOrNull(index)
+                if (!triedAlternate && current != null) {
+                    val alternate = Trust.cdnVariant(current.url) ?: Trust.originalVariant(current.url)
+                    if (alternate != null && alternate != current.url) {
+                        triedAlternate = true
+                        CrashGuard.note("video-alternate-host")
+                        VideoLog.failure("retrying on the other host")
+                        startPlayback(current.copy(url = alternate))
+                        return
+                    }
+                }
                 showIssue("This clip won't play here ($reason).\nThe link may have expired, or the format isn't supported.")
             }
         })
@@ -366,6 +383,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     }
 
     private fun prepare(item: MediaItem) {
+        triedAlternate = false
         loading.visibility = View.VISIBLE
         val position = index
         resolveItem(item) { ready ->

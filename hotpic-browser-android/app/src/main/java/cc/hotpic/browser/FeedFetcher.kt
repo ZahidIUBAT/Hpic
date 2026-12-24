@@ -29,7 +29,9 @@ object FeedFetcher {
     )
 
     private val ALBUM_PATH = Regex("^/album/[A-Za-z0-9_-]+/?$")
-    private val ITEM_PATH = Regex("^/(?:i|image|photo|v|video)/[A-Za-z0-9_-]+/?$")
+    private val ITEM_PATH = Regex(
+        "^/(?:i|x|v|p|pic|picture|image|photo|post|watch|view|video|videos)/[A-Za-z0-9_-]+/?$"
+    )
     private val TAG_PATH = Regex("^/t/([A-Za-z0-9_-]+)/?$")
     private val NAV_WORDS = setOf(
         "home", "albums", "album", "all", "recent", "latest", "new", "popular",
