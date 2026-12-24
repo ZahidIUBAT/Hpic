@@ -259,6 +259,14 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * **Every page and every picture gets one retry** (240 ms apart) before it is called a
   failure — a dropped connection on a mobile network is the commonest reason a grid
   "sometimes" does not load. Server errors (5xx) are retried; a real 404 is not.
+* **An album fills in while it is being read.** Item pages are resolved four at a time and
+  merged into the grid as they arrive (the whole album used to wait for its last page), and
+  a tile on screen without a picture asks for *its own* page first, on two dedicated
+  threads, instead of queueing behind the rest of the album.
+* **A tile that fails is not latched.** A stalled or rate-limited thumbnail is retried once
+  (1.4 s, then 2.8 s); a real 404 or an HTML answer is remembered as hopeless and never
+  asked again. Thumbnail preloads are spaced 25 ms apart instead of fired in a burst, so
+  the CDN has less reason to answer 429.
 * Three neighbouring albums are read in the background on each side of the one on screen;
   the grid keeps two pages of the home list fetched ahead (so two presses of "load more"
   are instant), and eight albums plus their covers are warmed on a fresh feed.
@@ -323,7 +331,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.22.0-release.apk` from
+1. Grab `HotPicBrowser-1.23.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

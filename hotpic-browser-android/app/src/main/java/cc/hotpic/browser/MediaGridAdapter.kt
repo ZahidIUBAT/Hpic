@@ -26,11 +26,35 @@ class MediaGridAdapter(
             notifyDataSetChanged()
         }
 
-    var data: List<MediaItem> = emptyList()
+    private var items: List<MediaItem> = emptyList()
+
+    var data: List<MediaItem>
+        get() = items
         set(value) {
-            field = value
+            items = value
             notifyDataSetChanged()
         }
+
+    /**
+     * Swaps the model without rebinding any cell.
+     *
+     * Used when an album's pages finish resolving: the pictures on screen are the same
+     * ones, only the file behind each tile is now known. Rebinding there reloaded every
+     * visible thumbnail and made the grid flash while the user was scrolling.
+     */
+    fun setDataQuietly(value: List<MediaItem>) {
+        items = value
+    }
+
+    /** True when both lists would draw the same pictures in the same order. */
+    fun samePictures(other: List<MediaItem>): Boolean {
+        if (other === data) return true
+        if (other.size != data.size) return false
+        for (index in data.indices) {
+            if (other[index].thumbUrl() != data[index].thumbUrl()) return false
+        }
+        return true
+    }
 
     override fun getCount(): Int = data.size
 
@@ -88,12 +112,22 @@ class MediaGridAdapter(
             }
         }
 
-        val image = item.thumbUrl() ?: if (item.isVideo) null else item.url
+        val image = item.thumbUrl()
         val side = if (cell > 0) cell else 220
         // Pictures fall back to the full file when the thumbnail itself is missing; a
         // video cannot, so it keeps the CDN copy of its poster.
         val alternate = if (item.isVideo) Trust.originalVariant(image) else item.url
-        Thumbs.load(thumb, image, alternate, referer(), side)
+        if (image == null) {
+            // Nothing to draw: this tile is an item page whose file has not been read yet.
+            // Ask for that page now instead of waiting behind the rest of the album, and
+            // say so, rather than leaving a blank square that never explains itself.
+            label.text = "…"
+            label.visibility = View.VISIBLE
+            Thumbs.load(thumb, null, null, referer(), side)
+            Repository.prioritise(item.page, referer())
+        } else {
+            Thumbs.load(thumb, image, alternate, referer(), side)
+        }
 
         view.setOnClickListener { onClick(position) }
         view.setOnLongClickListener {

@@ -78,6 +78,16 @@ object Thumbs {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
+    /**
+     * Keys that will never work: a 404, an HTML answer, a file that is not a picture.
+     * Asking again cannot change those, so they are not retried.
+     */
+    private val permanent = Collections.synchronizedSet(HashSet<String>())
+
+    /** How many times a key has been attempted, so a stall gets one more chance. */
+    private val attempts = Collections.synchronizedMap(HashMap<String, Int>())
+    private const val MAX_ATTEMPTS = 2
+
     fun load(
         view: ImageView,
         primary: String?,
@@ -115,11 +125,32 @@ object Thumbs {
             }
             val result = bitmap
             main.post {
-                if (result != null) cache.put(key, result)
-                if (onBitmap != null) {
-                    onBitmap.invoke(result)
-                } else if (view.tag == key && result != null) {
-                    show(view, result)
+                if (result != null) {
+                    cache.put(key, result)
+                    if (onBitmap != null) {
+                        onBitmap.invoke(result)
+                    } else if (view.tag == key) {
+                        show(view, result)
+                    }
+                    return@post
+                }
+                // Nothing arrived. A stalled, dropped or rate-limited request is worth one
+                // more try; a 404 or an HTML answer is not. Leaving the tile latched with
+                // a failed key is exactly what "scroll down and the files stop loading"
+                // looked like: the tile can never ask again.
+                if (onBitmap == null && view.tag == key) view.tag = null
+                val hopeless = candidates.isNotEmpty() && candidates.all { permanent.contains(it) }
+                val tries = (attempts[key] ?: 0) + 1
+                if (attempts.size > 4000) attempts.clear()
+                if (permanent.size > 6000) permanent.clear()
+                attempts[key] = tries
+                if (!hopeless && tries < MAX_ATTEMPTS) {
+                    main.postDelayed({
+                        val stillWanted = onBitmap != null || view.tag == null || view.tag == key
+                        if (stillWanted) load(view, primary, alternate, referer, sizePx, onBitmap)
+                    }, 1400L * tries)
+                } else {
+                    onBitmap?.invoke(null)
                 }
             }
         }
@@ -142,6 +173,8 @@ object Thumbs {
     /** Drops the in-memory bitmaps so a cleared disk cache is really cleared. */
     fun forget() {
         cache.evictAll()
+        permanent.clear()
+        attempts.clear()
     }
 
     /** Warm the cache for a page the user is about to swipe to. */
@@ -185,6 +218,7 @@ object Thumbs {
             // Keep the host in the log: "which host was refused" is the one fact that
             // explains a whole grid of blank tiles.
             ImageLog.fail(url, "host not allowed")
+            permanent.add(rawUrl)
             return null
         }
         // A favourited album is on the phone: read that copy, never the network.
@@ -235,6 +269,7 @@ object Thumbs {
         response.use { res ->
             if (!res.isSuccessful) {
                 ImageLog.fail(url, "HTTP ${res.code}")
+                if (res.code == 404 || res.code == 410) permanent.add(rawUrl)
                 return null
             }
             val type = res.header("Content-Type").orEmpty()
@@ -252,12 +287,14 @@ object Thumbs {
             // A block page arrives as HTML with a 200 status.
             if (!type.startsWith("image/") && type.isNotEmpty() && !type.contains("octet")) {
                 ImageLog.fail(url, "${type.take(24)} ${bytes.size}b")
+                permanent.add(rawUrl)
                 return null
             }
             val bitmap = decode(bytes, sizePx)
             if (bitmap != null) DiskCache.writeBytes(diskKey, bytes)
             if (bitmap == null) {
                 ImageLog.fail(url, "decode ${bytes.size}b ${type.take(16)}")
+                permanent.add(rawUrl)
             } else {
                 ImageLog.ok(url, "${bitmap.width}x${bitmap.height} ${bytes.size / 1024}kb")
             }
