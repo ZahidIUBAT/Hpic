@@ -40,6 +40,10 @@ class AlbumPagerActivity : Activity() {
 
     private var current = 0
 
+    /** Guards the append-at-the-end behaviour so a fast swipe cannot ask twice. */
+    private var loadingAlbums = false
+    private var albumsEnded = false
+
     /** Download progress is drawn on the tiles themselves. */
     private val downloadWatcher = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -93,6 +97,9 @@ class AlbumPagerActivity : Activity() {
                 current = position
                 updateHeader(position)
                 Repository.prefetchAround(position)
+                // Swiping is browsing too: near the end of the opened list, ask for the
+                // next page of albums so the swipe does not stop at a wall.
+                if (position >= feed.size - 2) loadMoreAlbums()
             }
         })
 
@@ -100,6 +107,8 @@ class AlbumPagerActivity : Activity() {
         findViewById<ImageView>(R.id.btnMenu).setOnClickListener { showMenu() }
 
         Repository.prefetchAround(current)
+        // Have the page after this list ready before the last swipe.
+        Repository.warmNextPage()
         Repository.addAlbumListener(albumUpdated)
     }
 
@@ -142,6 +151,31 @@ class AlbumPagerActivity : Activity() {
         Repository.removeAlbumListener(albumUpdated)
         Repository.detach()
         super.onDestroy()
+    }
+
+    /**
+     * Appends the next page of albums to the list the user is swiping through.
+     *
+     * The screen keeps its own copy of the cards ([AlbumBus.feed]); the repository's
+     * feed is the one that grows, so it is copied back and only the new range is
+     * announced — the pages already on screen are not rebound.
+     */
+    private fun loadMoreAlbums() {
+        if (loadingAlbums || albumsEnded) return
+        loadingAlbums = true
+        val before = feed.size
+        Repository.loadMoreFeed { ok, message ->
+            loadingAlbums = false
+            val grown = Repository.feed
+            AlbumBus.feed = grown.toList()
+            val after = AlbumBus.feed.size
+            if (after > before) {
+                adapter.notifyItemRangeInserted(before, after - before)
+                headerCounter.text = String.format(Locale.US, "%d / %d", current + 1, after)
+            } else if (!ok && message != null && message.startsWith("No more")) {
+                albumsEnded = true
+            }
+        }
     }
 
     private fun updateHeader(position: Int) {

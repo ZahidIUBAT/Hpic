@@ -130,6 +130,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             override fun onPageSelected(position: Int) {
                 index = position
                 onPageChanged(position)
+                preloadNeighbours(position)
             }
         })
 
@@ -156,6 +157,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         })
 
         onPageChanged(index)
+        preloadNeighbours(index)
         handler.post(ticker)
         if (!isVideoAt(index)) scheduleHide()
     }
@@ -315,6 +317,22 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     }
 
     private fun isVideoAt(position: Int): Boolean = items.getOrNull(position)?.isVideo == true
+
+    /**
+     * Fetches the pictures either side of this one at full size, because that is what a
+     * swipe draws next. Without it the neighbour starts its request only after the swipe,
+     * which is exactly the half-second of empty screen people call "slow".
+     */
+    private fun preloadNeighbours(position: Int) {
+        val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
+        for (offset in intArrayOf(1, -1)) {
+            val neighbour = items.getOrNull(position + offset) ?: continue
+            if (neighbour.isVideo) continue
+            val url = Trust.originalVariant(neighbour.url) ?: neighbour.url
+            if (!Trust.isMediaUrl(url)) continue
+            Thumbs.prefetch(url, referer)
+        }
+    }
 
     /** Only the page the user is looking at may own the player's surface. */
     private fun attachPlayer(position: Int, attempt: Int = 0) {

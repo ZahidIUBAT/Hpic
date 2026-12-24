@@ -158,6 +158,14 @@ site view is one menu tap away, and it can only ever show HotPic domains.
   HTTP so the next page costs one request.
 * A list that has answered "no more" stops asking on every scroll, and a section is only
   skipped for ten minutes after failing twice — not for the rest of the session.
+* **The next page is fetched before you ask for it.** The page after the last one is read
+  quietly in the background (silently ignored if the list changes under it), so "load more"
+  usually appends instantly instead of starting a request.
+* **Swiping past the last album you opened no longer stops.** The album screen appends the
+  next page of the list when you reach its end, exactly as the grid does.
+* *Menu → Diagnostics → **Pager probe*** prints what the site's page offers for paging —
+  the HTTP view, then the live page's own forward controls (tag, class, text, href). If
+  "next page" ever misbehaves again, that report says why in one paste.
 * The ⋮ menu is short and iconised: Categories, Site, Shield, Sign in, App lock, Settings,
   Diagnostics, About. Search, bookmarks, downloads and refresh have their own buttons.
 * A star sits left of the search button and opens the saved albums.
@@ -199,6 +207,8 @@ site view is one menu tap away, and it can only ever show HotPic domains.
   "sometimes" does not load. Server errors (5xx) are retried; a real 404 is not.
 * Five neighbouring albums are read in the background around the one on screen, four
   directions, and the forty covers below the fold are fetched before they are needed.
+* The reader fetches the pictures either side of the one being looked at, at full size, so
+  a swipe draws immediately; an album warms up to sixty of its tiles.
 * **Menu → Diagnostics → `== speed ==`** prints the moving average for each path
   (`feed-http`, `feed-engine`, `section-cache`, `section-http`, `album-http`) with how
   many times it ran, so "faster" is a number rather than an impression.
@@ -248,7 +258,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.14.0-release.apk` from
+1. Grab `HotPicBrowser-1.15.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

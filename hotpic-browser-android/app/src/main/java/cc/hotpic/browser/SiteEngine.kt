@@ -369,6 +369,34 @@ class SiteEngine(val webView: WebView) {
         }
     }
 
+    /**
+     * Describes the forward controls on a list page as the page's live DOM sees them.
+     *
+     * Paging is the one thing that cannot be settled from a static parse: the control can
+     * be a link, a button drawn by script, or an infinite scroll. This returns plain text
+     * — every element whose text, class or label looks like "next"/"more"/"page", with its
+     * tag, class, text and href — so the markup can be copied off the phone.
+     */
+    fun pagerReport(url: String, callback: (String) -> Unit) {
+        if (!Trust.isSiteUrl(url)) {
+            callback("not a site address: $url\n")
+            return
+        }
+        request(url, 0, PRIORITY_HIGH) { page ->
+            if (page == null) {
+                callback("engine could not load $url\n")
+                return@request
+            }
+            try {
+                webView.evaluateJavascript(REPORT_SCRIPT) { raw ->
+                    callback(decodeJson(raw ?: ""))
+                }
+            } catch (error: Throwable) {
+                callback("script failed: ${error.javaClass.simpleName}\n")
+            }
+        }
+    }
+
     /** Re-scrolls the page that is already loaded and extracts it again. */
     fun more(scrolls: Int = 2, callback: (Page?) -> Unit) {
         val current = loadedUrl ?: webView.url
@@ -686,6 +714,43 @@ class SiteEngine(val webView: WebView) {
                 return 'none';
               } catch (e) { return 'error'; }
             })(__QUERY__)
+        """.trimIndent()
+
+        /** Plain-text description of the live page's forward controls and size. */
+        private val REPORT_SCRIPT = """
+            (function(){
+              try {
+                var out = [];
+                out.push('page: ' + location.href);
+                out.push('title: ' + ((document.title || '').slice(0, 80)));
+                out.push('document height: ' + document.documentElement.scrollHeight +
+                         ', screen height: ' + window.innerHeight);
+                out.push('anchors: ' + document.querySelectorAll('a[href]').length +
+                         ', buttons: ' + document.querySelectorAll('button').length +
+                         ', album links: ' + document.querySelectorAll('a[href*="/album/"]').length);
+                var all = document.querySelectorAll('a[href], button, [role=button]');
+                var shown = 0;
+                for (var i = 0; i < all.length && shown < 14; i++) {
+                  var el = all[i];
+                  var text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+                  var cls = (el.className && el.className.toString) ? el.className.toString() : '';
+                  var rel = el.getAttribute('rel') || '';
+                  var label = el.getAttribute('aria-label') || '';
+                  var probe = (text + ' ' + cls + ' ' + rel + ' ' + label).toLowerCase();
+                  if (!/next|more|load|page|pager|older|forward|show/.test(probe)) continue;
+                  shown++;
+                  var line = '  ' + (el.tagName || '?').toLowerCase();
+                  if (cls) line += '.' + cls.split(/\s+/).slice(0, 2).join('.');
+                  if (el.id) line += '#' + el.id;
+                  line += ' "' + text.slice(0, 32) + '"';
+                  if (rel) line += ' rel=' + rel;
+                  if (el.href) line += ' -> ' + el.href;
+                  out.push(line);
+                }
+                if (shown === 0) out.push('  (nothing named next/more/page on this page)');
+                return out.join('\n');
+              } catch (e) { return 'report failed: ' + e; }
+            })()
         """.trimIndent()
 
         /**
