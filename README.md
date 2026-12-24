@@ -248,10 +248,11 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * **Every page and every picture gets one retry** (240 ms apart) before it is called a
   failure — a dropped connection on a mobile network is the commonest reason a grid
   "sometimes" does not load. Server errors (5xx) are retried; a real 404 is not.
-* Five neighbouring albums are read in the background around the one on screen, four
-  directions, and the forty covers below the fold are fetched before they are needed.
-* The reader fetches the pictures either side of the one being looked at, at full size, so
-  a swipe draws immediately; an album warms up to sixty of its tiles.
+* Three neighbouring albums are read in the background on each side of the one on screen;
+  the grid keeps two pages of the home list fetched ahead (so two presses of "load more"
+  are instant), and eight albums plus their covers are warmed on a fresh feed.
+* The reader fetches the pictures two ahead and one behind at full size, so a fast swipe
+  still draws immediately; an album warms up to 120 of its tiles.
 * **Menu → Diagnostics → `== speed ==`** prints the moving average for each path
   (`feed-http`, `feed-engine`, `section-cache`, `section-http`, `album-http`) with how
   many times it ran, so "faster" is a number rather than an impression.
@@ -269,7 +270,11 @@ site view is one menu tap away, and it can only ever show HotPic domains.
   chip that answers nothing twice disappears instead of failing forever.
 * **Tags** the site itself exposes become Browse entries, up to three top-bar chips, and
   a list on the search screen (with the recent queries) so a tag can be opened without
-  typing it. A tag page is read like any other list: albums, or the pictures themselves
+  typing it.
+* **Every album page's tags are learned** (`AlbumFetcher.tagsOf` → `Repository.learnTags`),
+  so the list grows as you browse instead of staying at whatever the home page printed.
+  Two ways in: the **Tags** chip on the home row, and *Tags* in an album's ⋯ menu (which
+  opens the chosen tag in the album grid). A tag page is read like any other list: albums, or the pictures themselves
   when the tag holds individual files.
 * Picture routes the site uses besides `/i/` and `/v/` — `/p/`, `/pic/`, `/post/`,
   `/watch/`, `/view/`, `/photo/`, `/picture/` — are recognised as single files, so a tag
@@ -301,7 +306,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.20.0-release.apk` from
+1. Grab `HotPicBrowser-1.21.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

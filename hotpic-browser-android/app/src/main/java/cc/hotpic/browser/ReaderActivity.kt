@@ -347,7 +347,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
      */
     private fun preloadNeighbours(position: Int) {
         val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
-        for (offset in intArrayOf(1, -1)) {
+        // Two ahead (a fast swipe usually goes one further than expected) and one back.
+        for (offset in intArrayOf(1, 2, -1)) {
             val neighbour = items.getOrNull(position + offset) ?: continue
             if (neighbour.isVideo) continue
             val url = Trust.originalVariant(neighbour.url) ?: neighbour.url

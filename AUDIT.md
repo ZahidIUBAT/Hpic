@@ -1,3 +1,22 @@
+# 1.21.0 — continuous preload, tags that accumulate, a pager that keeps going
+
+## What changed
+
+1. **Two pages of the home list are kept warm.** `pendingPages` is a two-entry queue instead
+   of one slot: `loadMoreFeed` consumes the head and tops the queue up, so two presses of
+   "load more" append without a request. The grid's scroll trigger stays at five rows.
+2. **Wider stylistic preload**: three neighbouring albums per side (was two), eight albums
+   warmed on a fresh feed (was five), 120 album tiles instead of 60, and the reader warms
+   two pictures ahead plus one behind (was one each way).
+3. **The album pager pages earlier and says so**: the trigger is four albums from the end,
+   the header reads `n / m · loading…` while it works, a failure is retried after 30 s
+   instead of never, and "No more" holds for ten minutes.
+4. **Tags accumulate.** `AlbumFetcher` extracts every `/t/` link on an album page
+   (`tagsOf`) into `Fetched.tags`, and `Repository.learnTags` merges them into the tag list,
+   persists them and de-duplicates by address. Two entry points: a **Tags** chip on the home
+   row, and **Tags** in the album ⋯ menu, which asks the home grid to open the chosen tag
+   (`HomeActivity.EXTRA_SECTION`, handled on create and on a new intent).
+
 # 1.20.0 — the CDN moved: cdn5 is live, cdn2/cdn3 are gone
 
 ## What the 1.19.0 probe found

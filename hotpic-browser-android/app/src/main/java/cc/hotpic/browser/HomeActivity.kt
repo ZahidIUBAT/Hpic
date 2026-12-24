@@ -146,6 +146,7 @@ class HomeActivity : FragmentActivity() {
             loadFeed(refresh = true)
         }
         CrashGuard.note("ready")
+        openRequestedSection(intent)
         autoCheckUpdates()
     }
 
@@ -153,7 +154,23 @@ class HomeActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (!::feedView.isInitialized) return
+        openRequestedSection(intent)
         handleIntent(intent)
+    }
+
+    /**
+     * Opens a list another screen asked for — a tag picked in the album screen, say.
+     *
+     * Handled on create *and* on a new intent, because the home grid is usually already
+     * underneath the screen that asked for the tag.
+     */
+    private fun openRequestedSection(asked: Intent?) {
+        val from = asked ?: return
+        val url = from.getStringExtra(EXTRA_SECTION)?.takeIf { Trust.isSiteUrl(it) } ?: return
+        if (!::navRow.isInitialized) return
+        from.removeExtra(EXTRA_SECTION)
+        val label = url.substringAfter("hotpic.cc").trim('/').ifBlank { "Results" }
+        openNav(label, url)
     }
 
     /** A hotpic.cc/album/... link opens that album straight away. */
@@ -272,6 +289,20 @@ class HomeActivity : FragmentActivity() {
         browseChip.setOnClickListener { showCategories() }
         navRow.addView(browseChip)
 
+        // Tags are half of how this site is organised, and the home page only prints a few
+        // of them: this opens every tag the app has seen, including the ones learned from
+        // album pages.
+        val tagsChip = TextView(this)
+        tagsChip.text = "Tags"
+        tagsChip.setBackgroundResource(R.drawable.bg_chip)
+        tagsChip.layoutParams = browseParams
+        tagsChip.setTextColor(getColor(R.color.hp_text))
+        tagsChip.setTextSize(12f)
+        tagsChip.gravity = android.view.Gravity.CENTER
+        tagsChip.setPadding(dp(14), 0, dp(14), 0)
+        tagsChip.setOnClickListener { showTags() }
+        navRow.addView(tagsChip)
+
         val shown = HashSet(links.values)
         for ((label, url) in CATEGORIES) {
             if (!shown.add(url)) continue
@@ -325,6 +356,24 @@ class HomeActivity : FragmentActivity() {
         view.tag = url
         view.setOnClickListener { openNav(label, url) }
         return view
+    }
+
+    /** Every tag the app knows, newest pages included, as one list. */
+    private fun showTags() {
+        val tags = Repository.tags()
+        if (tags.isEmpty()) {
+            toast("No tags seen yet — open an album first")
+            return
+        }
+        val labels = tags.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Tags")
+            .setItems(labels) { _, which ->
+                val tag = tags.getOrNull(which) ?: return@setItems
+                openNav(tag.label, tag.url)
+            }
+            .setNegativeButton(R.string.close, null)
+            .show()
     }
 
     /** A short fade the first time a grid has something to show. */
@@ -951,6 +1000,11 @@ class HomeActivity : FragmentActivity() {
 
     private fun toast(message: String) {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        /** A list address another screen wants this grid to open (a tag, usually). */
+        const val EXTRA_SECTION = "section_url"
     }
 }
 

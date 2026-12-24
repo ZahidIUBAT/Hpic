@@ -20,7 +20,9 @@ object AlbumFetcher {
         val title: String,
         val links: List<AlbumLink>,
         val media: List<MediaItem>,
-        val details: String = ""
+        val details: String = "",
+        /** The album's own tags, in page order, as links this app can open. */
+        val tags: List<TagLink> = emptyList()
     )
 
     fun fetch(albumUrl: String, referer: String): Fetched? {
@@ -49,8 +51,23 @@ object AlbumFetcher {
             title = titleOf(document, albumUrl),
             links = linksOf(document, albumUrl),
             media = mediaOf(document),
-            details = detailsOf(document)
+            details = detailsOf(document),
+            tags = tagsOf(document)
         )
+    }
+
+    /** The album's tags as openable links (`/t/<slug>`), deduplicated by address. */
+    private fun tagsOf(document: Document): List<TagLink> {
+        val out = LinkedHashMap<String, TagLink>()
+        for (anchor in document.select("a[href*=/t/]")) {
+            val url = anchor.absUrl("href").ifEmpty { anchor.attr("href") }
+            if (url.isBlank() || !Trust.isSiteUrl(url)) continue
+            if (!url.contains("/t/")) continue
+            val label = anchor.text().trim()
+            if (label.isEmpty() || label.length > 32) continue
+            out.putIfAbsent(url, TagLink(label, url))
+        }
+        return out.values.toList()
     }
 
     /** Author, tags and any counts the page states about itself. */
