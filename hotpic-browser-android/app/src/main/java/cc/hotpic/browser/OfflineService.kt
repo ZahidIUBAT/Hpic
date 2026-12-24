@@ -209,7 +209,7 @@ class OfflineService : Service() {
             for (link in fetched.links.take(MAX_CHILD_ALBUMS)) {
                 if (cancelled.get()) break
                 val child = try {
-                    AlbumFetcher.fetch(link.url, albumUrl)
+                    AlbumFetcher.fetch(link.page, albumUrl)
                 } catch (error: Throwable) {
                     null
                 } ?: continue

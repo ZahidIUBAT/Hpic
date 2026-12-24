@@ -64,7 +64,7 @@ data class OfflineAlbum(
                             url = item.optString("url"),
                             name = file,
                             bytes = item.optLong("bytes", 0L),
-                            kind = item.optString("kind", MediaItem.KIND_IMAGE)
+                            kind = item.optString("kind", KIND_IMAGE)
                         )
                     )
                 }
