@@ -456,7 +456,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         // A "video" whose address ends in .jpg/.webp is a page's preview image, not a
         // clip: handing it to the player only produces a decoder error that reads like a
         // broken file. Say what actually happened instead.
-        if (item.isVideo && PICTURE_EXTENSION.containsMatchIn(item.url)) {
+        val playable = Trust.repairCdn(item.url) ?: item.url
+        if (item.isVideo && PICTURE_EXTENSION.containsMatchIn(playable)) {
             VideoLog.failure("resolved to a picture: ${item.url}")
             showIssue(
                 "This clip's address came back as a picture, so there is nothing to play.\n" +
@@ -468,9 +469,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         renderedFirstFrame = false
         sawVideoTrack = false
         hideIssue()
-        VideoLog.start(item.url)
-        val exo = ExoItem.Builder().setUri(item.url)
-        if (item.url.contains(".m3u8", ignoreCase = true)) {
+        VideoLog.start(playable)
+        val exo = ExoItem.Builder().setUri(playable)
+        if (playable.contains(".m3u8", ignoreCase = true)) {
             exo.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
         built.setMediaItem(exo.build())

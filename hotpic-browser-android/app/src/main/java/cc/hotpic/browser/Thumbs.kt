@@ -167,13 +167,18 @@ object Thumbs {
      */
     private fun variants(url: String): List<String> {
         val out = ArrayList<String>(2)
-        out.add(url)
-        val other = Trust.originalVariant(url) ?: Trust.cdnVariant(url)
-        if (other != null && other != url) out.add(other)
+        // The CDN that is live today comes first: the site host answers /uploads/ with an
+        // HTML page, and the retired CDN names do not resolve at all.
+        val cdn = Trust.cdnVariant(url) ?: Trust.repairCdn(url)
+        if (cdn != null && cdn != url) out.add(cdn)
+        if (!out.contains(url)) out.add(url)
+        Trust.originalVariant(url)?.let { if (!out.contains(it)) out.add(it) }
         return out
     }
 
-    private fun fetch(url: String, referer: String, sizePx: Int): Bitmap? {
+    private fun fetch(rawUrl: String, referer: String, sizePx: Int): Bitmap? {
+        // Any address still carrying a retired CDN name is moved to the live one first.
+        val url = Trust.repairCdn(rawUrl) ?: rawUrl
         if (!Trust.isMediaUrl(url)) {
             // Keep the host in the log: "which host was refused" is the one fact that
             // explains a whole grid of blank tiles.
