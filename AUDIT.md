@@ -1,3 +1,28 @@
+# 1.23.0 — an album that keeps loading while you scroll
+
+Symptom: "after some scrolling, album files seem doesn't load". Four separate causes, all
+in the album screen:
+
+1. **Provisional tiles latched onto a failure.** A tile whose picture had not arrived kept
+   `view.tag == key`, and `Thumbs.load` returns immediately when the tag matches — so a
+   thumbnail lost to a stall, a drop or a 429 stayed blank *for the rest of the session*,
+   however far the user scrolled back. A failure now clears the tag and retries once
+   (1.4 s, then 2.8 s); only answers that cannot change (404/410, HTML, an undecodable
+   file) are recorded as permanent.
+2. **Nothing was merged until the album finished.** `startResolving` collected every page
+   and merged once, at the end: for a long album the tail of the grid stayed blank for
+   minutes. It now merges every four finished pages, so tiles light up progressively.
+3. **A blank tile never asked for its own page.** With no picture, the adapter handed the
+   *item page* URL to the thumbnail loader (refused: not media) and then waited for the
+   album's own queue. It now calls `Repository.prioritise`, which resolves that page on two
+   dedicated threads and merges it straight away.
+4. **Burst preloading invited rate limits.** `prefetchImages` fired up to 120 thumbnail
+   requests at once; they are now spaced 25 ms apart (capped at 4 s of spread).
+
+Plus the flicker fix that makes the above usable: `MediaGridAdapter.setDataQuietly` and
+`samePictures` let a merge replace the model **without** `notifyDataSetChanged` when the
+pictures are unchanged, so resolved pages no longer rebind every visible cell.
+
 # 1.22.0 — a favourite is kept on the phone
 
 ## What it does
