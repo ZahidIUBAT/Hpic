@@ -21,6 +21,7 @@ class SettingsActivity : Activity() {
     private lateinit var imageUsage: TextView
     private lateinit var videoUsage: TextView
     private lateinit var cacheNote: TextView
+    private lateinit var offlineUsage: TextView
     private lateinit var updateStatus: TextView
     private lateinit var tokenStatus: TextView
     private val worker = Executors.newSingleThreadExecutor()
@@ -33,6 +34,7 @@ class SettingsActivity : Activity() {
         imageUsage = findViewById(R.id.imageUsage)
         videoUsage = findViewById(R.id.videoUsage)
         cacheNote = findViewById(R.id.cacheNote)
+        offlineUsage = findViewById(R.id.offlineUsage)
         updateStatus = findViewById(R.id.updateStatus)
         tokenStatus = findViewById(R.id.tokenStatus)
 
@@ -127,6 +129,36 @@ class SettingsActivity : Activity() {
             toast(if (checked) "Software decoding on" else "Software decoding off")
         }
 
+        val offline = findViewById<CheckBox>(R.id.checkOffline)
+        offline.isChecked = Settings.offlineFavourites
+        offline.setOnCheckedChangeListener { _, checked ->
+            Settings.offlineFavourites = checked
+            if (checked) Offline.resume(this)
+            toast(if (checked) "Favourites are kept on the phone" else "Favourites stay online only")
+        }
+        findViewById<Button>(R.id.btnOfflinePrune).setOnClickListener {
+            worker.execute {
+                val gone = Offline.removeUnfavourited()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    toast(if (gone > 0) "Removed $gone album${if (gone == 1) "" else "s"}" else "Nothing to remove")
+                    refresh()
+                }
+            }
+        }
+        findViewById<Button>(R.id.btnClearOffline).setOnClickListener {
+            confirm("Remove every offline copy?") {
+                worker.execute {
+                    val gone = Offline.removeAll()
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        toast(if (gone > 0) "Removed $gone album${if (gone == 1) "" else "s"}" else "Nothing to remove")
+                        refresh()
+                    }
+                }
+            }
+        }
+
         val updates = findViewById<CheckBox>(R.id.checkUpdates)
         updates.isChecked = Settings.autoUpdate
         updates.setOnCheckedChangeListener { _, checked -> Settings.autoUpdate = checked }
@@ -194,6 +226,14 @@ class SettingsActivity : Activity() {
                 videoUsage.text =
                     "${Settings.formatBytes(videos)} used of " +
                         Settings.formatBytes(videoLimit.toLong() * 1024 * 1024)
+                val offlineAlbums = Offline.albumCount()
+                val offlineBytes = Offline.totalBytes()
+                offlineUsage.text = if (offlineAlbums <= 0) {
+                    "No albums saved offline yet — starring one saves it."
+                } else {
+                    "$offlineAlbums album${if (offlineAlbums == 1) "" else "s"} kept offline · " +
+                        Settings.formatBytes(offlineBytes) + " · private to this app"
+                }
                 cacheNote.text =
                     "Clearing a cache never touches what you downloaded: those files live in " +
                         "Download/HotPic and stay until you delete them."

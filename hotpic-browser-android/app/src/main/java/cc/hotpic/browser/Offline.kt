@@ -1,0 +1,368 @@
+package cc.hotpic.browser
+
+import android.content.Context
+import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+
+/** One file kept on the phone for an album the user favourited. */
+data class OfflineFile(
+    val url: String,
+    val name: String,
+    val bytes: Long,
+    val kind: String
+)
+
+/** One album the app holds offline: its files, where they are, and how far it got. */
+data class OfflineAlbum(
+    val url: String,
+    val title: String,
+    val dir: String,
+    val pageUrl: String,
+    val savedAt: Long,
+    val complete: Boolean,
+    val items: List<OfflineFile>
+) {
+    val bytes: Long get() = items.fold(0L) { sum, item -> sum + item.bytes }
+
+    fun toJson(): JSONObject {
+        val array = JSONArray()
+        for (item in items) {
+            array.put(
+                JSONObject()
+                    .put("url", item.url)
+                    .put("name", item.name)
+                    .put("bytes", item.bytes)
+                    .put("kind", item.kind)
+            )
+        }
+        return JSONObject()
+            .put("url", url)
+            .put("title", title)
+            .put("dir", dir)
+            .put("pageUrl", pageUrl)
+            .put("savedAt", savedAt)
+            .put("complete", complete)
+            .put("items", array)
+    }
+
+    companion object {
+        fun fromJson(raw: JSONObject?): OfflineAlbum? {
+            if (raw == null) return null
+            val url = raw.optString("url").takeIf { it.isNotBlank() } ?: return null
+            val dir = raw.optString("dir").takeIf { it.isNotBlank() } ?: return null
+            val items = ArrayList<OfflineFile>()
+            val array = raw.optJSONArray("items")
+            if (array != null) {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val file = item.optString("name").takeIf { it.isNotBlank() } ?: continue
+                    items.add(
+                        OfflineFile(
+                            url = item.optString("url"),
+                            name = file,
+                            bytes = item.optLong("bytes", 0L),
+                            kind = item.optString("kind", MediaItem.KIND_IMAGE)
+                        )
+                    )
+                }
+            }
+            return OfflineAlbum(
+                url = url,
+                title = raw.optString("title", "HotPic album"),
+                dir = dir,
+                pageUrl = raw.optString("pageUrl", url),
+                savedAt = raw.optLong("savedAt", 0L),
+                complete = raw.optBoolean("complete", false),
+                items = items
+            )
+        }
+    }
+}
+
+/**
+ * Favourited albums kept on the phone.
+ *
+ * The files live in the app's own private storage (`filesDir/offline/<hash>/`), which no
+ * other app, no file manager and no gallery can see — this is the counterpart to
+ * [DownloadService], which writes into `Download/HotPic/` on purpose. Nothing here is a
+ * cache: the app never evicts an offline album on its own, it only goes when the user
+ * un-favourites it or asks for it to be removed.
+ *
+ * One index (`index.json`) describes every album, so the reader can answer "is this media
+ * file already on the phone?" with one map lookup rather than a directory scan.
+ */
+object Offline {
+
+    private const val INDEX = "index.json"
+
+    private val lock = Any()
+    private var cached: MutableList<OfflineAlbum>? = null
+    /** Media path → local file, rebuilt whenever the index changes. */
+    private var files: MutableMap<String, File> = HashMap()
+
+    private fun root(): File? {
+        val base = HotPicApp.instance?.filesDir ?: return null
+        val root = File(base, "offline")
+        if (!root.isDirectory && !root.mkdirs()) return null
+        return root
+    }
+
+    fun indexFile(): File? {
+        val root = root() ?: return null
+        return File(root, INDEX)
+    }
+
+    /**
+     * What a media address is matched on: the path, not the host.
+     *
+     * The site moves its files between numbered CDN names (cdn3 → cdn5 was one such move),
+     * and an offline copy must still be found after that, so the host is ignored. Two
+     * different files never share a path on this site, and the same path is the same file.
+     */
+    fun key(url: String?): String {
+        if (url.isNullOrBlank()) return ""
+        val path = Trust.parse(url)?.path ?: return url
+        return path.ifBlank { url }
+    }
+
+    fun dirFor(albumUrl: String): File? {
+        val root = root() ?: return null
+        return File(root, folderName(albumUrl))
+    }
+
+    /** A short, stable, filesystem-safe name for an album address. */
+    fun folderName(albumUrl: String): String {
+        val digest = try {
+            MessageDigest.getInstance("SHA-256").digest(albumUrl.toByteArray())
+        } catch (error: Throwable) {
+            return Integer.toHexString(albumUrl.hashCode())
+        }
+        val hex = StringBuilder(16)
+        for (byte in digest) {
+            if (hex.length >= 16) break
+            hex.append(String.format("%02x", byte))
+        }
+        return hex.toString()
+    }
+
+    fun all(): List<OfflineAlbum> = synchronized(lock) { load().toList() }
+
+    fun get(albumUrl: String): OfflineAlbum? = synchronized(lock) {
+        load().firstOrNull { it.url == albumUrl }
+    }
+
+    fun isSaved(albumUrl: String): Boolean = get(albumUrl)?.items?.isNotEmpty() == true
+
+    fun isComplete(albumUrl: String): Boolean = get(albumUrl)?.complete == true
+
+    fun albumCount(): Int = synchronized(lock) { load().size }
+
+    fun totalBytes(): Long = synchronized(lock) {
+        load().fold(0L) { sum, album -> sum + album.bytes }
+    }
+
+    /** The file on the phone for this media address, or null when it was never saved. */
+    fun localFor(url: String?): File? {
+        if (url.isNullOrBlank()) return null
+        val lookup = key(url)
+        if (lookup.isBlank()) return null
+        synchronized(lock) {
+            load()
+            val file = files[lookup] ?: return null
+            return if (file.isFile && file.length() > 0) file else null
+        }
+    }
+
+    fun isLocal(url: String?): Boolean = localFor(url) != null
+
+    /** Starts (or restarts) an album entry. Existing files are kept and skipped. */
+    fun begin(albumUrl: String, title: String, pageUrl: String): File? {
+        val dir = dirFor(albumUrl) ?: return null
+        if (!dir.isDirectory && !dir.mkdirs()) return null
+        synchronized(lock) {
+            val list = load()
+            val existing = list.indexOfFirst { it.url == albumUrl }
+            val entry = if (existing >= 0) {
+                list[existing]
+            } else {
+                OfflineAlbum(
+                    url = albumUrl,
+                    title = title,
+                    dir = folderName(albumUrl),
+                    pageUrl = pageUrl,
+                    savedAt = System.currentTimeMillis(),
+                    complete = false,
+                    items = emptyList()
+                )
+            }
+            val updated = entry.copy(
+                title = title.ifBlank { entry.title },
+                pageUrl = pageUrl.ifBlank { entry.pageUrl },
+                complete = false
+            )
+            if (existing >= 0) list[existing] = updated else list.add(0, updated)
+            store(list)
+        }
+        return dir
+    }
+
+    /** Records one finished file, so a half-downloaded album still opens offline. */
+    fun add(albumUrl: String, item: OfflineFile) {
+        synchronized(lock) {
+            val list = load()
+            val index = list.indexOfFirst { it.url == albumUrl }
+            if (index < 0) return
+            val album = list[index]
+            val items = album.items.toMutableList()
+            items.removeAll { it.name == item.name }
+            items.add(item)
+            list[index] = album.copy(items = items.sortedBy { it.name })
+            store(list)
+        }
+    }
+
+    fun finish(albumUrl: String, complete: Boolean) {
+        synchronized(lock) {
+            val list = load()
+            val index = list.indexOfFirst { it.url == albumUrl }
+            if (index < 0) return
+            list[index] = list[index].copy(complete = complete)
+            store(list)
+        }
+    }
+
+    /** Deletes one album's files. @return true when something was removed. */
+    fun remove(albumUrl: String): Boolean {
+        val dir = dirFor(albumUrl)
+        synchronized(lock) {
+            val list = load()
+            val index = list.indexOfFirst { it.url == albumUrl }
+            if (index < 0) {
+                val gone = dir?.deleteRecursively() == true
+                return gone
+            }
+            list.removeAt(index)
+            store(list)
+        }
+        return dir?.deleteRecursively() == true || dir == null
+    }
+
+    /** Removes albums that are no longer favourited. @return how many albums went. */
+    fun removeUnfavourited(): Int {
+        val saved = all()
+        var gone = 0
+        for (album in saved) {
+            if (Bookmarks.has(album.url)) continue
+            if (remove(album.url)) gone++
+        }
+        return gone
+    }
+
+    fun removeAll(): Int {
+        val count = synchronized(lock) { load().size }
+        root()?.listFiles()?.forEach { file -> if (file.name != INDEX) file.deleteRecursively() }
+        synchronized(lock) {
+            cached = ArrayList()
+            files = HashMap()
+            try {
+                indexFile()?.writeText("[]")
+            } catch (error: Throwable) {
+                CrashGuard.note("offline-index-write-failed")
+            }
+        }
+        return count
+    }
+
+    /** Albums that were started but never finished, so the work can be picked up again. */
+    fun unfinished(): List<OfflineAlbum> = all().filter { !it.complete && it.items.size < 1 }
+
+    /**
+     * Resumes work after a restart: anything favourited but incomplete is queued again.
+     * Silently does nothing when offline saving is switched off.
+     */
+    fun resume(context: Context) {
+        if (!Settings.offlineFavourites) return
+        val pending = all().filter { !it.complete }
+        if (pending.isEmpty()) return
+        for (album in pending) OfflineService.request(context, album.url, album.title)
+    }
+
+    /** Kicks off saving for a newly favourited album. */
+    fun enqueue(context: Context, albumUrl: String, title: String) {
+        if (!Settings.offlineFavourites) return
+        if (!Trust.isSiteUrl(albumUrl)) return
+        OfflineService.request(context, albumUrl, title)
+    }
+
+    fun isBusy(): Boolean = OfflineService.isRunning()
+
+    private fun load(): MutableList<OfflineAlbum> {
+        cached?.let { return it }
+        val list = ArrayList<OfflineAlbum>()
+        val raw = try {
+            indexFile()?.takeIf { it.isFile }?.readText()
+        } catch (error: Throwable) {
+            null
+        }
+        if (!raw.isNullOrBlank()) {
+            try {
+                val array = JSONArray(raw)
+                for (index in 0 until array.length()) {
+                    OfflineAlbum.fromJson(array.optJSONObject(index))?.let { list.add(it) }
+                }
+            } catch (error: Throwable) {
+                CrashGuard.note("offline-index-unreadable")
+            }
+        }
+        cached = list
+        rebuildFiles(list)
+        return list
+    }
+
+    private fun rebuildFiles(list: List<OfflineAlbum>) {
+        val map = HashMap<String, File>(list.size * 4)
+        val root = root()
+        if (root != null) {
+            for (album in list) {
+                val dir = File(root, album.dir)
+                for (item in album.items) {
+                    val lookup = key(item.url)
+                    if (lookup.isBlank()) continue
+                    if (!map.containsKey(lookup)) map[lookup] = File(dir, item.name)
+                }
+            }
+        }
+        files = map
+    }
+
+    private fun store(list: List<OfflineAlbum>) {
+        val array = JSONArray()
+        for (album in list) {
+            try {
+                array.put(album.toJson())
+            } catch (error: Throwable) {
+                CrashGuard.note("offline-entry-failed")
+            }
+        }
+        try {
+            indexFile()?.writeText(array.toString())
+        } catch (error: Throwable) {
+            CrashGuard.note("offline-index-write-failed")
+        }
+        rebuildFiles(list)
+    }
+
+    /** One line for the album screen: "Offline · 24 files · 118 MB" (or a progress note). */
+    fun describe(albumUrl: String): String? {
+        val album = get(albumUrl) ?: return null
+        if (album.items.isEmpty()) {
+            return if (OfflineService.isQueued(albumUrl)) "Saving…" else null
+        }
+        val head = if (album.complete) "Offline" else "Offline (partly)"
+        val size = Settings.formatBytes(album.bytes)
+        return "$head · ${album.items.size} files · $size"
+    }
+}

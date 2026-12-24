@@ -223,6 +223,48 @@
                 android:textColor="@color/hp_text_dim"
                 android:textSize="11sp" />
 
+            <CheckBox
+                android:id="@+id/checkOffline"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:buttonTint="@color/hp_accent"
+                android:text="Keep favourited albums on the phone"
+                android:textColor="@color/hp_text"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Starring an album saves its pictures and clips into the app's own private storage, so it opens with no connection. Nothing goes into the gallery or the Downloads folder, no other app can see it, and clearing the caches leaves it alone."
+                android:textColor="@color/hp_text_dim"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/offlineUsage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="…"
+                android:textColor="@color/hp_text"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnOfflinePrune"
+                style="@style/PillButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:text="Remove offline copies of un-favourited albums" />
+
+            <Button
+                android:id="@+id/btnClearOffline"
+                style="@style/PillButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:text="Remove every offline copy" />
+
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

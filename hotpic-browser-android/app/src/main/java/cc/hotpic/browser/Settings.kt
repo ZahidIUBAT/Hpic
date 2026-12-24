@@ -17,6 +17,7 @@ object Settings {
     private const val KEY_VIDEO_MB = "cache_video_mb"
     private const val KEY_SOFTWARE_VIDEO = "video_software"
     private const val KEY_PRELOAD = "preload_albums"
+    private const val KEY_OFFLINE_FAVOURITES = "offline_favourites"
     private const val KEY_SEARCH_TEMPLATE = "search_template"
     private const val KEY_APP_LOCK = "app_lock"
     private const val KEY_PARALLEL_FETCH = "parallel_fetch"
@@ -113,6 +114,19 @@ object Settings {
         get() = prefs()?.getBoolean(KEY_APP_LOCK, false) ?: false
         set(value) {
             prefs()?.edit()?.putBoolean(KEY_APP_LOCK, value)?.apply()
+        }
+
+    /**
+     * Keep favourited albums on the phone, in private storage.
+     *
+     * On by default: a favourite is meant to still be there when the network is not. The
+     * files never appear in the gallery or in `Download/`, and clearing the caches does
+     * not touch them.
+     */
+    var offlineFavourites: Boolean
+        get() = prefs()?.getBoolean(KEY_OFFLINE_FAVOURITES, true) ?: true
+        set(value) {
+            prefs()?.edit()?.putBoolean(KEY_OFFLINE_FAVOURITES, value)?.apply()
         }
 
     /** Read the next few albums before the user gets to them. */

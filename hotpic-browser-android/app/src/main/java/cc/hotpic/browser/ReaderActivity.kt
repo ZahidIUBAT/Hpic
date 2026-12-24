@@ -454,6 +454,22 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun startPlayback(item: MediaItem, startAt: Long = 0L) {
         val built = player ?: return
+        // An album kept offline plays from the phone; no CDN, no referer, no network.
+        val kept = Offline.localFor(item.url)
+        if (kept != null) {
+            loading.visibility = View.VISIBLE
+            renderedFirstFrame = false
+            sawVideoTrack = false
+            hideIssue()
+            VideoLog.start("offline:${kept.name}")
+            val uri = android.net.Uri.fromFile(kept)
+            built.setMediaItem(ExoItem.Builder().setUri(uri).build())
+            if (startAt > 0) built.seekTo(startAt)
+            built.prepare()
+            built.playWhenReady = true
+            armWatchdog()
+            return
+        }
         // A "video" whose address ends in .jpg/.webp is a page's preview image, not a
         // clip: handing it to the player only produces a decoder error that reads like a
         // broken file. Say what actually happened instead.

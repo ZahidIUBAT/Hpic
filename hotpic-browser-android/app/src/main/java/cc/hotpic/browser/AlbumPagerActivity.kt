@@ -196,7 +196,9 @@ class AlbumPagerActivity : Activity() {
     private fun updateHeader(position: Int) {
         val card = feed.getOrNull(position) ?: return
         headerTitle.text = card.title
-        headerCounter.text = String.format(Locale.US, "%d / %d", position + 1, feed.size)
+        val counter = String.format(Locale.US, "%d / %d", position + 1, feed.size)
+        val offline = Offline.describe(card.url)
+        headerCounter.text = if (offline != null) "$counter · $offline" else counter
         paintBookmark(card)
     }
 
@@ -209,7 +211,18 @@ class AlbumPagerActivity : Activity() {
         val card = feed.getOrNull(current) ?: return
         val saved = Bookmarks.toggle(card)
         paintBookmark(card)
-        toast(if (saved) "Saved to bookmarks" else "Removed from bookmarks")
+        if (saved) {
+            // A favourite that is not with you offline is only half a favourite.
+            Offline.enqueue(this, card.url, card.title)
+            toast(
+                if (Settings.offlineFavourites) "Saved · keeping this album on the phone"
+                else "Saved to bookmarks"
+            )
+        } else {
+            if (Offline.isSaved(card.url)) Offline.remove(card.url)
+            toast("Removed from bookmarks")
+        }
+        updateHeader(current)
     }
 
     /**
@@ -289,7 +302,9 @@ class AlbumPagerActivity : Activity() {
             "Album details",
             "Diagnose this album",
             "Why did media fail? (probe)",
-            "Tags"
+            "Tags",
+            if (Offline.isSaved(card.url)) "Remove the offline copy" else "Save for offline",
+            "Remove offline copy and un-favourite"
         )
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setTitle(card.title)
@@ -308,6 +323,23 @@ class AlbumPagerActivity : Activity() {
                     7 -> diagnose(card.url)
                     8 -> probeMedia()
                     9 -> showTags()
+                    10 -> {
+                        if (Offline.isSaved(card.url)) {
+                            Offline.remove(card.url)
+                            toast("Offline copy removed")
+                            updateHeader(current)
+                        } else {
+                            Offline.enqueue(this, card.url, card.title)
+                            toast("Saving this album for offline use…")
+                        }
+                    }
+                    11 -> {
+                        Offline.remove(card.url)
+                        Bookmarks.remove(card.url)
+                        paintBookmark(card)
+                        updateHeader(current)
+                        toast("Offline copy removed and bookmark dropped")
+                    }
                 }
             }
             .show()
