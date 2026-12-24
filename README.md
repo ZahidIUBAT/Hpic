@@ -92,6 +92,10 @@ site view is one menu tap away, and it can only ever show HotPic domains.
   and each page of scrolled-in albums is read ahead as the feed grows.
 
 ### Updates
+
+* The repository is public, so the app reads the newest release without any token. A token
+  left over from when it was private no longer hurts: if GitHub refuses it (401/403), the
+  check and the download are repeated without it.
 * **The app updates itself.** It asks GitHub for the newest release (at most every few
   hours), compares it with the installed build and, when something is newer, offers the
   new APK with its release notes. One tap downloads and hands it to the installer.
@@ -118,10 +122,22 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 * Nothing waits for an animation to finish: the transitions are view animations, not
   window transitions, so a tap during one still lands.
 
-### Album reliability
+### When media won't load
 
-* A clip that refuses to play is retried once on the other host (the site's own host and
-  the CDN), because the site lists one and serves from the other.
+* **A CDN on an address the app has never seen is still tried** when the link is plainly a
+  media file (`.jpg`, `.webp`, `.mp4`, `.m3u8`, …). The site has changed CDN hosts before;
+  a strict allowlist is what turns every thumbnail, picture and clip blank at once. The new
+  host is remembered after the first success, and blocked hosts are still refused.
+* **Three requests before a tile is called blank**: as-is, once more in case the connection
+  dropped, then without a `Referer` — some CDNs refuse a foreign one. A picture whose
+  thumbnail is missing falls back to the full file.
+* **The player retries twice**: once on the other host (site ↔ CDN), once with a player
+  that sends no `Referer` at all, before it shows the failure panel. Both are logged in
+  VideoLog and Diagnostics.
+* *Album ⋯ menu → **Why did media fail? (probe)*** tests the album's first picture and
+  first clip four ways (referer / no referer × site host / CDN host) and prints the status,
+  content type, server header, `cf-mitigated`, the first bytes and the exception name for
+  each — plus what the app itself logged for images and video.
 * Cache entries are named by a SHA-256 of their address; the old hash-length naming could
   collide and show one album's pictures under another. The old cache is cleared once on
   upgrade.
@@ -258,7 +274,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.15.0-release.apk` from
+1. Grab `HotPicBrowser-1.16.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

@@ -93,14 +93,16 @@ object Http {
             .build()
     }
 
-    fun imageRequest(url: String, referer: String): Request {
-        return Request.Builder()
+    fun imageRequest(url: String, referer: String?): Request {
+        val builder = Request.Builder()
             .url(url)
-            .header("Referer", referer)
             .header("User-Agent", SiteEngine.USER_AGENT)
             .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
-            .build()
+        // Some CDNs refuse a foreign Referer; leaving it out is a second, different
+        // request rather than a repeat of the same one.
+        if (!referer.isNullOrBlank()) builder.header("Referer", referer)
+        return builder.build()
     }
 
     val downloadClient: OkHttpClient by lazy {

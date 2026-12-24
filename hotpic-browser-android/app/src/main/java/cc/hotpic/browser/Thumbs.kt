@@ -173,7 +173,9 @@ object Thumbs {
 
     private fun fetch(url: String, referer: String, sizePx: Int): Bitmap? {
         if (!Trust.isMediaUrl(url)) {
-            ImageLog.fail(url, "not a media host")
+            // Keep the host in the log: "which host was refused" is the one fact that
+            // explains a whole grid of blank tiles.
+            ImageLog.fail(url, "host not allowed")
             return null
         }
         val diskKey = "thumb:$url"
@@ -181,22 +183,27 @@ object Thumbs {
             val cached = decode(bytes, sizePx)
             if (cached != null) return cached
         }
-        // A dropped connection or a throttled CDN answer is worth one more try: the
-        // second attempt usually lands, and a blank tile is the worst possible result.
+        // Three different requests before a tile is called blank: as-is, once more in
+        // case the connection dropped, then without a Referer (some CDNs refuse a foreign
+        // one). A real 404 is taken at face value — that answer will not change.
         var response: okhttp3.Response? = null
         var lastError: Throwable? = null
-        for (attempt in 0..1) {
+        val referers = arrayOf<String?>(referer, referer, null)
+        for (attempt in referers.indices) {
             try {
-                response = Http.imageClient.newCall(Http.imageRequest(url, referer)).execute()
+                response = Http.imageClient
+                    .newCall(Http.imageRequest(url, referers[attempt]))
+                    .execute()
                 val code = response.code
                 if (code in 200..299 || code == 404) break
                 response.close()
                 response = null
+                if (code == 403 || code == 401) lastError = java.io.IOException("HTTP $code")
             } catch (error: Throwable) {
                 lastError = error
                 response = null
             }
-            if (attempt == 0) {
+            if (attempt < referers.size - 1) {
                 try {
                     Thread.sleep(220)
                 } catch (ignored: InterruptedException) {
