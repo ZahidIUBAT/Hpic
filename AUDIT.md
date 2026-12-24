@@ -1,3 +1,41 @@
+# 1.19.0 — the CDN is gone from public DNS (and what that means)
+
+## What the 1.18.0 probe said
+
+```
+fallbacks used: 28, answered: 0
+== resolvers for cdn3.kiwi99.space ==
+  system: FAILED (UnknownHostException)
+  udp 8.8.8.8: no answer      udp 1.1.1.1: no answer      udp 9.9.9.9: no answer
+  tls 8.8.8.8: no answer      tls 1.1.1.1: no answer      tls 9.9.9.9: no answer
+  https cloudflare-dns.com: no answer   https dns.google: no answer
+  https 1.1.1.1: no answer              https 8.8.8.8: no answer
+dns hotpic.cc: 172.67.164.31, 104.21.66.199
+```
+
+Each of those answered *requests* (a timeout reads as FAILED, not "no answer"), so Google,
+Cloudflare and Quad9 all agree: `cdn2.kiwi99.space` and `cdn3.kiwi99.space` have no A record.
+`hotpic.cc` resolves normally. The site's pages are up and its storage hostnames are not —
+which also explains why the redirect `hotpic.cc/uploads/...` → `cdn2.kiwi99.space` cannot be
+followed by any client, in this app or in any browser.
+
+## What this build adds
+
+1. **`HostResolver.siblings(host)`** — the apex of the zone and `cdn1`…`cdn6`, `img`,
+   `static`, `files`, `media`, `dl`, each asked with the system resolver and then one UDP
+   query. A moved CDN shows up here by name; a zone that no longer exists shows nothing.
+2. **`MediaProbe.pageHosts()`** — every distinct host in the album page's HTML with a count
+   and a sample path, so a host the app has never tried is visible instead of theoretical.
+3. The probe now prints the resolver ladder, the zone walk and the page's host list in one
+   report, next to the per-URL HTTP results.
+
+## What cannot be fixed client-side
+
+A name that no public resolver knows cannot be reached by a phone. The honest options are:
+wait for the site to repoint its storage, or relay the media through a third-party service.
+Relaying someone's browsing through a machine we do not control is a privacy decision, so it
+is not done silently here.
+
 # 1.18.0 — the resolver ladder, and evidence instead of one guess
 
 The 1.17.0 media probe reported `DoH fallbacks: 30, answered: 0` for `cdn2.kiwi99.space` and

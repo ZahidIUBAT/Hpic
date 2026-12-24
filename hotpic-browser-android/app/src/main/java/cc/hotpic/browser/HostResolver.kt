@@ -181,6 +181,41 @@ object HostResolver : Dns {
         return text.toString()
     }
 
+    /**
+     * Tries the obvious neighbours of a host that resolves nowhere.
+     *
+     * When `cdn3.kiwi99.space` has no A record anywhere, the useful next question is
+     * whether the zone itself still exists and the CDN simply moved — so the apex and the
+     * usual names are asked, cheaply (system resolver, then one UDP query to 8.8.8.8).
+     */
+    fun siblings(hostname: String): String {
+        val labels = hostname.lowercase().trim('.').split('.')
+        if (labels.size < 2) return "no zone to walk\n"
+        val zone = labels.takeLast(2).joinToString(".")
+        val candidates = LinkedHashSet<String>()
+        candidates.add(zone)
+        for (name in listOf("cdn1", "cdn2", "cdn3", "cdn4", "cdn5", "cdn6", "img", "static", "files", "media", "dl")) {
+            candidates.add("$name.$zone")
+        }
+        val text = StringBuilder()
+        for (candidate in candidates) {
+            if (candidate == hostname.lowercase()) continue
+            val answer = try {
+                val quick = Dns.SYSTEM.lookup(candidate)
+                if (quick.isNotEmpty()) quick.joinToString(", ") { it.hostAddress.orEmpty() }
+                else {
+                    val slow = udpQuery(candidate, "8.8.8.8")
+                    if (slow.isEmpty()) null else slow.joinToString(", ") { it.hostAddress.orEmpty() }
+                }
+            } catch (error: Throwable) {
+                null
+            }
+            text.append("  ").append(candidate).append(": ")
+                .append(if (answer == null) "no answer" else answer).append('\n')
+        }
+        return text.toString()
+    }
+
     private fun describe(block: () -> String): String {
         return try {
             val value = block()
