@@ -43,6 +43,8 @@ object MediaProbe {
             text.append("\n== images the app tried ==\n").append(ImageLog.summary())
             text.append("\n== videos the app tried ==\n").append(VideoLog.summary())
 
+            text.append("\n== dns ==\n").append(HostResolver.summary())
+
             if (sample.isEmpty()) {
                 text.append("\n== urls ==\nnothing on this album to probe (no items loaded yet)\n")
                 main.post { callback(text.toString()) }
@@ -67,6 +69,16 @@ object MediaProbe {
     }
 
     private fun probe(url: String, referer: String, text: StringBuilder) {
+        val host = Trust.hostOf(url)
+        if (host != null) {
+            val looked = try {
+                val addresses = HostResolver.lookup(host)
+                if (addresses.isEmpty()) "no addresses" else addresses.joinToString(", ") { it.hostAddress.orEmpty() }
+            } catch (error: Throwable) {
+                "FAILED (${error.javaClass.simpleName})"
+            }
+            text.append("   dns ").append(host).append(": ").append(looked).append('\n')
+        }
         val allowed = Trust.isMediaUrl(url)
         text.append("\n-- ").append(url).append('\n')
         text.append("   allowed by the app: ").append(if (allowed) "yes" else "NO (host not known)")

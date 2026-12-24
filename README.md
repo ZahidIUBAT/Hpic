@@ -124,6 +124,18 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ### When media won't load
 
+* **DNS-over-HTTPS when the phone's own resolver has no answer.** The report from the
+  phone was exact: pages on `hotpic.cc` loaded, but every picture and clip failed with
+  `UnknownHostException` for `cdn3.kiwi99.space` — and for `cdn2.kiwi99.space`, the host
+  `hotpic.cc/uploads/...` redirects to. That is a resolver block, so the app now asks
+  Cloudflare and then Google over HTTPS (by name first, then by address) before giving up.
+  The system resolver is always tried first, answers are cached for ten minutes and a
+  failure for one, so a normal network never pays for it.
+* **The player uses the same client.** ExoPlayer's own HTTP source resolves names with the
+  system resolver, which is why clips failed while pages worked; the reader now streams
+  through `OkHttpDataSource`, sharing cookies, headers and the DoH fallback with the
+  thumbnails and downloads. `Range` requests still work, so seeking and the video cache
+  are unchanged.
 * **A CDN on an address the app has never seen is still tried** when the link is plainly a
   media file (`.jpg`, `.webp`, `.mp4`, `.m3u8`, …). The site has changed CDN hosts before;
   a strict allowlist is what turns every thumbnail, picture and clip blank at once. The new
@@ -274,7 +286,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.16.0-release.apk` from
+1. Grab `HotPicBrowser-1.17.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

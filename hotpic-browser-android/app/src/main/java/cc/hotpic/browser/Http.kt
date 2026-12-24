@@ -64,6 +64,10 @@ object Http {
      */
     private fun tuned(): OkHttpClient.Builder = OkHttpClient.Builder()
         .cookieJar(cookies)
+        // The ISP on the phone this was reported from cannot resolve the media CDN at
+        // all, while the site itself resolves fine. Every client here therefore falls
+        // back to DNS-over-HTTPS when the system resolver has no answer.
+        .dns(HostResolver)
         .dispatcher(
             okhttp3.Dispatcher(Executors.newCachedThreadPool()).apply {
                 maxRequests = 48

@@ -1,3 +1,48 @@
+# 1.17.0 — the postmortem the probes made possible
+
+## What the phone's probes showed
+
+```
+album: https://hotpic.cc/album/FjyZsjRlbW1Bf    code 200, 232693 bytes in 342 ms
+item pages: 14 resolved, all real .jpg/.mp4 names
+images:  fail UnknownHostException  (cdn3.kiwi99.space, hotpic.cc)
+media probe:
+  https://cdn3.kiwi99.space/uploads/.../0-kc8vmwju64nq.jpg
+    with referer: FAILED after 8 ms — Unable to resolve host "cdn3.kiwi99.space"
+  https://hotpic.cc/uploads/.../0-kc8vmwju64nq.jpg
+    with referer: FAILED after 73 ms — Unable to resolve host "cdn2.kiwi99.space"
+videos: HttpDataSourceException (code 2001), also after the no-referer retry
+```
+
+Pages load; both media hosts do not resolve; `hotpic.cc/uploads/...` redirects to
+`cdn2.kiwi99.space`, which also does not resolve. This is not a header problem, a referer
+problem, a host allowlist problem or a decoder problem — it is the phone's resolver.
+
+## What changed
+
+1. **`HostResolver` (DNS-over-HTTPS).** A `Dns` implementation for every OkHttp client:
+   system resolver first, then `cloudflare-dns.com`, `dns.google`, and the same two by
+   address (`1.1.1.1`, `8.8.8.8`) for networks that break their names too. Answers cached
+   10 minutes, failures 60 seconds, literal addresses bypass it entirely. Every lookup is
+   recorded and printed under `== dns ==` in Diagnostics and in the media probe.
+2. **`OkHttpDataSource`.** Media3's `DataSource` over the app's OkHttp client, used by the
+   reader in place of `DefaultHttpDataSource`: same cookies, same headers, same DoH, and
+   `Range` written from `DataSpec.position/length` so seeking and `MediaCache` keep working.
+3. **Thumbnail variants reordered**: the address as given is tried first, the other host
+   second. `hotpic.cc/uploads/...` answers with an HTML page on this network, so asking the
+   CDN first saves a round trip; where the CDN name does not resolve, the site-host copy
+   redirects back to it and works once DoH is in place.
+4. **A clip resolved to a picture is refused politely**: a "video" whose address ends in
+   `.jpg/.webp` is a preview image; the reader now says so in the issue panel and in
+   VideoLog instead of feeding it to the decoder.
+
+## Still unverified
+
+Whether the ISP also blocks TLS to the CDN addresses (SNI filtering) cannot be known from
+here: DoH fixes names, not blocked connections. If clips still fail after this build, the
+media probe's `== dns ==` block will show whether the name was resolved by DoH or not, and
+the failure time (a few ms = blocked before any connection, seconds = timeout).
+
 # 1.16.0 — media that would not load, and updates on a public repository
 
 Reported: *thumb doesn't work, player and photos too* (with a clip failing as
