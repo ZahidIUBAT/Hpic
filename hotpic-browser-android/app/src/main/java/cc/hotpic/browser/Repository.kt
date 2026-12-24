@@ -66,7 +66,7 @@ object Repository {
      * the bottom, so the page after the last one can be ready before it is asked for.
      * Nothing is shown from it until "load more": it is a warm cache, not a change.
      */
-    private var pendingPage: FeedFetcher.Page? = null
+    private val pendingPages = ArrayDeque<FeedFetcher.Page>(2)
     private var warmingPage = false
 
     /**
@@ -106,6 +106,29 @@ object Repository {
     private var tagsSeen: List<TagLink> = emptyList()
 
     /** Tags the site exposed on the last page it loaded. */
+    /**
+     * Adds tags seen on a page to the list the app offers.
+     *
+     * The home page only advertises a few; every album page carries its own, and those are
+     * what make the tag list useful instead of decorative.
+     */
+    fun learnTags(found: List<TagLink>) {
+        if (found.isEmpty()) return
+        val known = LinkedHashMap<String, TagLink>()
+        for (tag in tagsSeen) known[tag.url] = tag
+        var changed = false
+        for (tag in found) {
+            if (tag.url.isBlank() || tag.label.isBlank()) continue
+            if (known.containsKey(tag.url)) continue
+            known[tag.url] = tag
+            changed = true
+        }
+        if (!changed) return
+        tagsSeen = known.values.take(60)
+        val snapshot = tagsSeen
+        resolver.execute { FeedStore.saveTags(snapshot) }
+    }
+
     fun tags(): List<TagLink> {
         if (tagsSeen.isNotEmpty()) return tagsSeen
         return engine?.tags.orEmpty()
@@ -358,7 +381,7 @@ object Repository {
      * the front page's cards. Failure is silent: the button still works on its own.
      */
     fun warmNextPage() {
-        if (warmingPage || pendingPage != null) return
+        if (warmingPage || pendingPages.size >= 2) return
         if (feed.isEmpty() || feedIsView) return
         val listUrl = feedUrl.ifBlank { Trust.HOME_URL }
         if (!samePage(listUrl, Trust.HOME_URL)) return
@@ -393,9 +416,11 @@ object Repository {
             handler.post {
                 if (!samePage(feedUrl.ifBlank { Trust.HOME_URL }, listUrl)) {
                     // The list changed while this ran; the page belongs to another list.
-                    pendingPage = null
-                } else {
-                    pendingPage = result
+                    pendingPages.clear()
+                } else if (result != null && pendingPages.none { samePage(it.url, result.url) }) {
+                    // Keep up to two pages ready: two presses of "more" without a wait.
+                    if (pendingPages.size >= 2) pendingPages.removeFirst()
+                    pendingPages.addLast(result)
                 }
                 warmingPage = false
             }
@@ -407,9 +432,8 @@ object Repository {
             callback(false, "No more albums.")
             return
         }
-        val warmed = pendingPage
+        val warmed = pendingPages.removeFirstOrNull()
         if (warmed != null && !feedLoading) {
-            pendingPage = null
             feedLoading = true
             applyFeedPage(warmed, callback)
             return
@@ -599,8 +623,8 @@ object Repository {
         /** Search results are a view, not a new home feed: never overwrite the snapshot. */
         persist: Boolean = true
     ) {
-        // A warmed page belongs to the list it was fetched for.
-        pendingPage = null
+        // Warmed pages belong to the list they were fetched for.
+        pendingPages.clear()
         feedIsView = !persist
         feed.clear()
         merge(cards)
@@ -637,7 +661,7 @@ object Repository {
     }
 
     /** Fetches the first few albums in the background: opening them then costs nothing. */
-    private fun prefetchAlbums(limit: Int = 5) {
+    private fun prefetchAlbums(limit: Int = 8) {
         if (!Settings.preload) return
         val targets = feed.take(limit).map { it.url }.filter { !albums.containsKey(it) }
         val referer = feedUrl
@@ -1290,7 +1314,7 @@ object Repository {
             albums[stored.pageUrl] = stored
             prefetchNeighbours(url)
             callback(stored)
-            prefetchImages(stored.items, 60, stored.pageUrl)
+            prefetchImages(stored.items, 120, stored.pageUrl)
             startResolving(url, stored)
             refreshInBackground(url)
             return
@@ -1401,7 +1425,7 @@ object Repository {
             albums[url] = payload
             albums[payload.pageUrl] = payload
             AlbumCache.write(payload)
-            prefetchImages(payload.items, 60, payload.pageUrl)
+            prefetchImages(payload.items, 120, payload.pageUrl)
         }
         val callbacks = waiting.remove(url) ?: mutableListOf()
         for (entry in callbacks) entry(payload)
@@ -1409,6 +1433,7 @@ object Repository {
     }
 
     private fun payloadFrom(url: String, fetched: AlbumFetcher.Fetched): AlbumPayload {
+        learnTags(fetched.tags)
         val items = ArrayList<MediaItem>(fetched.links.size + fetched.media.size)
         val files = fetched.media
         // Keep the gallery record around: if an item page cannot be read, this is the
@@ -1646,11 +1671,13 @@ object Repository {
      */
     fun prefetchAround(index: Int) {
         if (feed.isEmpty()) return
-        val urls = ArrayList<String>(4)
-        if (index > 0) urls.add(feed[index - 1].url)
-        if (index + 1 < feed.size) urls.add(feed[index + 1].url)
-        if (index + 2 < feed.size) urls.add(feed[index + 2].url)
-        if (index > 1) urls.add(feed[index - 2].url)
+        val urls = ArrayList<String>(6)
+        for (step in 1..3) {
+            if (index + step < feed.size) urls.add(feed[index + step].url)
+        }
+        for (step in 1..3) {
+            if (index - step >= 0) urls.add(feed[index - step].url)
+        }
         prefetch(urls)
     }
 

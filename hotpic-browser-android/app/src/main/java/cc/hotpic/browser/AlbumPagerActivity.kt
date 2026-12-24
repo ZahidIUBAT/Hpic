@@ -43,6 +43,8 @@ class AlbumPagerActivity : Activity() {
     /** Guards the append-at-the-end behaviour so a fast swipe cannot ask twice. */
     private var loadingAlbums = false
     private var albumsEnded = false
+    /** When a failed "load more" may be tried again. */
+    private var albumsRetryAt = 0L
 
     /** Download progress is drawn on the tiles themselves. */
     private val downloadWatcher = object : BroadcastReceiver() {
@@ -99,7 +101,7 @@ class AlbumPagerActivity : Activity() {
                 Repository.prefetchAround(position)
                 // Swiping is browsing too: near the end of the opened list, ask for the
                 // next page of albums so the swipe does not stop at a wall.
-                if (position >= feed.size - 2) loadMoreAlbums()
+                if (position >= feed.size - 4) loadMoreAlbums()
             }
         })
 
@@ -161,20 +163,33 @@ class AlbumPagerActivity : Activity() {
      * announced — the pages already on screen are not rebound.
      */
     private fun loadMoreAlbums() {
-        if (loadingAlbums || albumsEnded) return
+        if (loadingAlbums) return
+        if (albumsEnded && System.currentTimeMillis() < albumsRetryAt) return
         loadingAlbums = true
+        albumsEnded = false
+        // Swiping into a wait with no word on screen reads as "stuck"; say what is happening.
+        headerCounter.text = String.format(Locale.US, "%d / %d · loading…", current + 1, feed.size)
         val before = feed.size
         Repository.loadMoreFeed { ok, message ->
             loadingAlbums = false
-            val grown = Repository.feed
-            AlbumBus.feed = grown.toList()
+            AlbumBus.feed = Repository.feed.toList()
             val after = AlbumBus.feed.size
             if (after > before) {
                 adapter.notifyItemRangeInserted(before, after - before)
-                headerCounter.text = String.format(Locale.US, "%d / %d", current + 1, after)
-            } else if (!ok && message != null && message.startsWith("No more")) {
-                albumsEnded = true
+                // Keep the albums either side of this one warm, including the new page.
+                Repository.prefetchAround(current)
+                Repository.warmNextPage()
+            } else if (!ok) {
+                if (message != null && message.startsWith("No more")) {
+                    albumsEnded = true
+                    albumsRetryAt = System.currentTimeMillis() + 10 * 60 * 1000L
+                } else {
+                    // A failure is worth another try in a moment, not for the rest of the day.
+                    albumsRetryAt = System.currentTimeMillis() + 30_000L
+                    if (message != null) toast(message)
+                }
             }
+            updateHeader(current)
         }
     }
 
@@ -273,7 +288,8 @@ class AlbumPagerActivity : Activity() {
             "Reload album",
             "Album details",
             "Diagnose this album",
-            "Why did media fail? (probe)"
+            "Why did media fail? (probe)",
+            "Tags"
         )
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setTitle(card.title)
@@ -291,8 +307,30 @@ class AlbumPagerActivity : Activity() {
                     6 -> showDetails(card)
                     7 -> diagnose(card.url)
                     8 -> probeMedia()
+                    9 -> showTags()
                 }
             }
+            .show()
+    }
+
+    /** Every tag the app has seen, as a list that opens in the album grid. */
+    private fun showTags() {
+        val tags = Repository.tags()
+        if (tags.isEmpty()) {
+            toast("No tags seen yet")
+            return
+        }
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Tags")
+            .setItems(tags.map { it.label }.toTypedArray()) { _, which ->
+                val tag = tags.getOrNull(which) ?: return@setItems
+                startActivity(
+                    Intent(this, HomeActivity::class.java)
+                        .putExtra(HomeActivity.EXTRA_SECTION, tag.url)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                )
+            }
+            .setNegativeButton("Close", null)
             .show()
     }
 

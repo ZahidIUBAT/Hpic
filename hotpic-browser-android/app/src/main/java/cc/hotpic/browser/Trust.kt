@@ -175,7 +175,10 @@ object Trust {
         return try {
             val uri = Uri.parse(raw)
             val host = uri.host?.lowercase() ?: return null
-            if (isSiteHost(host)) return null
+            // Every numbered CDN is a sub-domain of the site's own zone, so "is this a
+            // site host" is true for them too — what matters is that it is not the site
+            // itself and that the path is one the site also serves.
+            if (host == "hotpic.cc" || host == "www.hotpic.cc") return null
             if (!host.endsWith(".kiwi99.space")) return null
             val path = uri.path ?: return null
             if (!path.startsWith("/uploads/")) return null
