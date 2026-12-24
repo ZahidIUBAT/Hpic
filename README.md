@@ -51,7 +51,20 @@ as `Referer`, because the CDN rejects a bare referer.
   cycling (0.5×–2×) and picture-in-picture.
 * Images pre-fetch a couple of items ahead, so swiping through a long album stays smooth.
 
-### Downloads and offline
+### Performance notes
+
+* Album descriptions are read from and written to disk on a dedicated thread — opening an
+  album no longer parses a few hundred items on the main thread, and a merge no longer
+  writes `200 KB` of JSON there either.
+* Thumbnail cache trimming runs on its own thread, at most every 30 s; it used to walk a
+  directory of tens of thousands of files on a decoder thread.
+* Download progress is broadcast at most 2.5 times a second (with a trailing update), and
+  a picture is queued for preloading at most once every 10 s, however often an album is
+  merged.
+* The album cache is an LRU of 24 albums, and its side tables (gallery files, resolved
+  pages, progress) are dropped with the album they belong to.
+
+## Downloads and offline
 
 Two different things, on purpose:
 
@@ -331,7 +344,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.23.0-release.apk` from
+1. Grab `HotPicBrowser-1.24.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

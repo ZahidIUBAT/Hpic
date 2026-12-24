@@ -22,12 +22,6 @@ class HotPicApp : Application(), ImageLoaderFactory {
         } catch (error: Throwable) {
             CrashGuard.report(this, error)
         }
-        // Anything favourited but not finished being saved is picked up again here.
-        try {
-            Offline.resume(this)
-        } catch (error: Throwable) {
-            CrashGuard.note("offline-resume-failed")
-        }
         // The lock cares about the whole app, not one screen: it is armed when the last
         // of these screens goes away and asked for when one comes back.
         try {

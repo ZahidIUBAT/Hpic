@@ -151,7 +151,7 @@ class AlbumPagerActivity : Activity() {
 
     override fun onDestroy() {
         Repository.removeAlbumListener(albumUpdated)
-        Repository.detach()
+        Repository.detach(findViewById(R.id.engineHost))
         super.onDestroy()
     }
 
@@ -735,6 +735,14 @@ class AlbumPagerActivity : Activity() {
             if (selected.isEmpty()) {
                 toast(if (mode == FILTER_VIDEOS) getString(R.string.empty_filter) else "This album is empty")
                 return
+            }
+            val ready = selected.count { !it.provisional && Trust.isMediaUrl(it.url) }
+            if (ready == 0) {
+                toast("This album is still being read — try again in a moment")
+                return
+            }
+            if (ready < selected.size) {
+                toast("$ready of ${selected.size} files are ready; the rest are still being read")
             }
             val label = when (mode) {
                 FILTER_PHOTOS -> "photos"

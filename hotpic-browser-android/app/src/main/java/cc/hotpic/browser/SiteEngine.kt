@@ -803,6 +803,11 @@ class SiteEngine(val webView: WebView) {
         /** Media hosts the site may hand us later; registered as they show up. */
         fun warmHosts() {
             Trust.registerMediaHost("hotpic.cc")
+            // The numbered CDNs, in the order the site has used them. cdn3 is dead as of
+            // 1.20.0 but stays listed: registering it costs nothing, and a stale name in
+            // this list must never be the reason a live one is missing.
+            Trust.registerMediaHost("cdn5.kiwi99.space")
+            Trust.registerMediaHost("cdn6.kiwi99.space")
             Trust.registerMediaHost("cdn3.kiwi99.space")
             Trust.registerMediaHost("kiwi99.space")
         }

@@ -1,3 +1,43 @@
+# 1.24.0 — the audit pass
+
+Nothing new was added. Everything below is a defect found by reading the code, and what
+was done about it. Each entry is a real behaviour change, not a tidy-up.
+
+## Fixed
+
+| # | Where | What it was | What it is now |
+|---|-------|-------------|----------------|
+| 1 | `Repository.loadAlbum` | `AlbumCache.read` parsed up to a few hundred items **on the main thread** on every album open — a stutter on the exact tap that opens it | read on the resolver thread; the cached album is delivered on the handler |
+| 2 | `Repository.merge` → `AlbumCache.write` | every merge (now every 4 resolved pages) wrote the whole payload to disk **on the main thread** | single `disk` thread; ordering preserved |
+| 3 | `Repository.albums` side tables | `galleryFiles`, `resolved`, `progress` were keyed by album URL and **never removed**: a slow leak of one URL plus a list of file URLs per album browsed | evicted with the album (`forget()`), and `resolved` is capped |
+| 4 | `DownloadStore.notifyChanged` | one broadcast **per progress chunk**, and each broadcast made the album grid rebind its visible cells — the grid churned during every download | throttled to one per 400 ms with a trailing update |
+| 5 | `DiskCache.trim` | listed and sorted the whole cache directory **on the thread that had just written a file** (a decoder), every 12 s | own single thread, at most every 30 s, never blocking a write |
+| 6 | `Thumbs.prefetch` | the album screen calls it on every merge, so the same 120 pictures were queued again and again | in-flight set: one queue per picture |
+| 7 | `Repository.prefetchImages` | up to 120 delayed posts per merge, repeated per merge | one queue per picture per 10 s |
+| 8 | `DownloadFlow` / album download | tiles whose page had not been read were downloaded anyway: the folder got `.jpg` files that were HTML and `.webp` files that were 200-pixel previews | only real media, never provisional; the screen says how many are ready and how many are still being read |
+| 9 | `Repository.detach` | a screen being destroyed removed the shared engine from **whatever** parent it had, including the screen that was still visible | scoped to the caller's own container |
+| 10 | `Offline.resume` | ran from `Application.onCreate`, where starting a foreground service can throw on Android 12+, and read the index on the main thread | armed from the home screen (visibly foreground), index read on a background thread |
+| 11 | `Offline.add` | rewrote the whole index JSON for **every** file (400 files = 400 growing serialisations) | batched every ten files, flushed before the album is marked finished |
+| 12 | `SiteEngine.warmHosts` | warmed `cdn3`, a host that has not resolved since the site moved to `cdn5` | warms `cdn5`, `cdn6` and keeps the old name (a stale entry must never be why a live one is missing) |
+| 13 | `ReaderActivity` | unused Coil imports (an image library that is not used at all) | removed |
+
+## Looked at and deliberately left alone
+
+* `Trust.isMediaUrl` accepts any **https** address whose path plainly ends in a media
+  extension, and remembers that host. That is wider than an allowlist, and it is the
+  behaviour that keeps the app working when the site moves its CDN — an allowlist is what
+  blanked every tile in 1.19.0. Only media is fetched this way; pages still have to be
+  `isSiteUrl`.
+* `minifyEnabled` stays off. R8 on a release the user installs on their only phone is a
+  crash risk with no user-visible benefit; the APK is 6.5 MB.
+* `Repository.init` still builds the WebView on the main thread, because Android requires
+  it there. It is created once per process and moved between screens.
+* `MediaGridAdapter` rebinds its visible cells when the download map changes; that is now
+  at most 2.5 times a second (finding 4), which is cheaper than a partial-update path for
+  a `GridView` would be.
+* `HostResolver`'s DNS cache is unbounded by design: the key space is the handful of site
+  hostnames.
+
 # 1.23.0 — an album that keeps loading while you scroll
 
 Symptom: "after some scrolling, album files seem doesn't load". Four separate causes, all

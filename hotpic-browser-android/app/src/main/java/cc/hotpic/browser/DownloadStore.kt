@@ -2,6 +2,9 @@ package cc.hotpic.browser
 
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import java.util.Collections
 
 /**
@@ -129,6 +132,11 @@ object DownloadStore {
         notifyChanged()
     }
 
+    private const val NOTIFY_EVERY_MS = 400L
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastNotify = 0L
+    private var trailing: Runnable? = null
+
     private fun update(id: String, change: (Entry) -> Entry) {
         synchronized(lock) {
             val current = entries[id] ?: return
@@ -136,9 +144,39 @@ object DownloadStore {
         }
     }
 
+    /**
+     * Tells the screens that a file's progress moved.
+     *
+     * A download reports every chunk, and every broadcast makes the album grid rebind its
+     * visible cells; unthrottled that is a rebind per 64 KB of a video. Updates are
+     * therefore at most one per [NOTIFY_EVERY_MS], with one trailing broadcast so the
+     * last percentage always lands.
+     */
     private fun notifyChanged() {
         val ctx = context ?: return
-        ctx.sendBroadcast(Intent(ACTION_CHANGED).setPackage(ctx.packageName))
+        val now = SystemClock.uptimeMillis()
+        val wait = NOTIFY_EVERY_MS - (now - lastNotify)
+        if (wait <= 0L) {
+            lastNotify = now
+            broadcast(ctx)
+            return
+        }
+        if (trailing != null) return
+        val runnable = Runnable {
+            trailing = null
+            lastNotify = SystemClock.uptimeMillis()
+            context?.let { broadcast(it) }
+        }
+        trailing = runnable
+        handler.postDelayed(runnable, wait)
+    }
+
+    private fun broadcast(ctx: Context) {
+        try {
+            ctx.sendBroadcast(Intent(ACTION_CHANGED).setPackage(ctx.packageName))
+        } catch (error: Throwable) {
+            CrashGuard.note("download-broadcast-failed")
+        }
     }
 
     private fun displayName(item: MediaItem, index: Int): String {
