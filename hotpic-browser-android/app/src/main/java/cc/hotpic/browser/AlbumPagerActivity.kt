@@ -272,7 +272,8 @@ class AlbumPagerActivity : Activity() {
             "Save the cover",
             "Reload album",
             "Album details",
-            "Diagnose this album"
+            "Diagnose this album",
+            "Why did media fail? (probe)"
         )
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setTitle(card.title)
@@ -289,9 +290,26 @@ class AlbumPagerActivity : Activity() {
                     }
                     6 -> showDetails(card)
                     7 -> diagnose(card.url)
+                    8 -> probeMedia()
                 }
             }
             .show()
+    }
+
+    /** Tests the pictures and clips on screen against the network, and prints the answers. */
+    private fun probeMedia() {
+        val holder = adapter.holderAt(current)
+        toast("Probing media…")
+        MediaProbe.report(albumUrl(), holder?.itemsForProbe().orEmpty()) { report ->
+            runOnUiThread {
+                AlertDialog.Builder(this, R.style.HotPicDialog)
+                    .setTitle("Media probe")
+                    .setMessage(report.trim())
+                    .setPositiveButton("Close", null)
+                    .setNeutralButton("Copy") { _, _ -> copy(report) }
+                    .show()
+            }
+        }
     }
 
     private fun saveCover(card: AlbumCard) {
@@ -614,6 +632,9 @@ class AlbumPagerActivity : Activity() {
                 chips.getChildAt(index).isEnabled = enabled
             }
         }
+
+        /** What this page would show now; the media probe needs the same list. */
+        fun itemsForProbe(): List<MediaItem> = visibleItems()
 
         private fun visibleItems(): List<MediaItem> {
             val fresh = Repository.cached(card?.url) ?: payload

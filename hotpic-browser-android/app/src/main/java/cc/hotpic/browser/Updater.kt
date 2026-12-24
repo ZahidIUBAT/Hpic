@@ -61,12 +61,6 @@ object Updater {
 
     private fun prefs(context: Context) = Settings.prefs(context.applicationContext)
 
-    private fun authorise(builder: Request.Builder): Request.Builder {
-        val token = Settings.updateToken
-        if (token.isNotBlank()) builder.header("Authorization", "Bearer " + token)
-        return builder
-    }
-
     fun shouldAutoCheck(context: Context): Boolean {
         if (!Settings.autoUpdate) return false
         val last = prefs(context).getLong(PREFS_CHECKED, 0L)
@@ -86,13 +80,29 @@ object Updater {
             var release: Release? = null
             var problem: String? = null
             try {
-                val request = authorise(
-                    Request.Builder()
+                fun apiRequest(withToken: Boolean): Request {
+                    val builder = Request.Builder()
                         .url(API)
                         .header("Accept", "application/vnd.github+json")
                         .header("User-Agent", "HotPicBrowser/${BuildConfig.VERSION_NAME}")
-                ).build()
-                client.newCall(request).execute().use { response ->
+                    val token = Settings.updateToken
+                    if (withToken && token.isNotBlank()) {
+                        builder.header("Authorization", "Bearer " + token)
+                    }
+                    return builder.build()
+                }
+                var call = client.newCall(apiRequest(withToken = true)).execute()
+                if (!call.isSuccessful && (call.code == 401 || call.code == 403) &&
+                    Settings.updateToken.isNotBlank()
+                ) {
+                    // The repository has been made public while an old token is still
+                    // stored. A revoked token must not hide every release, so ask again
+                    // without it.
+                    call.close()
+                    crashNote("update-check-anonymous")
+                    call = client.newCall(apiRequest(withToken = false)).execute()
+                }
+                call.use { response ->
                     if (!response.isSuccessful) {
                         problem = when (response.code) {
                             404 -> "GitHub can't see this repository. It is private, so it needs " +
@@ -196,58 +206,38 @@ object Updater {
                 // short-lived signed URL.
                 val token = Settings.updateToken
                 val viaApi = token.isNotBlank() && release.assetId > 0L
-                val url = if (viaApi) {
+                val apiUrl =
                     "https://api.github.com/repos/$OWNER/$REPO/releases/assets/${release.assetId}"
+                var problem = if (viaApi) {
+                    fetchInto(apiUrl, withAuth = true, part = part, release = release, progress = progress)
                 } else {
-                    release.apkUrl
+                    fetchInto(release.apkUrl, withAuth = false, part = part, release = release, progress = progress)
                 }
-                openStream(url, viaApi).use { response ->
-                    if (!response.isSuccessful) {
-                        failure = if (response.code == 404 && !viaApi) {
-                            "HTTP 404 — a private repository needs a token in Settings → Updates"
-                        } else {
-                            "HTTP ${response.code}"
-                        }
-                        return@use
-                    }
-                    val body = response.body
-                    if (body == null) {
-                        failure = "empty answer"
-                        return@use
-                    }
-                    val total = body.contentLength().takeIf { it > 0 } ?: release.apkSize
-                    var written = 0L
-                    body.byteStream().use { input ->
-                        part.outputStream().use { output ->
-                            val buffer = ByteArray(128 * 1024)
-                            var last = 0L
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read <= 0) break
-                                output.write(buffer, 0, read)
-                                written += read
-                                val now = System.currentTimeMillis()
-                                if (now - last > 350) {
-                                    last = now
-                                    progress(written, total)
-                                }
-                            }
-                        }
-                    }
-                    if (written <= 0L) {
-                        failure = "empty file"
-                        return@use
-                    }
+                if (problem != null && viaApi) {
+                    // Same story as the check: a stale token against a public repository.
+                    part.delete()
+                    crashNote("update-download-anonymous")
+                    val plain = fetchInto(
+                        release.apkUrl,
+                        withAuth = false,
+                        part = part,
+                        release = release,
+                        progress = progress
+                    )
+                    problem = if (plain == null) null else "$problem / $plain"
+                    if (problem == null) failure = null
+                }
+                failure = problem ?: failure
+                if (failure == null) {
                     if (!looksLikeApk(part)) {
                         failure = "that download wasn't an APK"
-                        return@use
+                    } else {
+                        if (target.exists()) target.delete()
+                        if (!part.renameTo(target)) {
+                            part.copyTo(target, overwrite = true)
+                            part.delete()
+                        }
                     }
-                    if (target.exists()) target.delete()
-                    if (!part.renameTo(target)) {
-                        part.copyTo(target, overwrite = true)
-                        part.delete()
-                    }
-                    progress(written, total)
                 }
             } catch (error: Throwable) {
                 failure = error.message ?: error.javaClass.simpleName
@@ -259,6 +249,66 @@ object Updater {
             } else {
                 done(target)
             }
+        }
+    }
+
+    /**
+     * Streams an APK into [part]. Returns null on success, or the reason it failed.
+     *
+     * Kept separate from [download] so the same file can be attempted twice — once through
+     * the private-repository API, once as a plain public asset — without duplicating the
+     * copy loop.
+     */
+    private fun fetchInto(
+        url: String,
+        withAuth: Boolean,
+        part: File,
+        release: Release,
+        progress: (written: Long, total: Long) -> Unit
+    ): String? {
+        return try {
+            openStream(url, withAuth).use { response ->
+                if (!response.isSuccessful) {
+                    return if (response.code == 404 && withAuth) {
+                        "HTTP 404 - the release asset is not reachable with this token"
+                    } else {
+                        "HTTP ${response.code}"
+                    }
+                }
+                val body = response.body ?: return "empty answer"
+                val total = body.contentLength().takeIf { it > 0 } ?: release.apkSize
+                var written = 0L
+                body.byteStream().use { input ->
+                    part.outputStream().use { output ->
+                        val buffer = ByteArray(128 * 1024)
+                        var last = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            written += read
+                            val now = System.currentTimeMillis()
+                            if (now - last > 350) {
+                                last = now
+                                progress(written, total)
+                            }
+                        }
+                    }
+                }
+                if (written <= 0L) return "empty file"
+                progress(written, total)
+                null
+            }
+        } catch (error: Throwable) {
+            error.message ?: error.javaClass.simpleName
+        }
+    }
+
+    private fun crashNote(stage: String) {
+        try {
+            CrashGuard.note(stage)
+        } catch (error: Throwable) {
+            // Diagnostics is best-effort.
         }
     }
 

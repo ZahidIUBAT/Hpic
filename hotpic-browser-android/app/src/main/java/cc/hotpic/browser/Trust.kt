@@ -65,10 +65,31 @@ object Trust {
         return itemPath.matches(path)
     }
 
+    /** A file extension that is only ever served as media, never as a page. */
+    private val mediaFile = Regex(
+        "\\.(?:jpe?g|png|webp|gif|avif|bmp|jfif|mp4|m4v|webm|mov|mkv|ts|m3u8|mpd|aac|m4a)$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * True for an address the app may fetch as media.
+     *
+     * A known HotPic/CDN host is enough. A host the app has not seen before is accepted
+     * only when the address is plainly a media file — the site has moved its CDN before,
+     * and refusing an unknown host is what turns every thumbnail, picture and clip blank
+     * at once. Such a host is remembered, so later checks are a set lookup.
+     */
     fun isMediaUrl(raw: String?): Boolean {
         val uri = parse(raw) ?: return false
         if (uri.scheme?.lowercase() != "https") return false
-        return isMediaHost(uri.host)
+        val host = uri.host
+        if (isMediaHost(host)) return true
+        if (host.isNullOrBlank() || AdBlocker.isBlockedHost(host.lowercase())) return false
+        val path = uri.path.orEmpty()
+        val trailing = uri.toString().substringBefore('?')
+        if (!mediaFile.containsMatchIn(path) && !mediaFile.containsMatchIn(trailing)) return false
+        registerMediaHost(host)
+        return true
     }
 
     fun hostOf(raw: String?): String? = parse(raw)?.host

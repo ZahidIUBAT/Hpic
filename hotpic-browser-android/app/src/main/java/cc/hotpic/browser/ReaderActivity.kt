@@ -75,6 +75,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     /** One retry on the other host per page, so a broken clip cannot loop. */
     private var triedAlternate = false
+
+    /** And one without a Referer, which some CDNs require to be absent. */
+    private var triedNoReferer = false
     private var index = 0
     private var player: ExoPlayer? = null
     private var videoAspect: Rational? = null
@@ -201,11 +204,14 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     // ------------------------------------------------------------------ player
 
-    private fun buildPlayer(software: Boolean = Settings.softwareVideo) {
+    private fun buildPlayer(software: Boolean = Settings.softwareVideo, noReferer: Boolean = false) {
         softwareOnly = software
         val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
         val headers = HashMap<String, String>()
-        headers["Referer"] = referer
+        // A CDN that refuses a foreign Referer answers 403, which the player reports as
+        // HttpDataSourceException — indistinguishable from a dead link. The retry drops
+        // this header entirely, which is a different request rather than the same one again.
+        if (!noReferer) headers["Referer"] = referer
         headers["User-Agent"] = SiteEngine.USER_AGENT
         headers["Accept"] = "*/*"
         headers["Accept-Language"] = "en-US,en;q=0.9"
@@ -310,6 +316,14 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                         return
                     }
                 }
+                if (!triedNoReferer && current != null) {
+                    triedNoReferer = true
+                    CrashGuard.note("video-no-referer")
+                    VideoLog.failure("retrying without a referer")
+                    rebuildPlayerWithoutReferer()
+                    startPlayback(current)
+                    return
+                }
                 showIssue("This clip won't play here ($reason).\nThe link may have expired, or the format isn't supported.")
             }
         })
@@ -400,8 +414,27 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         }
     }
 
+    /**
+     * Replaces the player with one that sends no Referer, keeping the page on screen.
+     *
+     * Header choice lives in the data source, so the only way to change it is a new
+     * player; the visible holder is re-pointed at it before playback restarts.
+     */
+    private fun rebuildPlayerWithoutReferer() {
+        val old = player
+        player = null
+        try {
+            old?.release()
+        } catch (error: Throwable) {
+            CrashGuard.note("video-release-failed")
+        }
+        buildPlayer(softwareOnly, noReferer = true)
+        attachPlayer(index)
+    }
+
     private fun prepare(item: MediaItem) {
         triedAlternate = false
+        triedNoReferer = false
         loading.visibility = View.VISIBLE
         val position = index
         resolveItem(item) { ready ->
@@ -496,6 +529,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private fun retryVideo() {
         hideIssue()
         softwareRetried = false
+        // "Try again" is a fresh start: the whole ladder runs again.
+        triedAlternate = false
+        triedNoReferer = false
         rebuildPlayer(software = softwareOnly, startAt = player?.currentPosition ?: 0L)
         toast("Retrying")
     }

@@ -1,3 +1,37 @@
+# 1.16.0 — media that would not load, and updates on a public repository
+
+Reported: *thumb doesn't work, player and photos too* (with a clip failing as
+`HttpDataSourceException`), and *the repository is public now, so the updater should work*.
+
+## What changed, and why
+
+1. **The media host allowlist was the likeliest single cause.** `Trust.isMediaUrl` refused
+   any host outside `hotpic*.cc/com/net` and `kiwi99.space`. Thumbnails, album pictures,
+   the reader and the item resolver all pass through it, so one moved CDN made all of them
+   blank at once. An unknown host is now accepted when the address is plainly a media file
+   (extension list), and it is remembered; blocked hosts are still refused.
+2. **Thumbnails try three requests** — with a referer, again after a dropped connection,
+   then with no referer at all — and a picture whose thumb is missing falls back to the
+   full file (`MediaGridAdapter`).
+3. **The player retries twice**: the other host (site ↔ CDN), then a rebuilt player that
+   sends no `Referer` (a 403 on a foreign referer surfaces as `HttpDataSourceException`,
+   which looks exactly like a dead link). Flags reset per page, so a broken clip cannot
+   loop.
+4. **Media probe** (`MediaProbe`, album ⋯ menu → *Why did media fail?*): probes the first
+   picture and first clip with/without a referer on both hosts, printing code, type,
+   `Server`, `cf-mitigated`, `Location`, the first bytes and any exception name, together
+   with `ImageLog`/`VideoLog`.
+5. **Updater on a public repository**: the check and the download drop a stored token and
+   retry anonymously on 401/403, and the download falls back from the release-asset API to
+   the plain `browser_download_url`. `fetchInto` is now one streaming helper used by both
+   attempts, so a partial file is never installed (`looksLikeApk` still gates it).
+
+## Still unverified
+
+The sandbox cannot reach hotpic.cc, so the host list and the header behaviour are reasoned
+from the code. If anything is still blank, the media probe report names the host, the status
+and whether the app refused the address — that is the paste that ends the guessing.
+
 # 1.15.0 — paging from the album screen, a warm next page, a pager probe
 
 ## What changed, and why

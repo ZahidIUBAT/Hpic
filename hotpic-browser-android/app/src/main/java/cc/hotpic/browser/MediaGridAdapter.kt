@@ -90,7 +90,10 @@ class MediaGridAdapter(
 
         val image = item.thumbUrl() ?: if (item.isVideo) null else item.url
         val side = if (cell > 0) cell else 220
-        Thumbs.load(thumb, image, Trust.originalVariant(image), referer(), side)
+        // Pictures fall back to the full file when the thumbnail itself is missing; a
+        // video cannot, so it keeps the CDN copy of its poster.
+        val alternate = if (item.isVideo) Trust.originalVariant(image) else item.url
+        Thumbs.load(thumb, image, alternate, referer(), side)
 
         view.setOnClickListener { onClick(position) }
         view.setOnLongClickListener {
