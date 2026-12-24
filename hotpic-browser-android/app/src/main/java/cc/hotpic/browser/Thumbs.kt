@@ -70,9 +70,11 @@ object ImageLog {
  */
 object Thumbs {
 
-    private val decoder = Executors.newFixedThreadPool(6)
+    // More decoders and a larger bitmap cache: the phone has the memory, and a grid
+    // that waits for six threads is a grid that feels slow while scrolling.
+    private val decoder = Executors.newFixedThreadPool(12)
     private val main = Handler(Looper.getMainLooper())
-    private val cache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(96 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -98,7 +100,7 @@ object Thumbs {
         if (onBitmap == null && view.tag == key) return
 
         cache.get(key)?.let { cached ->
-            view.setImageBitmap(cached)
+            show(view, cached)
             onBitmap?.invoke(cached)
             return
         }
@@ -117,10 +119,24 @@ object Thumbs {
                 if (onBitmap != null) {
                     onBitmap.invoke(result)
                 } else if (view.tag == key && result != null) {
-                    view.setImageBitmap(result)
+                    show(view, result)
                 }
             }
         }
+    }
+
+    /**
+     * Puts a picture on screen without a flash.
+     *
+     * The decoder is asynchronous, so a recycled view would otherwise jump from the
+     * placeholder straight to a full image. A short alpha ramp hides that jump; it is
+     * cancelled the moment the view is rebound, so fast scrolling never shows stale art.
+     */
+    private fun show(view: ImageView, bitmap: Bitmap) {
+        view.animate().cancel()
+        view.alpha = 0.55f
+        view.setImageBitmap(bitmap)
+        view.animate().alpha(1f).setDuration(130L).start()
     }
 
     /** Drops the in-memory bitmaps so a cleared disk cache is really cleared. */
@@ -165,10 +181,31 @@ object Thumbs {
             val cached = decode(bytes, sizePx)
             if (cached != null) return cached
         }
-        val response = try {
-            Http.imageClient.newCall(Http.imageRequest(url, referer)).execute()
-        } catch (error: Throwable) {
-            ImageLog.fail(url, error.javaClass.simpleName)
+        // A dropped connection or a throttled CDN answer is worth one more try: the
+        // second attempt usually lands, and a blank tile is the worst possible result.
+        var response: okhttp3.Response? = null
+        var lastError: Throwable? = null
+        for (attempt in 0..1) {
+            try {
+                response = Http.imageClient.newCall(Http.imageRequest(url, referer)).execute()
+                val code = response.code
+                if (code in 200..299 || code == 404) break
+                response.close()
+                response = null
+            } catch (error: Throwable) {
+                lastError = error
+                response = null
+            }
+            if (attempt == 0) {
+                try {
+                    Thread.sleep(220)
+                } catch (ignored: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        }
+        if (response == null) {
+            ImageLog.fail(url, lastError?.javaClass?.simpleName ?: "no answer")
             return null
         }
         response.use { res ->

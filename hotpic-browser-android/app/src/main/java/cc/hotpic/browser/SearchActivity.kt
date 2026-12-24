@@ -123,7 +123,12 @@ class SearchActivity : Activity() {
             for (recent in recents()) {
                 out.add(Row(recent, "Recent search", recent, null))
             }
-            label.text = if (out.isEmpty()) "Recent searches" else "Recent searches"
+            // The site's tags are the other half of its catalogue: list the ones this
+            // phone has seen, so a tag can be opened without typing its name.
+            for (tag in Repository.tags().take(12)) {
+                out.add(Row(tag.label, "Tag", tag.label, tag.url))
+            }
+            label.text = "Recent searches and tags"
         }
         rows = out
         adapter.notifyDataSetChanged()

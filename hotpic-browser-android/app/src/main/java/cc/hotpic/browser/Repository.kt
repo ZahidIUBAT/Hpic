@@ -80,7 +80,10 @@ object Repository {
     }
 
     /** Sections that answered nothing; their chip is hidden instead of failing again. */
-    private val deadSections = HashSet<String>()
+    private val deadSections = HashMap<String, Long>()
+
+    /** A section that failed twice is skipped for a while, not forever. */
+    private const val DEAD_FOR_MS = 10 * 60 * 1000L
     private val sectionFailures = HashMap<String, Int>()
 
     private var tagsSeen: List<TagLink> = emptyList()
@@ -91,7 +94,12 @@ object Repository {
         return engine?.tags.orEmpty()
     }
 
-    fun isDeadSection(url: String): Boolean = deadSections.contains(url)
+    fun isDeadSection(url: String): Boolean {
+        val until = deadSections[url] ?: return false
+        if (System.currentTimeMillis() < until) return true
+        deadSections.remove(url)
+        return false
+    }
 
     data class Suggestion(
         val label: String,
@@ -352,8 +360,9 @@ object Repository {
             handler.post {
                 if (result == null) {
                     feedLoading = false
-                    // No pager: the list is either complete or lazily loaded by script.
-                    loadFeed(false, callback)
+                    // Nothing answered over HTTP. A list that pages by script has only
+                    // one honest reader: the page itself.
+                    pageWithEngine(feedUrl, callback)
                     return@post
                 }
                 feedLoading = false
@@ -368,6 +377,64 @@ object Repository {
                 val tags = result.tags
                 resolver.execute { FeedStore.savePage(url, title, cards, navLinks, tags) }
                 callback(added > 0, if (added == 0) "No more albums." else null)
+            }
+        }
+    }
+
+    /**
+     * The fallback pager: let the engine find the way forward on the real page.
+     *
+     * It tries the site's pager link, then a "load more" button, then a scroll, and
+     * reports which one worked. When it navigated to a link, the page it landed on is
+     * read over HTTP in the background so the next "load more" can skip the engine.
+     */
+    private fun pageWithEngine(listUrl: String, callback: (Boolean, String?) -> Unit) {
+        val engine = engine ?: run {
+            callback(false, "No more albums.")
+            return
+        }
+        CrashGuard.note("page-engine")
+        val started = System.currentTimeMillis()
+        val run: () -> Unit = {
+            engine.nextPage { page, method ->
+                val cards = page?.albums.orEmpty()
+                Perf.record("page-" + method, System.currentTimeMillis() - started)
+                if (cards.isEmpty()) {
+                    callback(false, "No more albums.")
+                    return@nextPage
+                }
+                val added = merge(cards)
+                if (added > 0) {
+                    prefetchNewAlbums()
+                    prefetchCovers()
+                }
+                val landed = page?.url
+                if (method == "link" && landed != null && Trust.isSiteUrl(landed)) {
+                    val referer = feedUrl
+                    resolver.execute {
+                        val next = try {
+                            FeedFetcher.fetch(landed, referer)?.next
+                        } catch (error: Throwable) {
+                            null
+                        }
+                        if (next != null) handler.post { nextPageUrl = next }
+                    }
+                }
+                callback(added > 0, if (added == 0) "No more albums." else null)
+            }
+        }
+        val current = engine.currentUrl
+        if (current != null && samePage(current, listUrl)) {
+            run()
+        } else {
+            // The engine is showing something else: point it at the list first, so the
+            // pager it finds belongs to this list and not to another screen.
+            engine.request(listUrl, 0, SiteEngine.PRIORITY_HIGH) { opened ->
+                if (opened == null) {
+                    callback(false, "Couldn't load more right now.")
+                } else {
+                    run()
+                }
             }
         }
     }
@@ -468,7 +535,7 @@ object Repository {
     }
 
     /** Fetches the first few albums in the background: opening them then costs nothing. */
-    private fun prefetchAlbums(limit: Int = 3) {
+    private fun prefetchAlbums(limit: Int = 5) {
         if (!Settings.preload) return
         val targets = feed.take(limit).map { it.url }.filter { !albums.containsKey(it) }
         val referer = feedUrl
@@ -494,7 +561,7 @@ object Repository {
     }
 
     /** Warms the first screenful of covers so the grid paints as it scrolls in. */
-    fun prefetchCovers(limit: Int = 16) {
+    fun prefetchCovers(limit: Int = 40) {
         if (!Settings.preload) return
         val items = feed.mapNotNull { card ->
             val cover = card.cover ?: return@mapNotNull null
@@ -939,7 +1006,10 @@ object Repository {
             handler.post {
                 feedLoading = false
                 if (result == null) {
-                    callback(false, "No more albums in this section.")
+                    // Sections page the same way: the engine finds the pager on the page.
+                    pageWithEngine(url) { ok, _ ->
+                        callback(ok, if (ok) null else "No more albums in this section.")
+                    }
                     return@post
                 }
                 sectionPages[url] = number
@@ -973,7 +1043,7 @@ object Repository {
         if (index >= candidates.size) {
             val failures = (sectionFailures[original] ?: 0) + 1
             sectionFailures[original] = failures
-            if (failures >= 2) deadSections.add(original)
+            if (failures >= 2) deadSections[original] = System.currentTimeMillis() + DEAD_FOR_MS
             callback(false, "Nothing at that section.", null)
             return
         }
@@ -1021,6 +1091,7 @@ object Repository {
         sections[working] = section
         if (original != working) sections[original] = section
         sectionFailures.remove(original)
+        deadSections.remove(original)
         deadSections.remove(original)
     }
 
@@ -1465,12 +1536,19 @@ object Repository {
         }
     }
 
+    /**
+     * Reads the albums around the one on screen.
+     *
+     * Two in each direction, because a fast swipe can overshoot one: by the time the
+     * pager settles, the neighbour is usually already in memory.
+     */
     fun prefetchAround(index: Int) {
         if (feed.isEmpty()) return
-        val urls = ArrayList<String>(3)
+        val urls = ArrayList<String>(4)
         if (index > 0) urls.add(feed[index - 1].url)
         if (index + 1 < feed.size) urls.add(feed[index + 1].url)
         if (index + 2 < feed.size) urls.add(feed[index + 2].url)
+        if (index > 1) urls.add(feed[index - 2].url)
         prefetch(urls)
     }
 
@@ -1479,8 +1557,8 @@ object Repository {
         if (index >= 0) prefetchAround(index)
     }
 
-    /** Warms Coil's cache so a grid appears without a spinner. */
-    fun prefetchImages(items: List<MediaItem>, limit: Int = 12, referer: String = Trust.HOME_URL) {
+    /** Warms the picture cache so a grid appears without a spinner. */
+    fun prefetchImages(items: List<MediaItem>, limit: Int = 24, referer: String = Trust.HOME_URL) {
         val count = limit.coerceAtMost(items.size)
         for (index in 0 until count) {
             val item = items[index]

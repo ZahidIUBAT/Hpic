@@ -1,3 +1,43 @@
+# 1.14.0 — paging, preloading, animations
+
+Written from the phone reports: *next page doesn't work*, *albums and posts flicker*,
+*sometimes files, videos, photos and thumbs don't load*, *tags don't work*, *search
+sometimes doesn't work*, and a request for app-wide animations and heavier preloading.
+
+## What changed, and why
+
+1. **Next page: the page is now asked, not guessed.** The HTTP guesses (`?page=N`,
+   `/page/N`, a pager `href`) still run first, but when they all answer nothing the hidden
+   engine finds the site's own forward control — a `rel=next`/pager link, then a
+   load-more-style button, then a scroll for lists that append — and reads the result.
+   The method used is recorded in `Perf` as `page-link` / `page-button` / `page-scroll`.
+   A section that fails twice is skipped for ten minutes instead of forever, and a list
+   that reported "no more" is not asked again on every scroll.
+2. **Flicker.** `AlbumCardAdapter` has stable ids and appends a page instead of replacing
+   the list, so covers already decoded are never rebound. `AlbumPagerActivity` no longer
+   calls `notifyDataSetChanged()` in `onResume`, and a page holder only clears its grid
+   when it is bound to a *different* album. Pictures fade in over 130 ms.
+3. **Loading misses.** `Http.get` and `Thumbs.fetch` each retry once, 240 ms apart, on a
+   dropped connection or a 5xx; a video error retries once on the other host (site vs
+   CDN) before the failure panel appears.
+4. **Tags and search.** A tag page is a list like any other, now with the engine pager and
+   the wider set of single-file routes (`/p/`, `/pic/`, `/post/`, `/watch/`, `/view/`,
+   `/photo/`, `/picture/`) so a tag of individual files becomes a grid. Tags are listed on
+   the search screen when the field is empty, next to the recent queries.
+5. **Preloading.** Thumbnails: 12 decoding threads, 96 MB bitmap cache, 40 covers
+   prefetched, 24 pictures per album, five neighbouring albums around the visible one.
+   Albums and section lists keep their existing disk caches.
+6. **Animations.** One `HotPicWindowAnimations` style on the app theme drives every
+   screen: 210 ms slide+fade in, 180 ms reverse out, 180 ms scale for dialogs and the
+   site view. Cards ripple. View animations, so input is never blocked.
+
+## Still unverified
+
+All of the above is device behaviour and the sandbox cannot reach hotpic.cc. If a list
+still refuses to page, *Menu → Diagnostics* now shows which method was tried
+(`page-none`, `page-error`, `page-busy`) and the search probe still reports the exact
+address that answered.
+
 # Audit — HotPic Browser 1.5.1
 
 Written after the 1.5.0 release: a pass over every file changed since 1.3.1, plus the

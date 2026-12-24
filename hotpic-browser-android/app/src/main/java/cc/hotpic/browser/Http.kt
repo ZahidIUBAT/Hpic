@@ -120,21 +120,37 @@ object Http {
             .header("Accept", accept)
             .header("Accept-Language", "en-US,en;q=0.9")
             .build()
-        return try {
-            client.newCall(request).execute().use { response ->
-                val body = response.body ?: return null
-                val bytes = body.bytes()
-                Result(
-                    code = response.code,
-                    contentType = response.header("Content-Type").orEmpty(),
-                    bytes = bytes.size,
-                    body = String(bytes, Charsets.UTF_8),
-                    finalUrl = response.request.url.toString()
-                )
+        // One page, one retry: a dropped connection or a stall on a mobile network is
+        // common enough that giving up on the first miss is what makes pages "sometimes
+        // not load". A real 4xx is not retried — that answer will not change.
+        for (attempt in 0..1) {
+            try {
+                client.newCall(request).execute().use { response ->
+                    val body = response.body ?: return null
+                    val bytes = body.bytes()
+                    if (response.code >= 500 && attempt == 0) {
+                        // Server hiccup: worth one more try.
+                    } else {
+                        return Result(
+                            code = response.code,
+                            contentType = response.header("Content-Type").orEmpty(),
+                            bytes = bytes.size,
+                            body = String(bytes, Charsets.UTF_8),
+                            finalUrl = response.request.url.toString()
+                        )
+                    }
+                }
+            } catch (error: Throwable) {
+                if (attempt == 1) return null
             }
-        } catch (error: Throwable) {
-            null
+            try {
+                Thread.sleep(240)
+            } catch (ignored: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            }
         }
+        return null
     }
 
     fun cookiesFor(url: String): String {
