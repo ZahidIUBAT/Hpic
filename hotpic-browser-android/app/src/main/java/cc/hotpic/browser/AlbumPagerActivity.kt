@@ -648,7 +648,9 @@ class AlbumPagerActivity : Activity() {
 
         private fun applyFilter() {
             val items = visibleItems()
-            gridAdapter.data = items
+            // Resolution only fills in the file behind each tile; the pictures are the
+            // same, so the grid must not rebind (that was the flash while scrolling).
+            if (gridAdapter.samePictures(items)) gridAdapter.setDataQuietly(items) else gridAdapter.data = items
             if (items.isEmpty()) {
                 statePanel.visibility = View.VISIBLE
                 pageProgress.visibility = View.GONE

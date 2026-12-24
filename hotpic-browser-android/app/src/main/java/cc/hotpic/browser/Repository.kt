@@ -7,6 +7,7 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.WebView
 import org.jsoup.Jsoup
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -30,6 +31,9 @@ object Repository {
     private const val SEARCH_BUDGET_MS = 15_000L
     private const val ALBUM_CACHE_SIZE = 24
     private const val MAX_ITEMS_TO_RESOLVE = 400
+
+    /** Pages an on-screen tile asked for ahead of the album's own queue. */
+    private val urgentTargets: MutableSet<String> = Collections.synchronizedSet(HashSet<String>())
     private const val ENGINE_FALLBACK_MS = 30000L
     private const val MAX_ENGINE_RESOLVE = 24
 
@@ -201,6 +205,14 @@ object Repository {
 
     /** Item pages are read off the main thread; six at a time is plenty. */
     private val resolver = Executors.newFixedThreadPool(8)
+
+    /**
+     * Two more threads for a page the user is looking at right now.
+     *
+     * Without them a tile the user is staring at waits behind the 399 other pages of the
+     * same album, which is what a blank grid after scrolling actually is.
+     */
+    private val urgent = Executors.newFixedThreadPool(2)
     private val resolving = HashSet<String>()
     private val resolved = HashSet<String>()
     private val progress = HashMap<String, Pair<Int, Int>>()
@@ -1525,12 +1537,46 @@ object Repository {
                 handler.post {
                     try {
                         progress[url] = count to total
-                        if (count == total || count % 6 == 0) notifyAlbum(url)
-                        if (count >= total) finishResolving(url, found)
+                        if (count == total) {
+                            finishResolving(url, found)
+                        } else if (count % 4 == 0) {
+                            // Show what has arrived so far instead of holding the whole
+                            // album back until the last page lands.
+                            merge(url, HashMap(found))
+                        }
                     } catch (error: Throwable) {
                         CrashGuard.note("album-update-${error.javaClass.simpleName}")
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Resolves one item page now, because a tile is on screen without a picture.
+     *
+     * Called from the grid adapter; cheap to call repeatedly for the same page.
+     */
+    fun prioritise(pageUrl: String?, albumUrl: String?) {
+        if (pageUrl.isNullOrBlank()) return
+        if (albumUrl.isNullOrBlank() || !Trust.isSiteUrl(pageUrl)) return
+        val payload = albums[albumUrl] ?: return
+        val item = payload.items.firstOrNull { it.page == pageUrl } ?: return
+        if (!item.provisional) return
+        if (!urgentTargets.add(pageUrl)) return
+        urgent.execute {
+            val resolved = try {
+                ItemResolver.resolve(pageUrl, albumUrl)
+            } catch (error: Throwable) {
+                null
+            } finally {
+                urgentTargets.remove(pageUrl)
+            }
+            if (resolved == null) return@execute
+            handler.post {
+                val still = albums[albumUrl]?.items?.any { it.page == pageUrl && it.provisional } == true
+                if (!still) return@post
+                merge(albumUrl, mapOf(pageUrl to resolved))
             }
         }
     }
@@ -1688,13 +1734,22 @@ object Repository {
 
     /** Warms the picture cache so a grid appears without a spinner. */
     fun prefetchImages(items: List<MediaItem>, limit: Int = 24, referer: String = Trust.HOME_URL) {
+        if (!Settings.preload) return
         val count = limit.coerceAtMost(items.size)
+        // Spaced out rather than fired at once: 120 simultaneous thumbnail requests is how
+        // a CDN starts answering 429 to everything, including the tiles on screen.
         for (index in 0 until count) {
             val item = items[index]
-            val data = item.thumbUrl() ?: item.url
-            if (!Trust.isMediaUrl(data)) continue
-            // Same loader, same cache the grid paints from.
-            Thumbs.prefetch(data, referer)
+            val data = item.thumbUrl()
+            if (data == null || !Trust.isMediaUrl(data)) continue
+            val delay = (index * 25L).coerceAtMost(4000L)
+            if (delay <= 0L) {
+                Thumbs.prefetch(data, referer)
+            } else {
+                handler.postDelayed({
+                    Thumbs.prefetch(data, referer)
+                }, delay)
+            }
         }
     }
 
