@@ -85,9 +85,40 @@ object MediaProbe {
             for (host in broken) {
                 text.append("\n== resolvers for ").append(host).append(" ==\n")
                 text.append(HostResolver.diagnose(host))
+                text.append("\n== other names in that zone ==\n")
+                text.append(HostResolver.siblings(host))
             }
+
+            // Which hosts the page itself mentions, and how it asks for its pictures.
+            // If the site has moved its storage, the new name is in this HTML.
+            text.append("\n== hosts on the page ==\n").append(pageHosts(referer))
             main.post { callback(text.toString()) }
         }
+    }
+
+    /** Distinct hosts in the page's HTML, with how often each appears and a sample path. */
+    private fun pageHosts(pageUrl: String): String {
+        val result = try {
+            Http.get(pageUrl, pageUrl)
+        } catch (error: Throwable) {
+            null
+        } ?: return "page not fetched\n"
+        val html = result.body
+        val counts = LinkedHashMap<String, Int>()
+        val samples = HashMap<String, String>()
+        val pattern = Regex("https?://([a-zA-Z0-9.\\-]+)(/[^\"'\\s<>]*)")
+        for (match in pattern.findAll(html)) {
+            val host = match.groupValues[1].lowercase()
+            counts[host] = (counts[host] ?: 0) + 1
+            samples.putIfAbsent(host, match.groupValues[2].take(60))
+        }
+        if (counts.isEmpty()) return "no absolute URLs in the page\n"
+        val text = StringBuilder()
+        for ((host, count) in counts.entries.sortedByDescending { it.value }.take(12)) {
+            text.append("  ").append(host).append(" x").append(count)
+                .append("  ").append(samples[host] ?: "").append('\n')
+        }
+        return text.toString()
     }
 
     private fun probe(url: String, referer: String, text: StringBuilder) {

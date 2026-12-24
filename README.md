@@ -124,6 +124,10 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ### When media won't load
 
+* **If a media host resolves nowhere, the app walks the zone.** The probe asks the apex and
+  the usual names (`cdn1`…`cdn6`, `img`, `static`, `files`, `media`, `dl`) so a moved CDN is
+  found by name rather than guessed at, and lists every host the album page itself mentions
+  — if the site moved its storage, its new host is in that HTML.
 * **Four resolvers, in order, before a host is called unreachable.** The system resolver
   first; then plain DNS to Google, Cloudflare and Quad9 by address (port 53 — a blocked
   *resolver* usually leaves this open); then DNS-over-TLS to the same addresses (port 853);
@@ -290,7 +294,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.18.0-release.apk` from
+1. Grab `HotPicBrowser-1.19.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
