@@ -26,9 +26,12 @@ class MediaGridAdapter(
             notifyDataSetChanged()
         }
 
-    var data: List<MediaItem> = emptyList()
+    private var items: List<MediaItem> = emptyList()
+
+    var data: List<MediaItem>
+        get() = items
         set(value) {
-            field = value
+            items = value
             notifyDataSetChanged()
         }
 
@@ -40,7 +43,7 @@ class MediaGridAdapter(
      * visible thumbnail and made the grid flash while the user was scrolling.
      */
     fun setDataQuietly(value: List<MediaItem>) {
-        field = value
+        items = value
     }
 
     /** True when both lists would draw the same pictures in the same order. */
