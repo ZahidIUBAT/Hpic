@@ -606,7 +606,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         if (renderedFirstFrame || sawVideoTrack) return@Runnable
         if (built.playbackState == Player.STATE_BUFFERING) {
             handler.postDelayed(stallWatchdog, 3000L)
-            return
+            return@Runnable
         }
         if (built.playbackState != Player.STATE_READY && built.playbackState != Player.STATE_IDLE) {
             return@Runnable

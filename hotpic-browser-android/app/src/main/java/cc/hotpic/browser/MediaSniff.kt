@@ -30,7 +30,7 @@ object MediaSniff {
         } catch (error: Throwable) {
             return Kind.UNKNOWN
         }
-        return sniff(head, read.toLong(), file.length())
+        return sniff(head, read, file.length())
     }
 
     /**
