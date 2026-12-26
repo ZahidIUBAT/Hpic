@@ -1544,6 +1544,19 @@ object Repository {
         )
     }
 
+    /**
+     * The file the album's own gallery record lists at [index].
+     *
+     * Some item pages answer with the clip's *poster* instead of the clip, and the album
+     * page itself still lists the real file. This is the fallback for exactly that case.
+     */
+    fun galleryFileAt(albumUrl: String?, index: Int): String? {
+        if (albumUrl == null) return null
+        val files = galleryFiles[albumUrl] ?: return null
+        val file = files.getOrNull(index) ?: return null
+        return file.takeIf { Trust.isMediaUrl(it) }
+    }
+
     /** Count of resolved item pages, e.g. 12 to 60, while an album is being read. */
     fun loadProgress(url: String): Pair<Int, Int>? = progress[url]
 

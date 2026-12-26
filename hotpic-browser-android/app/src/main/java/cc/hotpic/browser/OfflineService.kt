@@ -117,10 +117,16 @@ class OfflineService : Service() {
 
         val media = collectMedia(albumUrl)
         if (media.isEmpty()) {
-            // Nothing to keep, so do not leave an empty entry behind.
-            Offline.remove(albumUrl)
+            // Nothing came back. Only drop the entry when there was nothing saved in the
+            // first place — a repair pass that ran without a network must not delete an
+            // album the user has already got, files and all.
+            if (!Offline.isSaved(albumUrl)) {
+                Offline.remove(albumUrl)
+                notifyText("Nothing to save in $title")
+            } else {
+                notifyText("$title kept as it was")
+            }
             finished(albumUrl)
-            notifyText("Nothing to save in $title")
             return
         }
 

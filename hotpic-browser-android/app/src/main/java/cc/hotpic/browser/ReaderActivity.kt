@@ -72,6 +72,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     /** One retry on the other host per page, so a broken clip cannot loop. */
     private var triedAlternate = false
+    /** Whether the album's own gallery record has been tried for this clip. */
+    private var triedGallery = false
 
     /** And one without a Referer, which some CDNs require to be absent. */
     private var triedNoReferer = false
@@ -239,10 +241,17 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 if (soft.isNotEmpty()) soft else all
             }
         }
+        // A file on the phone (a saved album) is opened through DefaultDataSource, which
+        // knows how to read `file://` and `content://` and only hands http(s) to the app's
+        // OkHttp source. Without this wrapper the player pushed a `file://` URI through an
+        // HTTP client, which threw IllegalArgumentException — reported to the user as the
+        // very unhelpful "UnexpectedLoaderException".
         val sources = if (cacheDisabled) {
-            DefaultMediaSourceFactory(http)
+            DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, http))
         } else {
-            DefaultMediaSourceFactory(MediaCache.wrap(http))
+            DefaultMediaSourceFactory(
+                MediaCache.wrap(androidx.media3.datasource.DefaultDataSource.Factory(this, http))
+            )
         }
         val built = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(sources)
@@ -319,6 +328,18 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                     rebuildPlayerWithoutReferer()
                     startPlayback(current)
                     return
+                }
+                // Last resort that is not the user's problem: the file the album itself
+                // listed for this position, even if this item's page disagreed.
+                if (!triedGallery) {
+                    val own = Repository.galleryFileAt(AlbumBus.readerPageUrl, index)
+                    if (own != null && own != current?.url) {
+                        triedGallery = true
+                        CrashGuard.note("video-gallery-fallback")
+                        VideoLog.failure("retrying with the album's own file")
+                        startPlayback((current ?: itemForFallback(own)).copy(url = own))
+                        return
+                    }
                 }
                 val host = Trust.hostOf(current?.url)
                 val detail = if (host != null && HostResolver.state(host) == "failed") {
@@ -442,6 +463,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private fun prepare(item: MediaItem) {
         triedAlternate = false
         triedNoReferer = false
+        triedGallery = false
         loading.visibility = View.VISIBLE
         val position = index
         // A saved album needs no page read: the file is on the phone, and the page that
@@ -481,6 +503,15 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         // broken file. Say what actually happened instead.
         val playable = Trust.repairCdn(item.url) ?: item.url
         if (item.isVideo && PICTURE_EXTENSION.containsMatchIn(playable)) {
+            // Some item pages answer with the clip's poster instead of the clip. The album
+            // page itself still lists the real file, so play that rather than giving up.
+            val fallback = Repository.galleryFileAt(AlbumBus.readerPageUrl, index)
+            if (!triedGallery && fallback != null && !PICTURE_EXTENSION.containsMatchIn(fallback)) {
+                triedGallery = true
+                VideoLog.failure("resolved to a picture; playing the album's own file")
+                startPlayback(item.copy(url = fallback))
+                return
+            }
             VideoLog.failure("resolved to a picture: ${item.url}")
             showIssue(
                 "This clip's address came back as a picture, so there is nothing to play.\n" +
@@ -578,6 +609,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         rebuildPlayer(software = softwareOnly, startAt = player?.currentPosition ?: 0L)
         toast("Retrying")
     }
+
+    /** A bare item for the gallery fallback when nothing else is known. */
+    private fun itemForFallback(url: String): MediaItem = MediaItem(url = url, kind = KIND_VIDEO)
 
     private fun showIssue(text: String) {
         val recycler = pager.getChildAt(0) as? RecyclerView

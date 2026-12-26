@@ -47,9 +47,31 @@ class OkHttpDataSource(
         currentUri = dataSpec.uri
         transferInitializing(dataSpec)
 
-        val builder = Request.Builder()
-            .url(dataSpec.uri.toString())
-            .header("User-Agent", userAgent)
+        val scheme = dataSpec.uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") {
+            // Never let this source see anything but http(s): OkHttp answers a `file://` or
+            // `content://` address with an IllegalArgumentException, which the player
+            // reports as an unhelpful "UnexpectedLoaderException" instead of a clear error.
+            throw HttpDataSource.HttpDataSourceException(
+                "not an http address: ${dataSpec.uri}".take(200),
+                dataSpec,
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN
+            )
+        }
+        val builder = try {
+            Request.Builder()
+                .url(dataSpec.uri.toString())
+                .header("User-Agent", userAgent)
+        } catch (error: IllegalArgumentException) {
+            throw HttpDataSource.HttpDataSourceException(
+                "malformed address: ${dataSpec.uri}".take(200),
+                dataSpec,
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN
+            )
+        }
+        builder
             // Ranges over a gzip body make no sense; ask for the bytes as they are.
             .header("Accept-Encoding", "identity")
         for ((name, value) in headers) builder.header(name, value)
@@ -60,7 +82,17 @@ class OkHttpDataSource(
             builder.header("Range", "bytes=$position-$last")
         }
 
-        val made = Http.client.newCall(builder.build())
+        val request = try {
+            builder.build()
+        } catch (error: IllegalArgumentException) {
+            throw HttpDataSource.HttpDataSourceException(
+                "unusable request: ${error.message}".take(200),
+                dataSpec,
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN
+            )
+        }
+        val made = Http.client.newCall(request)
         call = made
         val answer = try {
             made.execute()

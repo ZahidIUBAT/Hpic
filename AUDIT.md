@@ -1,3 +1,46 @@
+# 1.27.0 — playback that fails, saved albums that are older than the feature, and a cover for the lock
+
+## `UnexpectedLoaderException` on every saved clip
+
+`buildPlayer` passed the app's own `OkHttpDataSource.Factory` straight to
+`DefaultMediaSourceFactory`, so **every** URI went through OkHttp — including the
+`file://` URI a saved album produces. `Request.Builder().url("file:///…")` throws
+`IllegalArgumentException`, Media3's loader wraps an unchecked exception as
+`UnexpectedLoaderException`, and the user was told "the link may have expired".
+
+Fixed twice over:
+
+* the media source factory now wraps the HTTP source in `DefaultDataSource.Factory`, which
+  reads `file://` and `content://` itself and delegates only http(s) to OkHttp;
+* `OkHttpDataSource.open` refuses a non-http scheme with a proper `HttpDataSourceException`
+  (an `IOException`) and turns a malformed request into the same, so this class can never
+  hand the player an unchecked exception again.
+
+## "This clip's address came back as a picture"
+
+Some item pages answer with the clip's poster. The album page still lists the real file at
+that position, so `Repository.galleryFileAt(albumUrl, index)` is now consulted before the
+error is shown, and again as the last retry after any load failure.
+
+## Saved albums that predate the feature
+
+* `Offline.get` matches albums **canonically** (`hotpic3.cc` and a trailing slash are the
+  same album), so a bookmark saved from another host is still found.
+* `Offline.resume` queues albums whose files exist but which have no recorded pages or
+  covers (`needsRepair`) and re-records them; bookmark albums with no offline copy at all
+  are filled in, three per launch.
+* A repair pass that cannot reach the site **no longer deletes the album**: the old code
+  removed the entry whenever no media came back, which would have thrown away a good
+  offline copy on a train.
+
+## The lock's background
+
+`FLAG_SECURE` keeps content out of the task switcher, but the content was still on screen
+*behind* the prompt. The home window now starts covered by an opaque layer when the lock is
+on, the prompt is drawn over that, and the cover lifts only when the app is unlocked (or
+when no prompt is owed). A phone whose sensor disappeared now falls back to the device PIN
+through `KeyguardManager` instead of locking its owner out.
+
 # 1.26.0 — a saved album that really plays offline
 
 The files were on the phone in 1.22.0. What was missing was every way of *finding* them

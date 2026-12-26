@@ -173,7 +173,31 @@ object Offline {
     fun all(): List<OfflineAlbum> = synchronized(lock) { load().toList() }
 
     fun get(albumUrl: String): OfflineAlbum? = synchronized(lock) {
-        load().firstOrNull { it.url == albumUrl }
+        val list = load()
+        list.firstOrNull { it.url == albumUrl } ?: run {
+            // An album saved from `hotpic3.cc` or with a trailing slash is the same album.
+            val wanted = canonical(albumUrl)
+            list.firstOrNull { canonical(it.url) == wanted }
+        }
+    }
+
+    /** An album address reduced to the part that identifies the album. */
+    fun canonical(url: String?): String {
+        if (url.isNullOrBlank()) return ""
+        val uri = Trust.parse(url) ?: return url.trimEnd('/')
+        val host = uri.host?.lowercase().orEmpty()
+        val normalizedHost = when {
+            host == "hotpic3.cc" || host.endsWith(".hotpic3.cc") -> "hotpic.cc"
+            host == "www.hotpic.cc" -> "hotpic.cc"
+            else -> host
+        }
+        return normalizedHost + uri.path.orEmpty().trimEnd('/')
+    }
+
+    /** True for albums whose files were saved before pages and covers were recorded. */
+    fun needsRepair(album: OfflineAlbum): Boolean {
+        if (album.items.isEmpty()) return false
+        return album.items.any { it.page == null || it.cover == null }
     }
 
     fun isSaved(albumUrl: String): Boolean = get(albumUrl)?.items?.isNotEmpty() == true
@@ -333,13 +357,30 @@ object Offline {
         val app = context.applicationContext
         Thread {
             val pending = try {
-                all().filter { !it.complete }
+                // Unfinished work, plus albums saved by a build that did not record pages
+                // and covers: those play, but their grids cannot draw offline.
+                all().filter { !it.complete || needsRepair(it) }
             } catch (error: Throwable) {
                 emptyList()
             }
-            if (pending.isEmpty()) return@Thread
             for (album in pending) {
                 OfflineService.request(app, album.url, album.title)
+            }
+            // A bookmark made before this feature existed has no offline copy: the files
+            // were never fetched. Three per launch is enough to catch up without turning
+            // the first start after an update into a gigabyte of downloading.
+            val missing = try {
+                Bookmarks.all()
+                    .filter { bookmarked ->
+                        val saved = get(bookmarked.url)
+                        saved == null || saved.items.isEmpty()
+                    }
+                    .take(3)
+            } catch (error: Throwable) {
+                emptyList()
+            }
+            for (card in missing) {
+                OfflineService.request(app, card.url, card.title)
             }
         }.start()
     }
