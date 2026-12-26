@@ -97,9 +97,10 @@ object Thumbs {
         alternate: String?,
         referer: String,
         sizePx: Int = 0,
-        onBitmap: ((Bitmap?) -> Unit)? = null,
         /** A clip whose poster is missing: draw a frame of it instead. */
-        frameFrom: String? = null
+        frameFrom: String? = null,
+        // Last, so a trailing lambda still means "here is the bitmap".
+        onBitmap: ((Bitmap?) -> Unit)? = null
     ) {
         val candidates = ArrayList<String>(4)
         if (!primary.isNullOrBlank()) candidates.addAll(variants(primary))
@@ -163,7 +164,7 @@ object Thumbs {
                 if (!hopeless && tries < MAX_ATTEMPTS) {
                     main.postDelayed({
                         val stillWanted = onBitmap != null || view.tag == null || view.tag == key
-                        if (stillWanted) load(view, primary, alternate, referer, sizePx, onBitmap, frameFrom)
+                        if (stillWanted) load(view, primary, alternate, referer, sizePx, frameFrom, onBitmap)
                     }, 1400L * tries)
                 } else {
                     onBitmap?.invoke(null)
