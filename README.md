@@ -303,6 +303,13 @@ site view is one menu tap away, and it can only ever show HotPic domains.
   is instant after the first visit, and a section's printed address is tried in every
   form the site uses (`/videos/`, `/videos`, `/t/videos`) before it is called dead. A
   chip that answers nothing twice disappears instead of failing forever.
+* **A favourite plays with no connection — completely.** The saved album keeps its
+  pictures, its clips, its **covers** and the **item pages** each file belongs to, plus
+  enough of the album's description to draw the grid. So a favourited album opens from the
+  bookmarks screen with no signal, its grid paints immediately (covers come from disk), and
+  every tile — including one whose file address was never resolved — plays the file that is
+  on the phone. Even "clear cache" cannot take it away: the offline copy rebuilds the album
+  when the cached description is gone.
 * **A favourite is kept on the phone.** Starring an album saves its pictures and clips into
   the app's own private storage (`filesDir/offline/<album>/`) — not the gallery, not
   `Download/`, no other app can see it. Opening a saved album reads those files instead of
@@ -347,7 +354,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.25.0-release.apk` from
+1. Grab `HotPicBrowser-1.26.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

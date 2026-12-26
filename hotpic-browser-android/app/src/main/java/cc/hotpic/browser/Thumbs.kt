@@ -225,20 +225,23 @@ object Thumbs {
     private fun fetch(rawUrl: String, referer: String, sizePx: Int): Bitmap? {
         // Any address still carrying a retired CDN name is moved to the live one first.
         val url = Trust.repairCdn(rawUrl) ?: rawUrl
-        if (!Trust.isMediaUrl(url)) {
-            // Keep the host in the log: "which host was refused" is the one fact that
-            // explains a whole grid of blank tiles.
-            ImageLog.fail(url, "host not allowed")
-            permanent.add(rawUrl)
-            return null
-        }
-        // A favourited album is on the phone: read that copy, never the network.
+        // A favourited album is on the phone: read that copy, never the network. This is
+        // checked before the media-host rule, because a tile whose page has not been read
+        // is addressed by its *page* ("/i/<id>"), which is not a media address at all —
+        // and offline that tile still has a picture saved for it.
         Offline.localFor(url)?.let { file ->
             try {
                 decode(file.readBytes(), sizePx)?.let { return it }
             } catch (error: Throwable) {
                 CrashGuard.note("offline-read-failed")
             }
+        }
+        if (!Trust.isMediaUrl(url)) {
+            // Keep the host in the log: "which host was refused" is the one fact that
+            // explains a whole grid of blank tiles.
+            ImageLog.fail(url, "host not allowed")
+            permanent.add(rawUrl)
+            return null
         }
         val diskKey = "thumb:$url"
         DiskCache.readBytes(diskKey)?.let { bytes ->

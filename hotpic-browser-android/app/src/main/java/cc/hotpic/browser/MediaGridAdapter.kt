@@ -117,7 +117,13 @@ class MediaGridAdapter(
         // Pictures fall back to the full file when the thumbnail itself is missing; a
         // video cannot, so it keeps the CDN copy of its poster.
         val alternate = if (item.isVideo) Trust.originalVariant(image) else item.url
-        if (image == null) {
+        // A saved album has its files, its covers and its pages on the phone; ask for the
+        // item page and let the loader answer from disk instead of waiting for a network
+        // read that cannot happen.
+        val savedPage = if (image == null) item.page?.takeIf { Offline.localFor(it) != null } else null
+        if (savedPage != null) {
+            Thumbs.load(thumb, savedPage, null, referer(), side)
+        } else if (image == null) {
             // Nothing to draw: this tile is an item page whose file has not been read yet.
             // Ask for that page now instead of waiting behind the rest of the album, and
             // say so, rather than leaving a blank square that never explains itself.

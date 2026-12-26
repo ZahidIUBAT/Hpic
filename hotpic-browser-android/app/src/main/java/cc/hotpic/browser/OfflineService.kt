@@ -130,10 +130,11 @@ class OfflineService : Service() {
         val latch = CountDownLatch(total)
         val workers = Executors.newFixedThreadPool(WORKERS)
 
-        for ((index, item) in media.withIndex()) {
+        for ((index, entry) in media.withIndex()) {
             workers.execute {
                 try {
                     if (cancelled.get()) return@execute
+                    val item = entry.media
                     val name = "%03d.%s".format(index, item.extension())
                     val target = File(dir, name)
                     val size = if (target.isFile && target.length() > 0) {
@@ -142,16 +143,30 @@ class OfflineService : Service() {
                         fetch(item.url, albumUrl, target)
                     }
                     if (size > 0) {
+                        // The cover as well: without it a saved album's grid needs the
+                        // network for every tile, which is the one thing "offline" is not.
+                        val coverName = "cover-%03d.webp".format(index)
+                        val cover = File(dir, coverName)
+                        val coverSize = if (cover.isFile && cover.length() > 0) {
+                            cover.length()
+                        } else {
+                            val poster = entry.poster
+                            if (poster.isNullOrBlank()) 0L else fetch(poster, albumUrl, cover)
+                        }
                         Offline.add(
                             albumUrl,
                             OfflineFile(
                                 url = item.url,
                                 name = name,
                                 bytes = size,
-                                kind = item.kind
+                                kind = item.kind,
+                                page = entry.page,
+                                poster = entry.poster,
+                                title = entry.title,
+                                cover = if (coverSize > 0) coverName else null
                             )
                         )
-                        bytes.addAndGet(size)
+                        bytes.addAndGet(size + coverSize)
                     }
                 } catch (error: Throwable) {
                     CrashGuard.note("offline-file-failed")
@@ -193,21 +208,30 @@ class OfflineService : Service() {
         finished(albumUrl)
     }
 
+    /** One thing to save: the file, the page it belongs to, and its cover. */
+    private class Entry(
+        val media: MediaItem,
+        val page: String?,
+        val poster: String?,
+        val title: String?
+    )
+
     /**
      * Every real file on the album page — and, when the page is only an index of
      * sub-albums, the files the first few of those carry.
+     *
+     * The album's own gallery record lists the files in order while the grid lists the
+     * pages, so the two are paired here: that pairing is what later lets the app answer
+     * "this `/i/<id>` tile is this file on the phone".
      */
-    private fun collectMedia(albumUrl: String): List<MediaItem> {
+    private fun collectMedia(albumUrl: String): List<Entry> {
         val fetched = try {
             AlbumFetcher.fetch(albumUrl, Trust.HOME_URL)
         } catch (error: Throwable) {
             null
         } ?: return emptyList()
-        val out = LinkedHashMap<String, MediaItem>()
-        for (item in fetched.media) {
-            if (item.isStreamManifest()) continue
-            out[Offline.key(item.url)] = item
-        }
+        val out = LinkedHashMap<String, Entry>()
+        addEntries(out, fetched)
         if (out.isEmpty() && fetched.links.isNotEmpty()) {
             for (link in fetched.links.take(MAX_CHILD_ALBUMS)) {
                 if (cancelled.get()) break
@@ -216,13 +240,29 @@ class OfflineService : Service() {
                 } catch (error: Throwable) {
                     null
                 } ?: continue
-                for (item in child.media) {
-                    if (item.isStreamManifest()) continue
-                    out[Offline.key(item.url)] = item
-                }
+                addEntries(out, child)
             }
         }
         return out.values.toList()
+    }
+
+    private fun addEntries(out: MutableMap<String, Entry>, fetched: AlbumFetcher.Fetched) {
+        val files = fetched.media
+        val links = fetched.links
+        if (links.isNotEmpty()) {
+            for ((index, link) in links.withIndex()) {
+                val file = files.getOrNull(index) ?: continue
+                if (file.isStreamManifest()) continue
+                val media = if (file.kind == link.kind) file else MediaItem(url = file.url, kind = link.kind)
+                out[Offline.key(media.url)] = Entry(media, link.page, link.thumb, link.title)
+            }
+        }
+        for (item in files) {
+            if (item.isStreamManifest()) continue
+            val key = Offline.key(item.url)
+            if (out.containsKey(key)) continue
+            out[key] = Entry(item, item.page, item.poster, item.title)
+        }
     }
 
     /** @return bytes written, or 0 when the answer was not a file. */

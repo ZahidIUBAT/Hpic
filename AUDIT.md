@@ -1,3 +1,42 @@
+# 1.26.0 — a saved album that really plays offline
+
+The files were on the phone in 1.22.0. What was missing was every way of *finding* them
+without a network, and that is what this release adds.
+
+## What was wrong
+
+1. **Saved files were only indexed by their file address.** An album's tiles are item
+   *pages* (`/i/<id>`) until their file has been read, and the reader reaches those items by
+   page. `Offline.localFor()` matched on the file path only, so a tile or a player holding
+   `/i/<id>` found nothing — and went to the network, which is the one thing it cannot do.
+2. **The reader resolved provisional items over HTTP before playing them.**
+   `ReaderActivity.prepare` called `ItemResolver.resolve(page, …)`, an HTTP read; with no
+   connection it returned null, playback was handed the `/i/<id>` address, and the screen
+   said the clip "came back as a picture".
+3. **Covers were never saved.** The service stored `fetched.media` only, so a saved album's
+   grid asked the CDN for every tile — blank offline until each tile fell back to its full
+   picture.
+4. **The album's description lived in the picture cache.** `AlbumCache` writes into
+   `DiskCache`, which "clear cache" empties; a favourited album then had its files and no
+   list to draw them from, and the page could not be read offline.
+
+## What changed
+
+* `OfflineFile` now records **page**, **poster** (thumbnail address), **title** and the
+  saved **cover** file name; the index answers to the file address, the item page and the
+  thumbnail address (`rebuildFiles`), with covers kept in their own table so a grid tile
+  decodes the small cover rather than the full picture.
+* `OfflineService` pairs each file with its page and thumbnail from the album's grid record
+  and saves the covers next to the media (`cover-NNN.webp`).
+* `Thumbs.fetch` checks the offline copy **before** the media-host rule, because a `/i/<id>`
+  page is not a media address but does have a saved picture; `MediaGridAdapter` uses the
+  saved page directly instead of asking `Repository.prioritise` (which now also returns
+  early when the page is on disk).
+* `ReaderActivity.prepare` skips item resolution entirely when the file is local, and
+  `startPlayback` looks the file up by address *and* by page.
+* `Repository.loadAlbum` falls back to `Offline.albumPayload(url)` when the cached
+  description is gone, so a saved album opens and lists itself with no connection at all.
+
 # 1.25.0 — the album that had to be reloaded, and a lock that survives recents
 
 ## The reload bug
