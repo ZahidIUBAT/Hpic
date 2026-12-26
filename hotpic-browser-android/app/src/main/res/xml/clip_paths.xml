@@ -4,4 +4,6 @@
     <cache-path name="clips" path="clips/" />
     <!-- Downloaded update APK handed to the package installer. -->
     <cache-path name="updates" path="updates/" />
+    <!-- Favourites exported as a file and handed to another app. -->
+    <cache-path name="exports" path="exports/" />
 </paths>

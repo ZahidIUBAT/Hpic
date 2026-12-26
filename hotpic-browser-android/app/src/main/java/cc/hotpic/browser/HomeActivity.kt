@@ -344,6 +344,17 @@ class HomeActivity : FragmentActivity() {
             syncChip.setPadding(dp(14), 0, dp(14), 0)
             syncChip.setOnClickListener { syncFavourites() }
             navRow.addView(syncChip)
+
+            val exportChip = TextView(this)
+            exportChip.text = "Export"
+            exportChip.setBackgroundResource(R.drawable.bg_chip)
+            exportChip.layoutParams = browseParams
+            exportChip.setTextColor(getColor(R.color.hp_text))
+            exportChip.setTextSize(12f)
+            exportChip.gravity = android.view.Gravity.CENTER
+            exportChip.setPadding(dp(14), 0, dp(14), 0)
+            exportChip.setOnClickListener { exportFavourites() }
+            navRow.addView(exportChip)
         }
 
         // Tags are half of how this site is organised, and the home page only prints a few
@@ -504,6 +515,124 @@ class HomeActivity : FragmentActivity() {
                 dialog.dismiss()
             } catch (ignored: Throwable) {
                 // Already gone.
+            }
+        }
+    }
+
+    /**
+     * Everything a list of favourites is good for, in one dialog.
+     *
+     * Copying and sharing need no permission at all; the file is written into the app's
+     * cache and handed over through the FileProvider the clips already use, so this works
+     * the same on Android 8 and Android 15.
+     */
+    private fun exportFavourites() {
+        val cards = Bookmarks.all()
+        if (cards.isEmpty()) {
+            toast("No bookmarks yet — tap the star on an album first")
+            return
+        }
+        val options = arrayOf(
+            "Copy the ${cards.size} links",
+            "Share as text",
+            "Save as a .json file",
+            "Save as a .txt list",
+            "Import from a file…"
+        )
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Favourites")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(
+                            android.content.ClipData.newPlainText("HotPic favourites", Favourites.links(cards))
+                        )
+                        toast("${cards.size} links copied")
+                    }
+                    1 -> shareFavourites(Favourites.text(cards), "text/plain", "favourites.txt")
+                    2 -> {
+                        val file = Favourites.writeJson(this, cards)
+                        if (file == null) toast("Could not write the file") else {
+                            shareFavouritesFile(file, "application/json")
+                        }
+                    }
+                    3 -> {
+                        val file = Favourites.writeLinks(this, cards)
+                        if (file == null) toast("Could not write the file") else {
+                            shareFavouritesFile(file, "text/plain")
+                        }
+                    }
+                    4 -> importFavourites()
+                }
+            }
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    private fun shareFavourites(body: String, type: String, name: String) {
+        try {
+            val send = Intent(Intent.ACTION_SEND)
+                .setType(type)
+                .putExtra(Intent.EXTRA_SUBJECT, "HotPic Browser favourites")
+                .putExtra(Intent.EXTRA_TEXT, body)
+            startActivity(Intent.createChooser(send, "Share favourites ($name)"))
+        } catch (error: Throwable) {
+            toast("No app could take the list")
+        }
+    }
+
+    private fun shareFavouritesFile(file: java.io.File, type: String) {
+        try {
+            val uri = Provided.uri(this, file)
+            val send = Intent(Intent.ACTION_SEND)
+                .setType(type)
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(send, "Save or send ${file.name}"))
+        } catch (error: Throwable) {
+            toast("Could not hand the file over")
+        }
+    }
+
+    private fun importFavourites() {
+        try {
+            val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            startActivityForResult(pick, REQUEST_IMPORT)
+        } catch (error: Throwable) {
+            toast("No file picker on this phone")
+        }
+    }
+
+    private fun readImportedFavourites(uri: android.net.Uri) {
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        worker.execute {
+            val text = try {
+                contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            } catch (error: Throwable) {
+                null
+            }
+            val cards = try {
+                Favourites.parse(text.orEmpty())
+            } catch (error: Throwable) {
+                emptyList()
+            }
+            runOnUiThread {
+                worker.shutdown()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (cards.isEmpty()) {
+                    toast("No album links found in that file")
+                    return@runOnUiThread
+                }
+                val added = Bookmarks.addAll(cards)
+                showBookmarks()
+                toast(
+                    if (added > 0) "Added $added favourite${if (added == 1) "" else "s"}"
+                    else "Those albums are already saved"
+                )
             }
         }
     }
@@ -671,6 +800,16 @@ class HomeActivity : FragmentActivity() {
             MenuRow(R.drawable.ic_gear, "Settings", "Storage, cache, updates") {
                 SettingsActivity.open(this)
             },
+            MenuRow(
+                R.drawable.ic_download,
+                "Export favourites",
+                "Copy, share, or save the bookmarked albums as a file"
+            ) { exportFavourites() },
+            MenuRow(
+                R.drawable.ic_folder,
+                "Import favourites",
+                "Read a favourites file back into the app"
+            ) { importFavourites() },
             MenuRow(
                 R.drawable.ic_refresh,
                 "Sync favourites",
@@ -968,6 +1107,11 @@ class HomeActivity : FragmentActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_IMPORT) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) readImportedFavourites(uri)
+            return
+        }
         if (requestCode == REQUEST_UNLOCK) {
             if (resultCode == RESULT_OK) {
                 AppLock.markUnlocked()
@@ -1253,4 +1397,5 @@ private const val REQUEST_BROWSE = 41
 private const val REQUEST_LOGIN = 42
 private const val REQUEST_SEARCH = 43
 private const val REQUEST_UNLOCK = 44
+private const val REQUEST_IMPORT = 45
 private const val KEY_SEARCHES = "recent_searches"
