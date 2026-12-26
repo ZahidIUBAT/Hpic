@@ -97,12 +97,21 @@ object Thumbs {
         alternate: String?,
         referer: String,
         sizePx: Int = 0,
+        /** A clip whose poster is missing: draw a frame of it instead. */
+        frameFrom: String? = null,
+        // Last, so a trailing lambda still means "here is the bitmap".
         onBitmap: ((Bitmap?) -> Unit)? = null
     ) {
-        val candidates = ArrayList<String>(2)
+        val candidates = ArrayList<String>(4)
         if (!primary.isNullOrBlank()) candidates.addAll(variants(primary))
         if (!alternate.isNullOrBlank()) {
             for (candidate in variants(alternate)) if (candidate !in candidates) candidates.add(candidate)
+        }
+        // Last chance before a cell is called blank: the site's own thumbnail for the
+        // file, derived from its name (`/uploads/a/b/x.jpg` → `/thumb/x.webp`). Cheap,
+        // small, and often the only address that answers.
+        for (candidate in candidates.toList()) {
+            Trust.thumbVariant(candidate)?.let { if (it !in candidates) candidates.add(it) }
         }
         if (candidates.isEmpty()) {
             // A tile with no address yet is normal while an album's pages are read.
@@ -126,6 +135,10 @@ object Thumbs {
             for (candidate in candidates) {
                 bitmap = fetch(candidate, referer, sizePx)
                 if (bitmap != null) break
+            }
+            if (bitmap == null && frameFrom != null && sizePx > 0) {
+                bitmap = frame(frameFrom, referer, sizePx)
+                if (bitmap != null) ImageLog.ok(frameFrom, "frame ${bitmap.width}x${bitmap.height}")
             }
             val result = bitmap
             main.post {
@@ -151,7 +164,7 @@ object Thumbs {
                 if (!hopeless && tries < MAX_ATTEMPTS) {
                     main.postDelayed({
                         val stillWanted = onBitmap != null || view.tag == null || view.tag == key
-                        if (stillWanted) load(view, primary, alternate, referer, sizePx, onBitmap)
+                        if (stillWanted) load(view, primary, alternate, referer, sizePx, frameFrom, onBitmap)
                     }, 1400L * tries)
                 } else {
                     onBitmap?.invoke(null)
@@ -313,6 +326,51 @@ object Thumbs {
                 ImageLog.ok(url, "${bitmap.width}x${bitmap.height} ${bytes.size / 1024}kb")
             }
             return bitmap
+        }
+    }
+
+    /**
+     * A frame of a video, for grids whose poster is missing or broken.
+     *
+     * `MediaMetadataRetriever` takes headers, which this site requires: without the referer
+     * the media host refuses the request, and the cell would stay blank forever. One frame
+     * per address is enough — the result is cached like any other picture.
+     */
+    private fun frame(url: String, referer: String, sizePx: Int): Bitmap? {
+        val key = "frame:$url@" + sizePx
+        cache.get(key)?.let { return it }
+        val local = Offline.localFor(url)
+        val source = local?.absolutePath ?: (Trust.repairCdn(url) ?: url)
+        if (local == null && !Trust.isMediaUrl(source)) return null
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            if (local != null) {
+                retriever.setDataSource(source)
+            } else {
+                val headers = HashMap<String, String>(2)
+                headers["Referer"] = referer
+                headers["User-Agent"] = SiteEngine.USER_AGENT
+                retriever.setDataSource(source, headers)
+            }
+            val raw = retriever.getFrameAtTime(1_000_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+                ?: return null
+            val width = if (raw.width > 0) raw.width else 1
+            val target = if (sizePx > 0) sizePx else 512
+            val height = (raw.height.toFloat() * target / width).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(raw, target, height, true)
+            if (scaled !== raw) raw.recycle()
+            cache.put(key, scaled)
+            scaled
+        } catch (error: Throwable) {
+            ImageLog.fail(url, "frame ${error.javaClass.simpleName}")
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (error: Throwable) {
+                // Nothing to report.
+            }
         }
     }
 

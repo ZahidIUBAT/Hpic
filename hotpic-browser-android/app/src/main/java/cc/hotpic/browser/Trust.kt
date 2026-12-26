@@ -92,6 +92,28 @@ object Trust {
         return true
     }
 
+    /**
+     * The site's own thumbnail for a media file: the same host, `/thumb/<name>.webp`.
+     *
+     * The album grid lists `/thumbs/...` for items it has previews for, but a resolved
+     * item is often known only by its file (`/uploads/x/name.jpg`). Asking for the
+     * derived thumbnail is what turns a grid of blank cells into a grid of pictures:
+     * the file is several megabytes and often refused, while its 12 KB preview loads.
+     */
+    fun thumbVariant(raw: String?): String? {
+        val uri = parse(raw) ?: return null
+        if (uri.scheme?.lowercase() != "https") return null
+        val host = uri.host ?: return null
+        val path = uri.path.orEmpty()
+        if (path.isBlank() || path.contains("/thumb")) return null
+        val segment = path.substringAfterLast('/')
+        if (segment.isBlank() || !segment.contains('.')) return null
+        val name = segment.substringBeforeLast('.')
+        if (name.isBlank()) return null
+        val cleaned = Uri.encode(name)
+        return "https://$host/thumb/$cleaned.webp"
+    }
+
     fun hostOf(raw: String?): String? = parse(raw)?.host
 
     fun sameSiteAsHome(raw: String?): Boolean = isSiteUrl(raw)

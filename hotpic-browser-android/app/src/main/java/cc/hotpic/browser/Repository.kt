@@ -34,6 +34,8 @@ object Repository {
     private const val SEARCH_BUDGET_MS = 15_000L
     private const val ALBUM_CACHE_SIZE = 24
     private const val MAX_ITEMS_TO_RESOLVE = 400
+    /** Automatic retries of item pages that answered with nothing. */
+    private const val MAX_RESOLVE_RETRIES = 3
 
     /** Pages an on-screen tile asked for ahead of the album's own queue. */
     private val urgentTargets: MutableSet<String> = Collections.synchronizedSet(HashSet<String>())
@@ -230,6 +232,15 @@ object Repository {
      * same album, which is what a blank grid after scrolling actually is.
      */
     private val urgent = Executors.newFixedThreadPool(2)
+
+    /**
+     * Album pages get their own threads.
+     *
+     * Resolving an album's item pages can queue hundreds of reads; when those shared the
+     * pool with the album read itself, opening an album waited behind the resolution of
+     * the album before it — "swipe, then wait, then reload". Four threads, separate.
+     */
+    private val albumsPool = Executors.newFixedThreadPool(4)
 
     /**
      * One thread for album-cache writes.
@@ -1318,7 +1329,7 @@ object Repository {
         val referer = feedUrl
         for (card in pending) {
             if (!prefetching.add(card.url)) continue
-            resolver.execute {
+            albumsPool.execute {
                 val fetched = try {
                     AlbumFetcher.fetch(card.url, referer)
                 } catch (error: Throwable) {
@@ -1371,7 +1382,7 @@ object Repository {
         // The stored copy is read off the main thread: an album of a few hundred items is
         // real JSON, and parsing it on the very tap that opens the album is a stutter the
         // user feels as "the app is slow to open things".
-        resolver.execute {
+        albumsPool.execute {
             // Disk cache first, then the album the user actually saved. "Clear cache"
             // deletes the cached description, so without this a favourited album had its
             // files on the phone and no way to list them.
@@ -1404,7 +1415,7 @@ object Repository {
         // Album pages are server-rendered, so read the HTML directly: no WebView
         // navigation slot to wait for, no 22 s engine timeout to sit through.
         val albumStarted = System.currentTimeMillis()
-        resolver.execute {
+        albumsPool.execute {
             val fetched = try {
                 AlbumFetcher.fetch(url, referer)
             } catch (error: Throwable) {
@@ -1459,7 +1470,7 @@ object Repository {
     private fun refreshInBackground(url: String) {
         if (!prefetching.add(url)) return
         val referer = feedUrl
-        resolver.execute {
+        albumsPool.execute {
             val fetched = try {
                 AlbumFetcher.fetch(url, referer)
             } catch (error: Throwable) {
@@ -1719,11 +1730,31 @@ object Repository {
         }
     }
 
+    /** Resolve attempts per album, so a page that never answers is retried, not latched. */
+    private val resolveRetries: MutableMap<String, Int> = Collections.synchronizedMap(HashMap())
+
     private fun finishResolving(url: String, found: Map<String, MediaItem>) {
         resolving.remove(url)
-        resolved.add(url)
         progress.remove(url)
         merge(url, found)
+        val payload = albums[url]
+        val pending = payload?.items?.count { it.provisional } ?: 0
+        val tries = resolveRetries[url] ?: 0
+        if (pending > 0 && tries < MAX_RESOLVE_RETRIES) {
+            // Nothing (or not everything) came back: the tiles are still blank, so retry
+            // on our own. Marking the album resolved here is what left a grid of empty
+            // squares until the user reloaded the album by hand.
+            resolveRetries[url] = tries + 1
+            CrashGuard.note("resolve-retry")
+            handler.postDelayed({
+                val again = albums[url] ?: return@postDelayed
+                if (resolving.contains(url)) return@postDelayed
+                startResolving(url, again)
+            }, 2500L * (tries + 1))
+        } else {
+            resolved.add(url)
+            resolveRetries.remove(url)
+        }
         startEngineVideoPass(url)
     }
 

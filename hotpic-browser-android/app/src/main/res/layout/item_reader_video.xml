@@ -19,14 +19,19 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- Big enough to hit with a thumb, and a button rather than a picture: tapping it
+         starts the clip instead of only showing the chrome. -->
     <ImageView
         android:id="@+id/videoBadge"
-        android:layout_width="34dp"
-        android:layout_height="34dp"
+        android:layout_width="76dp"
+        android:layout_height="76dp"
         android:layout_gravity="center"
         android:background="@drawable/bg_play_circle"
+        android:clickable="true"
         android:contentDescription="@string/play"
-        android:padding="9dp"
+        android:focusable="true"
+        android:foreground="?android:attr/selectableItemBackgroundBorderless"
+        android:padding="22dp"
         android:src="@drawable/ic_play"
         android:tint="@color/hp_white" />
     <LinearLayout

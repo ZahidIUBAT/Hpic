@@ -9,9 +9,19 @@ import android.widget.GridView
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
-import java.util.Locale
 
-/** Grid of pictures and videos inside one album. */
+/**
+ * Grid of pictures and videos inside one album.
+ *
+ * Two rules kept the grid from feeling broken:
+ *
+ * * a cell is only rebound when the picture it should draw has changed — a full
+ *   `notifyDataSetChanged` on every merge (which happens every four resolved pages)
+ *   cancelled the requests in flight and left the screen flashing;
+ * * a cell never keeps the previous item's bitmap: every bind writes the address it is
+ *   asking for into the view, so a recycled cell that is handed a different file shows
+ *   the placeholder until that file arrives, not the album that was scrolled away from.
+ */
 class MediaGridAdapter(
     private val grid: GridView,
     private val referer: () -> String,
@@ -36,14 +46,27 @@ class MediaGridAdapter(
         }
 
     /**
-     * Swaps the model without rebinding any cell.
+     * Takes a new item list and rebinds **only** the cells whose picture changed.
      *
-     * Used when an album's pages finish resolving: the pictures on screen are the same
-     * ones, only the file behind each tile is now known. Rebinding there reloaded every
-     * visible thumbnail and made the grid flash while the user was scrolling.
+     * Resolution arrives in batches while the user is scrolling; a full rebind there
+     * reloaded every visible thumbnail and made the grid look like it was repeating
+     * itself. When the number of items changes the grid has to be re-laid out, so that
+     * case falls back to a normal refresh.
      */
-    fun setDataQuietly(value: List<MediaItem>) {
+    fun update(value: List<MediaItem>) {
+        if (value.size != items.size) {
+            data = value
+            return
+        }
         items = value
+        val first = grid.firstVisiblePosition
+        for (index in 0 until grid.childCount) {
+            val position = first + index
+            if (position !in value.indices) continue
+            val child = grid.getChildAt(index) ?: continue
+            val drawn = child.getTag(R.id.thumb) as? String
+            if (drawn != value[position].pictureKey()) populate(child, position)
+        }
     }
 
     /** True when both lists would draw the same pictures in the same order. */
@@ -51,7 +74,7 @@ class MediaGridAdapter(
         if (other === data) return true
         if (other.size != data.size) return false
         for (index in data.indices) {
-            if (other[index].thumbUrl() != data[index].thumbUrl()) return false
+            if (other[index].pictureKey() != data[index].pictureKey()) return false
         }
         return true
     }
@@ -66,8 +89,12 @@ class MediaGridAdapter(
         val view = convertView
             ?: LayoutInflater.from(grid.context).inflate(R.layout.item_media, parent, false)
         if (position !in data.indices) return view
-        val item = data[position]
+        populate(view, position)
+        return view
+    }
 
+    private fun populate(view: View, position: Int) {
+        val item = data.getOrNull(position) ?: return
         val columns = if (grid.numColumns > 0) grid.numColumns else 3
         val available = grid.width - grid.paddingLeft - grid.paddingRight
         val cell = if (available > 0) available / columns else 110
@@ -81,10 +108,14 @@ class MediaGridAdapter(
         val thumb = view.findViewById<ImageView>(R.id.thumb)
         val play = view.findViewById<ImageView>(R.id.kindIcon)
         val label = view.findViewById<TextView>(R.id.kindLabel)
+        view.setTag(R.id.thumb, item.pictureKey())
 
         play.visibility = if (item.isVideo) View.VISIBLE else View.GONE
-        label.text = if (item.isVideo) "PLAY" else item.extension().uppercase(Locale.US)
-        label.visibility = View.VISIBLE
+        // The extension of every tile ("JPG", "WEBP") was noise on a grid of pictures —
+        // it said nothing the picture itself did not. The corner label is now reserved
+        // for the two things worth reading: a save in progress, and a tile that has no
+        // address yet.
+        label.visibility = View.GONE
 
         val saveBar = view.findViewById<ProgressBar>(R.id.saveBar)
         val saveLabel = view.findViewById<TextView>(R.id.saveLabel)
@@ -115,7 +146,8 @@ class MediaGridAdapter(
         val image = item.thumbUrl()
         val side = if (cell > 0) cell else 220
         // Pictures fall back to the full file when the thumbnail itself is missing; a
-        // video cannot, so it keeps the CDN copy of its poster.
+        // video cannot, so it keeps the CDN copy of its poster — and, failing that, a
+        // frame grabbed from the clip itself.
         val alternate = if (item.isVideo) Trust.originalVariant(image) else item.url
         // A saved album has its files, its covers and its pages on the phone; ask for the
         // item page and let the loader answer from disk instead of waiting for a network
@@ -129,10 +161,21 @@ class MediaGridAdapter(
             // say so, rather than leaving a blank square that never explains itself.
             label.text = "…"
             label.visibility = View.VISIBLE
-            Thumbs.load(thumb, null, null, referer(), side)
+            if (item.isVideo) {
+                Thumbs.load(thumb, null, item.page, referer(), side, frameFrom = item.page)
+            } else {
+                Thumbs.load(thumb, null, null, referer(), side)
+            }
             Repository.prioritise(item.page, referer())
         } else {
-            Thumbs.load(thumb, image, alternate, referer(), side)
+            Thumbs.load(
+                view = thumb,
+                primary = image,
+                alternate = alternate,
+                referer = referer(),
+                sizePx = side,
+                frameFrom = if (item.isVideo) item.url else null
+            )
         }
 
         view.setOnClickListener { onClick(position) }
@@ -140,6 +183,9 @@ class MediaGridAdapter(
             onLongClick(position)
             true
         }
-        return view
     }
 }
+
+/** What a cell draws: the address of the picture, which is what a rebind is decided on. */
+private fun MediaItem.pictureKey(): String =
+    (thumbUrl() ?: page ?: url) + "@" + if (isVideo) "v" else "p"

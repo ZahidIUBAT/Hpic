@@ -1,3 +1,50 @@
+# 1.31.0 — a grid that fills in, and a play button worth aiming at
+
+## Blank tiles, and the three reasons a cell stayed empty
+
+The screenshots were a video album of eleven dark squares with a play dot, and a photo
+album where three cells had pictures and seven were empty.
+
+1. **Thumbnails that were never asked for.** A tile draws `thumbUrl()`: the site's
+   `/thumbs/...` preview when the album listed one, the *file* when it did not. The file
+   is a multi-megabyte JPEG that the media host often refuses, so nothing appeared. `Trust.thumbVariant` now
+   derives the site's own preview from any media address — `/uploads/a/b/x.jpg` →
+   `/thumb/x.webp` on the same host — and `Thumbs` tries it after the addresses it was
+   given. That single candidate is the difference between a blank cell and a picture.
+2. **Videos with no poster.** A clip's preview may be missing entirely. `Thumbs` now takes
+   a `frameFrom` address and, as a last resort, grabs one frame with
+   `MediaMetadataRetriever` — with the referer header, which this host requires — scales it
+   to the cell and caches it like any other picture. Video albums now have pictures.
+3. **Albums marked resolved when nothing resolved.** `finishResolving` added the album to
+   `resolved` even when *every* item page had failed, so the tiles were never asked for
+   again: "wait, or reload the album". An album with provisional items is retried up to
+   three times now (2.5 s, 5 s, 7.5 s), and only then written off.
+
+Album reads also moved to their own four-thread pool. Item-page resolution can queue
+hundreds of reads; sharing the pool with the album read itself is why opening an album
+waited behind the album before it.
+
+## Scrolling, and "repeats of previous contents"
+
+`MediaGridAdapter` was refreshing the whole grid on every merge — and the repository merges
+every four resolved pages — which cancelled every thumbnail request in flight and left the
+cells showing whatever had been drawn before. Now:
+
+* `update()` rebinds **only** the cells whose picture changed, so a merge cannot disturb the
+  rest of the screen;
+* every bound cell stores the address it is drawing (`R.id.thumb` tag); a recycled cell
+  handed a different file shows the placeholder until that file arrives instead of the
+  album that was scrolled away from;
+* the extension label on each cell ("JPG", "WEBP") is gone — it is now reserved for a save
+  in progress and for a tile with no address yet ("…").
+
+## The play button
+
+* Album tiles: 30 dp → 52 dp, so a video cell says "video" at a glance.
+* Player: 34 dp → 76 dp, and it is a **button**: tapping it starts the clip. A tap on a
+  paused clip now plays it (a second tap brings the chrome back), instead of the tap being
+  swallowed by "show/hide controls".
+
 # 1.30.0 — saved videos that really play, uploaders, and a shorter menu
 
 Four reports, four causes.

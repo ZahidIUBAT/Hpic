@@ -11,14 +11,16 @@
         android:contentDescription="@string/album"
         android:scaleType="centerCrop" />
 
+    <!-- The play mark is the only thing on a video tile that says "video". At 30dp it
+         was a dot in the middle of a dark cell; at 52dp it reads at a glance. -->
     <ImageView
         android:id="@+id/kindIcon"
-        android:layout_width="30dp"
-        android:layout_height="30dp"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
         android:layout_gravity="center"
         android:background="@drawable/bg_play_circle"
         android:contentDescription="@string/play"
-        android:padding="7dp"
+        android:padding="14dp"
         android:src="@drawable/ic_play"
         android:tint="@color/hp_white"
         android:visibility="gone" />
