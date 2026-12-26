@@ -1366,7 +1366,10 @@ object Repository {
         // real JSON, and parsing it on the very tap that opens the album is a stutter the
         // user feels as "the app is slow to open things".
         resolver.execute {
-            val stored = AlbumCache.read(url)
+            // Disk cache first, then the album the user actually saved. "Clear cache"
+            // deletes the cached description, so without this a favourited album had its
+            // files on the phone and no way to list them.
+            val stored = AlbumCache.read(url) ?: Offline.albumPayload(url)
             handler.post {
                 if (stored != null) {
                     deliverCached(url, stored)
@@ -1622,6 +1625,8 @@ object Repository {
      */
     fun prioritise(pageUrl: String?, albumUrl: String?) {
         if (pageUrl.isNullOrBlank()) return
+        // Nothing to resolve: the file for this page is already on the phone.
+        if (Offline.localFor(pageUrl) != null) return
         if (albumUrl.isNullOrBlank() || !Trust.isSiteUrl(pageUrl)) return
         val payload = albums[albumUrl] ?: return
         val item = payload.items.firstOrNull { it.page == pageUrl } ?: return

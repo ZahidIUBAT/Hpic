@@ -7,12 +7,23 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 
-/** One file kept on the phone for an album the user favourited. */
+/**
+ * One file kept on the phone for an album the user favourited.
+ *
+ * [page] and [poster] matter for offline use: an album's tiles are item *pages*
+ * (`/i/<id>`) until their file has been read, and the reader reaches those items by page.
+ * Recording the page makes "this tile is this file" answerable without the network.
+ */
 data class OfflineFile(
     val url: String,
     val name: String,
     val bytes: Long,
-    val kind: String
+    val kind: String,
+    val page: String? = null,
+    val poster: String? = null,
+    val title: String? = null,
+    /** File name of the saved cover, when one was kept. */
+    val cover: String? = null
 )
 
 /** One album the app holds offline: its files, where they are, and how far it got. */
@@ -36,6 +47,10 @@ data class OfflineAlbum(
                     .put("name", item.name)
                     .put("bytes", item.bytes)
                     .put("kind", item.kind)
+                    .put("page", item.page ?: "")
+                    .put("poster", item.poster ?: "")
+                    .put("title", item.title ?: "")
+                    .put("cover", item.cover ?: "")
             )
         }
         return JSONObject()
@@ -64,7 +79,11 @@ data class OfflineAlbum(
                             url = item.optString("url"),
                             name = file,
                             bytes = item.optLong("bytes", 0L),
-                            kind = item.optString("kind", KIND_IMAGE)
+                            kind = item.optString("kind", KIND_IMAGE),
+                            page = item.optString("page").takeIf { it.isNotBlank() },
+                            poster = item.optString("poster").takeIf { it.isNotBlank() },
+                            title = item.optString("title").takeIf { it.isNotBlank() },
+                            cover = item.optString("cover").takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -102,6 +121,9 @@ object Offline {
     private var cached: MutableList<OfflineAlbum>? = null
     /** Media path → local file, rebuilt whenever the index changes. */
     private var files: MutableMap<String, File> = HashMap()
+
+    /** Media path → saved cover file (the album tile's picture, kept for offline). */
+    private var covers: MutableMap<String, File> = HashMap()
 
     private fun root(): File? {
         val base = HotPicApp.instance?.filesDir ?: return null
@@ -356,18 +378,85 @@ object Offline {
 
     private fun rebuildFiles(list: List<OfflineAlbum>) {
         val map = HashMap<String, File>(list.size * 4)
+        val coverMap = HashMap<String, File>(list.size)
         val root = root()
         if (root != null) {
             for (album in list) {
                 val dir = File(root, album.dir)
                 for (item in album.items) {
-                    val lookup = key(item.url)
-                    if (lookup.isBlank()) continue
-                    if (!map.containsKey(lookup)) map[lookup] = File(dir, item.name)
+                    val file = File(dir, item.name)
+                    // The file answers to its own address and to the item page it belongs
+                    // to, which is what an unresolved tile and the reader know about it.
+                    put(map, item.url, file)
+                    put(map, item.page, file)
+                    val cover = item.cover?.let { File(dir, it) }?.takeIf { it.isFile }
+                    if (cover != null) {
+                        val coverKey = key(item.url)
+                        if (coverKey.isNotBlank() && !coverMap.containsKey(coverKey)) {
+                            coverMap[coverKey] = cover
+                        }
+                        // A tile asks for the thumbnail address; answer with the saved
+                        // thumbnail rather than decoding the full picture for a grid.
+                        put(map, item.poster, cover)
+                    } else {
+                        put(map, item.poster, file)
+                    }
                 }
             }
         }
         files = map
+        covers = coverMap
+    }
+
+    private fun put(map: MutableMap<String, File>, url: String?, file: File) {
+        val lookup = key(url)
+        if (lookup.isBlank()) return
+        if (!map.containsKey(lookup)) map[lookup] = file
+    }
+
+    /** The saved cover for a media address, when one was kept. */
+    fun coverFor(url: String?): File? {
+        if (url.isNullOrBlank()) return null
+        val lookup = key(url)
+        synchronized(lock) {
+            load()
+            val file = covers[lookup] ?: return null
+            return if (file.isFile && file.length() > 0) file else null
+        }
+    }
+
+    /**
+     * The saved album as a payload the album screen can draw.
+     *
+     * This is the last line of offline defence: the page cannot be read without a network,
+     * and the cached copy of the album lives in the picture cache, which "clear cache"
+     * deletes. The files are still in private storage, so the album is rebuilt from them.
+     */
+    fun albumPayload(albumUrl: String): AlbumPayload? {
+        val album = get(albumUrl) ?: return null
+        if (album.items.isEmpty()) return null
+        val items = album.items.map { item ->
+            MediaItem(
+                url = item.url,
+                kind = item.kind,
+                poster = item.poster,
+                page = item.page,
+                title = item.title,
+                provisional = false
+            )
+        }
+        return AlbumPayload(
+            title = album.title.ifBlank { "HotPic album" },
+            pageUrl = album.pageUrl.ifBlank { album.url },
+            items = items,
+            details = "Saved offline · ${items.size} files · ${Settings.formatBytes(album.bytes)}"
+        )
+    }
+
+    /** True when this album can be opened with no connection at all. */
+    fun canOpenOffline(albumUrl: String?): Boolean {
+        if (albumUrl.isNullOrBlank()) return false
+        return get(albumUrl)?.items?.isNotEmpty() == true
     }
 
     private fun store(list: List<OfflineAlbum>) {

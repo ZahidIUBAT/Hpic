@@ -444,6 +444,12 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         triedNoReferer = false
         loading.visibility = View.VISIBLE
         val position = index
+        // A saved album needs no page read: the file is on the phone, and the page that
+        // would say so is exactly what an offline app cannot fetch.
+        if (Offline.localFor(item.url) != null || Offline.localFor(item.page) != null) {
+            startPlayback(item)
+            return
+        }
         resolveItem(item) { ready ->
             if (index != position) return@resolveItem
             startPlayback(ready)
@@ -453,7 +459,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private fun startPlayback(item: MediaItem, startAt: Long = 0L) {
         val built = player ?: return
         // An album kept offline plays from the phone; no CDN, no referer, no network.
-        val kept = Offline.localFor(item.url)
+        // The file is looked up by its address and by the item page it belongs to, so an
+        // item that was never resolved still finds its own file.
+        val kept = Offline.localFor(item.url) ?: Offline.localFor(item.page)
         if (kept != null) {
             loading.visibility = View.VISIBLE
             renderedFirstFrame = false
