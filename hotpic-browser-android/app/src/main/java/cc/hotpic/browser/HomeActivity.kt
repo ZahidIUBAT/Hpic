@@ -121,6 +121,10 @@ class HomeActivity : FragmentActivity() {
         }
         findViewById<ImageView>(R.id.btnMenu).setOnClickListener { showMenu() }
 
+        // With the lock on, the window starts covered: the prompt is drawn over a black
+        // screen, not over the albums the user has not unlocked the app to see.
+        if (Settings.appLock) showLockCover()
+
         Repository.host(findViewById(R.id.engineHost))
 
         if (!Repository.isReady) {
@@ -219,6 +223,8 @@ class HomeActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         askForUnlock()
+        // No prompt owed (lock off, or already unlocked): the cover comes off.
+        if (!AppLock.needsUnlock()) hideLockCover()
         // The lock may have been switched off while a link was held back.
         consumePendingTargets()
         val pending = pendingRelease
@@ -608,20 +614,84 @@ class HomeActivity : FragmentActivity() {
         dialog.show()
     }
 
+    /**
+     * An opaque layer over the whole screen while the app is locked.
+     *
+     * `FLAG_SECURE` keeps the content out of the task switcher; this keeps it out of the
+     * user's sight while the system prompt is asking, which is what "the background should
+     * be hidden" means on a phone that is being handed around.
+     */
+    private var lockCover: View? = null
+
+    private fun showLockCover() {
+        if (lockCover != null) return
+        val cover = View(this)
+        cover.setBackgroundColor(0xFF000000.toInt())
+        cover.isClickable = true
+        cover.setOnClickListener { }
+        try {
+            addContentView(
+                cover,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            lockCover = cover
+        } catch (error: Throwable) {
+            CrashGuard.note("lock-cover-failed")
+        }
+    }
+
+    private fun hideLockCover() {
+        val cover = lockCover ?: return
+        lockCover = null
+        try {
+            (cover.parent as? ViewGroup)?.removeView(cover)
+        } catch (error: Throwable) {
+            CrashGuard.note("lock-cover-failed")
+        }
+    }
+
     /** The app lock, asked once per return to the app. */
     private fun askForUnlock() {
         if (lockAsking) return
         if (!AppLock.shouldPrompt()) return
         lockAsking = true
+        showLockCover()
+        if (!AppLock.canUse(this)) {
+            // The sensor is gone (or was never enrolled). The phone's own PIN still works,
+            // so the app asks for that rather than locking its owner out for good.
+            val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+            val confirm = try {
+                keyguard?.createConfirmDeviceCredentialIntent(
+                    "HotPic Browser is locked",
+                    "Enter your phone's PIN, pattern or password"
+                )
+            } catch (error: Throwable) {
+                null
+            }
+            if (confirm == null) {
+                toast("No screen lock is set on this phone — the app lock cannot be used")
+                Settings.appLock = false
+                lockAsking = false
+                hideLockCover()
+                return
+            }
+            startActivityForResult(confirm, REQUEST_UNLOCK)
+            return
+        }
         AppLock.request(
             this,
             onUnlocked = {
                 lockAsking = false
+                hideLockCover()
                 consumePendingTargets()
             },
             onDismissed = {
                 lockAsking = false
                 // No unlock, no app: going back must not leave the grid on screen.
+                showLockCover()
                 finishAffinity()
             }
         )
@@ -778,6 +848,19 @@ class HomeActivity : FragmentActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_UNLOCK) {
+            if (resultCode == RESULT_OK) {
+                AppLock.markUnlocked()
+                lockAsking = false
+                hideLockCover()
+                consumePendingTargets()
+            } else {
+                lockAsking = false
+                showLockCover()
+                finishAffinity()
+            }
+            return
+        }
         if (requestCode == REQUEST_SEARCH) {
             if (resultCode != RESULT_OK) return
             val query = data?.getStringExtra(SearchActivity.EXTRA_QUERY)
@@ -1049,4 +1132,5 @@ class HomeActivity : FragmentActivity() {
 private const val REQUEST_BROWSE = 41
 private const val REQUEST_LOGIN = 42
 private const val REQUEST_SEARCH = 43
+private const val REQUEST_UNLOCK = 44
 private const val KEY_SEARCHES = "recent_searches"

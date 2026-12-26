@@ -51,7 +51,21 @@ as `Referer`, because the CDN rejects a bare referer.
   cycling (0.5×–2×) and picture-in-picture.
 * Images pre-fetch a couple of items ahead, so swiping through a long album stays smooth.
 
-### Performance notes
+### Playback and repair notes
+
+* The player's data source is wrapped in `DefaultDataSource`, so a **file on the phone**
+  (`file://`, a saved album) is read by the file source and only http(s) goes to the app's
+  OkHttp source. Before this, a saved clip was pushed through an HTTP client, which threw
+  `IllegalArgumentException` and reached the user as `UnexpectedLoaderException`.
+* When a clip's item page answers with its **poster** instead of the clip, the reader plays
+  the file the album page itself listed for that position (`Repository.galleryFileAt`)
+  before it reports a failure, and tries that file as a last resort after a load error.
+* Saved albums from older builds are **repaired** on the next start: pages and covers are
+  re-recorded and covers downloaded, without touching the files already there (a repair
+  that runs with no connection keeps the album exactly as it was). Bookmarks made before
+  offline saving existed are filled in, three per launch.
+
+## Performance notes
 
 * An open album never waits to be reloaded: the answer to "read this album" is applied
   for as long as that album is the one on screen, and if nothing has arrived after twelve
@@ -354,7 +368,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.26.0-release.apk` from
+1. Grab `HotPicBrowser-1.27.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from
