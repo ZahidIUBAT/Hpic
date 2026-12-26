@@ -22,12 +22,32 @@ class HotPicApp : Application(), ImageLoaderFactory {
         } catch (error: Throwable) {
             CrashGuard.report(this, error)
         }
+        // Sleeping the phone locks the app even if a system dialog kept a screen started.
+        try {
+            val filter = android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF)
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                object : android.content.BroadcastReceiver() {
+                    override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                        AppLock.noteScreenOff()
+                    }
+                },
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        } catch (error: Throwable) {
+            CrashGuard.note("lock-screen-receiver-failed")
+        }
         // The lock cares about the whole app, not one screen: it is armed when the last
         // of these screens goes away and asked for when one comes back.
         try {
             registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
                 override fun onActivityStarted(activity: android.app.Activity) {
                     AppLock.noteVisible()
+                    // Every window is private while the lock is on, and any screen other
+                    // than home is replaced by home when an unlock is owed.
+                    AppLock.secure(activity)
+                    AppLock.enforce(activity)
                 }
 
                 override fun onActivityStopped(activity: android.app.Activity) {

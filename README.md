@@ -53,6 +53,9 @@ as `Referer`, because the CDN rejects a bare referer.
 
 ### Performance notes
 
+* An open album never waits to be reloaded: the answer to "read this album" is applied
+  for as long as that album is the one on screen, and if nothing has arrived after twelve
+  seconds the request is simply asked again (the repository de-duplicates it).
 * Album descriptions are read from and written to disk on a dedicated thread — opening an
   album no longer parses a few hundred items on the main thread, and a merge no longer
   writes `200 KB` of JSON there either.
@@ -344,7 +347,7 @@ site view is one menu tap away, and it can only ever show HotPic domains.
 
 ## Install
 
-1. Grab `HotPicBrowser-1.24.0-release.apk` from
+1. Grab `HotPicBrowser-1.25.0-release.apk` from
    [Releases](https://github.com/ZahidIUBAT/Hpic/releases/latest), or open
    **Actions → Build HotPic Browser APK** and download the `hotpic-apks-*` artifact.
 2. Install `HotPicBrowser-<version>-release.apk` (Android will ask to allow installs from

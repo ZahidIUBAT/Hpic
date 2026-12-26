@@ -512,6 +512,10 @@ class AlbumPagerActivity : Activity() {
         private var requested = false
         private var token = 0
 
+        /** Guards the "nothing arrived" retry so it never fires on a page that is gone. */
+        private val clock = android.os.Handler(android.os.Looper.getMainLooper())
+        private var watchdog: Runnable? = null
+
         private val gridAdapter = MediaGridAdapter(
             grid,
             referer = { albumUrl() },
@@ -537,6 +541,7 @@ class AlbumPagerActivity : Activity() {
         }
 
         fun bind(entry: AlbumCard, position: Int) {
+            disarmWatchdog()
             val sameAlbum = card?.url == entry.url
             card = entry
             requested = false
@@ -609,10 +614,16 @@ class AlbumPagerActivity : Activity() {
         private fun load(entry: AlbumCard) {
             if (requested) return
             requested = true
-            val minted = token
+            val minted = ++token
+            armWatchdog(entry, minted)
             Repository.loadAlbum(entry.url) { loaded ->
-                if (minted != token || card?.url != entry.url) return@loadAlbum
+                // Apply whenever this holder still shows that album. It used to also
+                // require the bind token to be unchanged, and the pager rebinds pages
+                // whenever the album list grows — so the answer was thrown away and the
+                // page sat on "loading" until the user forced a reload.
+                if (card?.url != entry.url) return@loadAlbum
                 requested = false
+                disarmWatchdog()
                 if (loaded == null || loaded.items.isEmpty()) {
                     statePanel.visibility = View.VISIBLE
                     pageProgress.visibility = View.GONE
@@ -624,6 +635,30 @@ class AlbumPagerActivity : Activity() {
                     apply(loaded)
                 }
             }
+        }
+
+        /**
+         * Nothing on screen after twelve seconds means the request was lost, not slow.
+         * Asking once more is free — the repository de-duplicates it — and it is the
+         * difference between "open the album" and "open it, then reload it".
+         */
+        private fun armWatchdog(entry: AlbumCard, minted: Int) {
+            disarmWatchdog()
+            val runnable = Runnable {
+                if (card?.url != entry.url) return@Runnable
+                if (payload != null && payload?.items?.isNotEmpty() == true) return@Runnable
+                if (minted != token) return@Runnable
+                requested = false
+                CrashGuard.note("album-load-retry")
+                load(entry)
+            }
+            watchdog = runnable
+            clock.postDelayed(runnable, 12_000L)
+        }
+
+        private fun disarmWatchdog() {
+            watchdog?.let { clock.removeCallbacks(it) }
+            watchdog = null
         }
 
         private fun apply(loaded: AlbumPayload) {

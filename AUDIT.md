@@ -1,3 +1,49 @@
+# 1.25.0 — the album that had to be reloaded, and a lock that survives recents
+
+## The reload bug
+
+`PageHolder.load` minted a token on every `bind()` and threw away any answer whose token
+had moved on. `ViewPager2` rebinds its pages whenever the adapter's data changes — and the
+album list grows by a page while you swipe (`notifyItemRangeInserted`) — so a fetch that
+was already in flight came back to a token that no longer matched, was discarded, and the
+page stayed on "loading" until the user reloaded it.
+
+Two changes:
+
+1. The answer is now applied whenever **that holder still shows that album** (`card?.url`
+   equality), which is the condition that actually matters. Rebinding no longer voids it.
+2. A 12-second watchdog re-issues `loadAlbum` if the page is still empty, because a request
+   can be lost for reasons that have nothing to do with the token (a dropped connection,
+   an engine fallback that never fired). The repository de-duplicates the second ask, so it
+   costs nothing when the first one is merely slow.
+
+## The app lock
+
+The lock only ever guarded the home screen's `onResume`. That leaves three real ways past
+it, all of which are closed now:
+
+* **Recents restore.** Android recreates the *top* activity of the task after a process
+  death. If that was the album screen or the reader, it came back with no prompt, because
+  those screens never asked. `AppLock.enforce` now runs on every screen as it starts and
+  sends anything that is not the home screen back to home, which asks. The other screens
+  are plain `Activity`s and cannot host `BiometricPrompt`, which is exactly why the
+  redirect is the right shape.
+* **The task switcher.** With the lock on, every window gets `FLAG_SECURE`
+  (`AppLock.secure`, applied in the same lifecycle callback): the recents card is blank
+  instead of showing the albums behind the prompt, and screenshots/recordings are refused.
+  Turning the lock off clears the flag on that window immediately.
+* **Links and tags.** A `hotpic.cc/album/...` intent or a tag passed from the album screen
+  was started before the prompt was answered, so the app was already on a content screen
+  when the system dialog appeared. Both are now held in `pendingLink` / `pendingSection`
+  and consumed on unlock.
+
+Also: `ACTION_SCREEN_OFF` arms the lock immediately, so a phone that slept while a system
+dialog kept a screen "started" cannot be picked up unlocked.
+
+Unchanged and deliberate: the prompt is the system's own; a dismissal still calls
+`finishAffinity()` (fail-closed); below Android 11 the sensor stands alone, because that
+combination is the only one the biometric library accepts there.
+
 # 1.24.0 — the audit pass
 
 Nothing new was added. Everything below is a defect found by reading the code, and what
