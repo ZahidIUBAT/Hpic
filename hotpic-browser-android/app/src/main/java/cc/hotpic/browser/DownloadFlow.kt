@@ -32,12 +32,16 @@ object DownloadFlow {
         items: List<MediaItem>,
         zip: Boolean = false
     ): Boolean {
-        // A tile whose page has not been read yet carries a page address or a thumbnail,
-        // not the file. Saving those produced a folder of `.jpg` files that were really
-        // HTML and `.webp` files that were really 200-pixel previews.
-        val files = items.filter { !it.isStreamManifest() && Trust.isMediaUrl(it.url) && !it.provisional }
+        // A resolved tile carries the file; an unresolved one carries its item page, and
+        // DownloadService reads that page itself. Refusing the unresolved ones (as this
+        // did) is what made "Save this album" answer "still loading" and save nothing at
+        // all — the download is perfectly able to resolve them.
+        val files = items.filter {
+            !it.isStreamManifest() &&
+                ((!it.provisional && Trust.isMediaUrl(it.url)) || (it.provisional && it.page != null))
+        }
         if (files.isEmpty()) {
-            activity.toast("These files are still being read — try again in a moment")
+            activity.toast("There is nothing in this album to save yet")
             return false
         }
         if (isBusy) {

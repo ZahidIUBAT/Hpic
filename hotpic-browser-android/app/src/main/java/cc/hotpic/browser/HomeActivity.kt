@@ -87,6 +87,8 @@ class HomeActivity : FragmentActivity() {
         statusSpinner = findViewById(R.id.statusSpinner)
         btnRetry = findViewById(R.id.btnRetry)
         blockChip = findViewById(R.id.blockChip)
+        // The chip is the shield: tapping it says what was blocked.
+        blockChip.setOnClickListener { showShield() }
         navRow = findViewById(R.id.navRow)
         navScroll = findViewById(R.id.navScroll)
         feedTitleView = findViewById(R.id.feedTitle)
@@ -519,6 +521,27 @@ class HomeActivity : FragmentActivity() {
         }
     }
 
+    /** Sync, export and import, behind one row instead of three. */
+    private fun showFavouriteActions() {
+        val count = Bookmarks.all().size
+        val options = arrayOf(
+            "Sync all${if (count > 0) " ($count album${if (count == 1) "" else "s"})" else ""}",
+            "Export…",
+            "Import from a file…"
+        )
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Favourites")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> syncFavourites()
+                    1 -> exportFavourites()
+                    2 -> importFavourites()
+                }
+            }
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
     /**
      * Everything a list of favourites is good for, in one dialog.
      *
@@ -790,32 +813,20 @@ class HomeActivity : FragmentActivity() {
             MenuRow(R.drawable.ic_globe, "Site", "Read a page without the ads") {
                 startActivity(Intent(this, BrowserActivity::class.java))
             },
-            MenuRow(R.drawable.ic_shield, "Shield & filters", "What is blocked, and where") { showShield() },
             MenuRow(R.drawable.ic_account, "Sign in to the site", "Opens the site's own login") { signIn() },
             MenuRow(
                 R.drawable.ic_lock,
                 "App lock",
                 if (Settings.appLock) "On — asks when you come back" else "Off"
             ) { toggleAppLock() },
+            MenuRow(
+                R.drawable.ic_star,
+                "Favourites",
+                "${Bookmarks.all().size} saved — sync, export or import"
+            ) { showFavouriteActions() },
             MenuRow(R.drawable.ic_gear, "Settings", "Storage, cache, updates") {
                 SettingsActivity.open(this)
             },
-            MenuRow(
-                R.drawable.ic_download,
-                "Export favourites",
-                "Copy, share, or save the bookmarked albums as a file"
-            ) { exportFavourites() },
-            MenuRow(
-                R.drawable.ic_folder,
-                "Import favourites",
-                "Read a favourites file back into the app"
-            ) { importFavourites() },
-            MenuRow(
-                R.drawable.ic_refresh,
-                "Sync favourites",
-                "Re-read every bookmarked album and update its offline copy"
-            ) { syncFavourites() },
-            MenuRow(R.drawable.ic_bug, "Diagnostics", "Caches, speed, last search") { showDiagnostics() },
             MenuRow(R.drawable.ic_info, "About HotPic Browser", "Version ${Updater.currentVersion()}") { showAbout() }
         )
 
@@ -1374,6 +1385,7 @@ class HomeActivity : FragmentActivity() {
                     "Download/HotPic/<album>/."
             )
             .setPositiveButton(R.string.close, null)
+            .setNeutralButton("Diagnostics") { _, _ -> showDiagnostics() }
             .show()
     }
 

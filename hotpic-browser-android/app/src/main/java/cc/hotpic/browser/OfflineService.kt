@@ -149,7 +149,18 @@ class OfflineService : Service() {
                     } else {
                         fetch(item.url, albumUrl, target)
                     }
-                    if (size > 0) {
+                    // A video's bytes must be a video. Some item pages answer with the
+                    // clip's poster, and saving that produced a "video" that plays as a
+                    // still picture with a 0:00 duration. Drop it and let the album be
+                    // marked incomplete so the real file is fetched next time.
+                    // Only a *confident* picture is refused: an unfamiliar container must
+                    // still be kept, or a working clip would be re-fetched forever.
+                    val keep = size > 0 && (item.kind != KIND_VIDEO || !MediaSniff.isPicture(target))
+                    if (size > 0 && !keep) {
+                        target.delete()
+                        CrashGuard.note("offline-poster-for-video")
+                    }
+                    if (keep) {
                         // The cover as well: without it a saved album's grid needs the
                         // network for every tile, which is the one thing "offline" is not.
                         val coverName = "cover-%03d.webp".format(index)

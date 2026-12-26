@@ -151,13 +151,31 @@ data class MediaItem(
     }
 }
 
+/** Who uploaded an album: the name the page shows, and the profile it links to. */
+data class Author(val name: String, val url: String) {
+
+    fun toJson(): JSONObject = JSONObject().put("name", name).put("url", url)
+
+    companion object {
+        fun fromJson(json: JSONObject?): Author? {
+            if (json == null) return null
+            val url = json.optString("url").takeIf { it.isNotBlank() } ?: return null
+            if (!Trust.isSiteUrl(url)) return null
+            val name = json.optString("name").takeIf { it.isNotBlank() } ?: "Uploader"
+            return Author(name, url)
+        }
+    }
+}
+
 /** Everything the gallery needs to know about the page it was opened from. */
 data class AlbumPayload(
     val title: String,
     val pageUrl: String,
     val items: List<MediaItem>,
     /** Author, tags and counts scraped from the album page; empty when unknown. */
-    val details: String = ""
+    val details: String = "",
+    /** The uploader, when the page says who it was. */
+    val author: Author? = null
 ) {
     fun toJson(): JSONObject {
         val array = JSONArray()
@@ -166,6 +184,7 @@ data class AlbumPayload(
             .put("title", title)
             .put("pageUrl", pageUrl)
             .put("details", details)
+            .put("author", author?.toJson())
             .put("items", array)
     }
 }

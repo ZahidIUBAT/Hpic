@@ -1,3 +1,78 @@
+# 1.30.0 — saved videos that really play, uploaders, and a shorter menu
+
+Four reports, four causes.
+
+## 1. A saved video played as a still picture (`0:00 / 0:00`)
+
+Some item pages answer with the clip's **poster** instead of the clip. That poster is what
+got saved, and handing a JPEG/WebP to the player produces the worst kind of failure: the
+picture appears, the duration reads `0:00 / 0:00`, a play button sits there, and no error
+is ever raised — so nothing recovers.
+
+`MediaSniff` now reads the first bytes of a file and says what it is (MP4/WebM/MKV/AVI/TS/
+PS/FLV/Ogg vs JPEG/PNG/WebP/GIF/HEIF). It is used in three places:
+
+* **Reader** — a kept file that is not a video is dropped before the player sees it
+  (`Offline.markBroken` deletes it and reopens the album for repair), the item page is
+  re-read, and the real clip is fetched from the site. The play button now does this too.
+* **`OfflineService`** — a download whose bytes are a picture is deleted instead of being
+  indexed as a video, and the album stays incomplete so it is fetched again.
+* **`DownloadService`** — the same check before a file is published into `Download/HotPic`,
+  reported as "the site sent a picture instead of the video" rather than saved.
+
+A saved file that *fails to play* (not just a picture) now also repairs itself: the file is
+discarded and the clip is played from the site. And a new stall watchdog catches the case
+the frame watchdog could not see — a player that reaches READY with no duration and no
+position, which is what a picture looks like to ExoPlayer.
+
+## 2. "Album still loading" when saving
+
+Two refusals were in the way, both wrong:
+
+* `AlbumPagerActivity.startDownload` answered "This album is still being read — try again
+  in a moment" and did nothing when no item was resolved.
+* `DownloadFlow.start` dropped every unresolved item (it was guarding against HTML and
+  thumbnails being saved as `.jpg`), which left nothing to download and the same answer.
+
+`DownloadService` already reads item pages itself and only saves what resolves, so both
+filters now let unresolved items through: the tap always starts, and the count of files
+still being read is mentioned in the toast instead of blocking the download.
+
+## 3. An album that opened blank until it was reloaded
+
+`Repository.loadAlbum` served an album entry whose item list was **empty** as if it were an
+answer — an entry left behind by a read that had failed. The grid painted nothing, and
+"Reload album" (which re-reads the page) appeared to be the fix.
+
+* An empty entry is no longer a cache hit: it is discarded and the page is fetched.
+* The album page retries an empty answer **by itself**, twice, through
+  `Repository.refreshAlbumNow` (which ignores both the memory and disk copies), showing
+  "Reading the album again (n)…". The retry button remains for the third failure.
+* Album updates are matched by `Offline.canonical` address, so a trailing-slash difference
+  no longer throws away the very notification that would have filled the page.
+
+## 4. Uploader
+
+`AlbumFetcher` reads the profile link the album page carries (`/u/<name>`, `/user/`,
+`/profile/`, `rel=author`) into an `Author`, kept in the album payload and in the disk cache.
+The byline is now part of the album page's subtitle — `24 files · by name` — and **tapping
+it** opens the uploader with *View profile* (a list page in the home grid, like a tag) and
+*Copy link*. The same dialog is one menu row away, and the reader's album title does it too.
+
+## Shorter menus
+
+A menu of twelve rows is a menu nobody reads.
+
+* **Album menu** 12 → 8 rows: bookmark · download · save for offline · uploader · tags ·
+  details · copy link · reload. "Remove offline copy and un-favourite", "Open album page in
+  browser" and "Save the cover" were duplicates of features already present; the two
+  diagnostics (album probe, media probe) moved into the details dialog, where a broken album
+  is already being looked at.
+* **Home menu** 11 → 7 rows: Categories · Site · Sign in · App lock · Favourites · Settings ·
+  About. The three favourites rows (sync/export/import) became one **Favourites** row with a
+  three-line submenu; the blocked-count chip in the top bar now opens the shield report it
+  duplicated; Diagnostics is a button inside About.
+
 # 1.29.0 — favourites that can leave the phone
 
 ## What it does

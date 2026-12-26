@@ -22,7 +22,9 @@ object AlbumFetcher {
         val media: List<MediaItem>,
         val details: String = "",
         /** The album's own tags, in page order, as links this app can open. */
-        val tags: List<TagLink> = emptyList()
+        val tags: List<TagLink> = emptyList(),
+        /** Who uploaded it, when the page shows and links a name. */
+        val author: Author? = null
     )
 
     fun fetch(albumUrl: String, referer: String): Fetched? {
@@ -52,9 +54,44 @@ object AlbumFetcher {
             links = linksOf(document, albumUrl),
             media = mediaOf(document),
             details = detailsOf(document),
-            tags = tagsOf(document)
+            tags = tagsOf(document),
+            author = authorOf(document)
         )
     }
+
+    /**
+     * The uploader, from the profile link the album page carries.
+     *
+     * The site links a profile as `/u/<name>`; the shaped selectors below also catch the
+     * older `/user/`, `/profile/`, and plain `rel="author"` markup, so a change of markup
+     * on the site does not simply lose the byline. The address is validated as a profile
+     * path — `/uploads/...` also contains `/u/` and must not be mistaken for one.
+     */
+    private fun authorOf(document: Document): Author? {
+        val selectors = listOf(
+            "main.hp-album-main a[href]",
+            ".hp-album-main a[href]",
+            "a[rel=author]",
+            "[itemprop=author] a[href]",
+            "a[href]"
+        )
+        for (selector in selectors) {
+            for (anchor in document.select(selector)) {
+                val url = anchor.absUrl("href").ifEmpty { anchor.attr("href") }
+                if (!Trust.isSiteUrl(url)) continue
+                if (!PROFILE_PATH.containsMatchIn(url)) continue
+                val name = anchor.text().trim().ifEmpty { anchor.attr("title").trim() }
+                if (name.isEmpty() || name.length > 48) continue
+                if (name.equals("Uploader", true) || name.equals("Profile", true)) continue
+                return Author(name = name, url = url.substringBefore('#').trimEnd('/'))
+            }
+        }
+        return null
+    }
+
+    /** A profile path, not merely a word containing `/u/`. */
+    private val PROFILE_PATH = Regex("/(?:u|user|users|profile|author|uploader)/[A-Za-z0-9_%.-]+/?$",
+        RegexOption.IGNORE_CASE)
 
     /** The album's tags as openable links (`/t/<slug>`), deduplicated by address. */
     private fun tagsOf(document: Document): List<TagLink> {

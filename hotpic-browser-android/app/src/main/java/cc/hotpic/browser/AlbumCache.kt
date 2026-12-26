@@ -30,7 +30,8 @@ object AlbumCache {
                 title = json.optString("title").ifBlank { "HotPic album" },
                 pageUrl = storedUrl.ifBlank { url },
                 items = items,
-                details = json.optString("details")
+                details = json.optString("details"),
+                author = Author.fromJson(json.optJSONObject("author"))
             )
         } catch (error: Throwable) {
             null
