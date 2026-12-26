@@ -10,8 +10,10 @@ import android.webkit.WebView
 import org.jsoup.Jsoup
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -1555,6 +1557,56 @@ object Repository {
         val files = galleryFiles[albumUrl] ?: return null
         val file = files.getOrNull(index) ?: return null
         return file.takeIf { Trust.isMediaUrl(it) }
+    }
+
+    /**
+     * Re-reads one album from the site, blocking the calling thread, and replaces what the
+     * app knows about it.
+     *
+     * Used by the favourites sync: that runs on its own thread, and it needs the answer
+     * before it can decide whether anything changed. The in-memory state is written on the
+     * main thread, exactly as a normal album load does.
+     *
+     * @return the album as the site now describes it, or null when it could not be read.
+     */
+    fun refreshAlbumNow(url: String?): AlbumPayload? {
+        if (url == null || !Trust.isSiteUrl(url)) return null
+        val referer = feedUrl
+        val fetched = try {
+            AlbumFetcher.fetch(url, referer)
+        } catch (error: Throwable) {
+            CrashGuard.note("favourite-refresh-failed")
+            null
+        } ?: return null
+        val payload = try {
+            payloadFrom(url, fetched)
+        } catch (error: Throwable) {
+            null
+        }
+        if (payload == null || payload.items.isEmpty()) return null
+        val latch = CountDownLatch(1)
+        handler.post {
+            try {
+                albums[url] = payload
+                albums[payload.pageUrl] = payload
+                // New pages have to be read again: this is a different list of items.
+                resolved.remove(url)
+                progress.remove(url)
+                cacheWrite(payload)
+                notifyAlbum(url)
+                startResolving(url, payload)
+            } catch (error: Throwable) {
+                CrashGuard.note("favourite-refresh-apply-failed")
+            } finally {
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(4, TimeUnit.SECONDS)
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        return payload
     }
 
     /** Count of resolved item pages, e.g. 12 to 60, while an album is being read. */

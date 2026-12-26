@@ -259,6 +259,39 @@ object Offline {
     private var pendingWrites = 0
 
     /**
+     * Deletes files and entries the album no longer has.
+     *
+     * Called after a full re-read: an album whose files changed (a video replaced, an item
+     * removed) must not keep the old ones on the phone for ever.
+     */
+    fun reconcile(albumUrl: String, keep: Set<String>) {
+        synchronized(lock) {
+            val list = load()
+            var index = list.indexOfFirst { it.url == albumUrl }
+            if (index < 0) {
+                val wanted = canonical(albumUrl)
+                index = list.indexOfFirst { canonical(it.url) == wanted }
+            }
+            if (index < 0) return
+            val album = list[index]
+            val dir = dirFor(album.url)
+            val stale = album.items.filter { it.name !in keep }
+            if (stale.isEmpty()) return
+            for (item in stale) {
+                if (dir == null) break
+                try {
+                    File(dir, item.name).delete()
+                    item.cover?.let { cover -> File(dir, cover).delete() }
+                } catch (error: Throwable) {
+                    CrashGuard.note("offline-delete-failed")
+                }
+            }
+            list[index] = album.copy(items = album.items.filter { it.name in keep })
+            store(list)
+        }
+    }
+
+    /**
      * Records one finished file, so a half-downloaded album still opens offline.
      *
      * The index is rewritten every ten files rather than on every one: a 400-file album

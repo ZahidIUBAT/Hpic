@@ -1,3 +1,39 @@
+# 1.28.0 — one-tap sync for favourites
+
+## What the user asked for
+
+A single action in the favourites area that updates everything that has been bookmarked.
+
+## What it does
+
+`FavouriteSync` walks `Bookmarks.all()` on its own thread and, for every album:
+
+1. **Re-reads the page** (`Repository.refreshAlbumNow`) — the only way to learn that an
+   album gained items, lost them, or renumbered them. This bypasses the cached description,
+   replaces the in-memory payload, rewrites the album cache, notifies the screen and starts
+   resolving the item pages again.
+2. **Rewrites the bookmark's own card** (title, cover, count) so the favourites grid shows
+   what the album is now, not what it was when it was starred.
+3. **Queues the offline copy for update**, when the album changed, has no copy yet, or was
+   saved by an older build (`Offline.needsRepair`). `OfflineService` does the fetching — it
+   already knows how to run three at a time with a notification.
+
+## The part that had to be added for "update" to mean update
+
+`OfflineService` used to only ever *add* files. A re-read that found fewer items would have
+left the removed ones on the phone forever. `collectMedia` now reports whether it saw the
+whole album, and on a complete pass the service calls `Offline.reconcile(albumUrl, names)`,
+which deletes the files and index entries the album no longer has (a partial pass — capped
+child albums, a cancelled run — never deletes anything).
+
+## Where it lives
+
+* a **Sync all** chip at the front of the row while the grid is showing bookmarks;
+* a **Sync favourites** row in the ⋯ menu;
+* a progress dialog that can be hidden while the work continues, and a summary at the end
+  (albums checked, how many changed, how many offline copies are updating, and the titles
+  that could not be read).
+
 # 1.27.0 — playback that fails, saved albums that are older than the feature, and a cover for the lock
 
 ## `UnexpectedLoaderException` on every saved clip
