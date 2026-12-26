@@ -331,6 +331,21 @@ class HomeActivity : FragmentActivity() {
         browseChip.setOnClickListener { showCategories() }
         navRow.addView(browseChip)
 
+        // The favourites view gets its own one-tap update: re-read every bookmarked album
+        // and bring the offline copies in step with it.
+        if (showingBookmarks) {
+            val syncChip = TextView(this)
+            syncChip.text = "Sync all"
+            syncChip.setBackgroundResource(R.drawable.bg_chip)
+            syncChip.layoutParams = browseParams
+            syncChip.setTextColor(getColor(R.color.hp_accent))
+            syncChip.setTextSize(12f)
+            syncChip.gravity = android.view.Gravity.CENTER
+            syncChip.setPadding(dp(14), 0, dp(14), 0)
+            syncChip.setOnClickListener { syncFavourites() }
+            navRow.addView(syncChip)
+        }
+
         // Tags are half of how this site is organised, and the home page only prints a few
         // of them: this opens every tag the app has seen, including the ones learned from
         // album pages.
@@ -400,6 +415,99 @@ class HomeActivity : FragmentActivity() {
         return view
     }
 
+    /**
+     * One tap: re-read every favourite and update what is kept offline for it.
+     *
+     * The work is done off the main thread ([FavouriteSync]); this only shows where it has
+     * got to and what it changed. The dialog can be dismissed while the sync continues.
+     */
+    private fun syncFavourites() {
+        val cards = Bookmarks.all()
+        if (cards.isEmpty()) {
+            toast("No bookmarks yet — tap the star on an album first")
+            return
+        }
+        if (FavouriteSync.isRunning()) {
+            toast("A sync is already running")
+            return
+        }
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val status = TextView(this).apply {
+            text = "Reading bookmarks…"
+            setTextColor(getColor(R.color.hp_text))
+            setTextSize(14f)
+            setPadding(dp(20), dp(16), dp(20), dp(4))
+        }
+        val counts = TextView(this).apply {
+            text = "0 of ${cards.size}"
+            setTextColor(getColor(R.color.hp_text_dim))
+            setTextSize(12f)
+            setPadding(dp(20), 0, dp(20), dp(12))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                ProgressBar(this@HomeActivity).apply {
+                    isIndeterminate = true
+                    setPadding(dp(20), dp(8), dp(20), 0)
+                }
+            )
+            addView(status)
+            addView(counts)
+        }
+        val dialog = AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle("Syncing favourites")
+            .setView(box)
+            .setNegativeButton("Hide", null)
+            .setCancelable(true)
+            .create()
+        dialog.show()
+
+        val started = FavouriteSync.start(
+            this,
+            onProgress = { done, total, title ->
+                if (isFinishing || isDestroyed) return@start
+                counts.text = "$done of $total"
+                status.text = if (done >= total) "Finishing…" else "Reading: $title"
+            },
+            onDone = { result ->
+                try {
+                    dialog.dismiss()
+                } catch (ignored: Throwable) {
+                    // Already gone.
+                }
+                if (isFinishing || isDestroyed) return@start
+                val summary = StringBuilder()
+                summary.append(result.albums).append(" favourite")
+                    .append(if (result.albums == 1) "" else "s").append(" checked")
+                if (result.changed > 0) summary.append("\n").append(result.changed)
+                    .append(" changed")
+                if (result.queued > 0) summary.append("\n").append(result.queued)
+                    .append(" offline cop").append(if (result.queued == 1) "y" else "ies")
+                    .append(" updating")
+                if (result.failed.isNotEmpty()) {
+                    summary.append("\n").append(result.failed.size).append(" could not be read:")
+                    for (name in result.failed.take(4)) summary.append("\n· ").append(name)
+                }
+                AlertDialog.Builder(this, R.style.HotPicDialog)
+                    .setTitle("Favourites synced")
+                    .setMessage(summary.toString())
+                    .setPositiveButton(R.string.close, null)
+                    .show()
+                // The grid on screen may be the bookmarks themselves: redraw them.
+                if (showingBookmarks) showBookmarks()
+            }
+        )
+        if (!started) {
+            try {
+                dialog.dismiss()
+            } catch (ignored: Throwable) {
+                // Already gone.
+            }
+        }
+    }
+
     /** Every tag the app knows, newest pages included, as one list. */
     private fun showTags() {
         val tags = Repository.tags()
@@ -434,6 +542,7 @@ class HomeActivity : FragmentActivity() {
     }
 
     private fun openNav(label: String, url: String) {
+        showingBookmarks = false
         showStatus("Loading $label…", retry = false)
         Repository.loadSection(url) { ok, message, used ->
             adapter.submit(Repository.feed)
@@ -562,6 +671,11 @@ class HomeActivity : FragmentActivity() {
             MenuRow(R.drawable.ic_gear, "Settings", "Storage, cache, updates") {
                 SettingsActivity.open(this)
             },
+            MenuRow(
+                R.drawable.ic_refresh,
+                "Sync favourites",
+                "Re-read every bookmarked album and update its offline copy"
+            ) { syncFavourites() },
             MenuRow(R.drawable.ic_bug, "Diagnostics", "Caches, speed, last search") { showDiagnostics() },
             MenuRow(R.drawable.ic_info, "About HotPic Browser", "Version ${Updater.currentVersion()}") { showAbout() }
         )
@@ -715,6 +829,9 @@ class HomeActivity : FragmentActivity() {
     }
 
     /** The albums saved with the star, drawn in the same grid as everything else. */
+    /** True while the grid is showing the bookmarks rather than the site's feed. */
+    private var showingBookmarks = false
+
     private fun showBookmarks() {
         val cards = Bookmarks.all()
         if (cards.isEmpty()) {
@@ -724,6 +841,7 @@ class HomeActivity : FragmentActivity() {
         Repository.showCards(cards, "Bookmarks")
         adapter.submit(Repository.feed)
         activeSection = null
+        showingBookmarks = true
         buildNav()
         hideStatus()
         toast("${cards.size} bookmarked album${if (cards.size == 1) "" else "s"}")
@@ -812,6 +930,7 @@ class HomeActivity : FragmentActivity() {
     }
 
     private fun runSearch(query: String) {
+        showingBookmarks = false
         rememberSearch(query)
         showStatus("Searching for \"$query\"…", retry = false)
         Repository.search(query) { ok, message ->

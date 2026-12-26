@@ -49,6 +49,17 @@ object Bookmarks {
         }
     }
 
+    /** Replaces the stored card for this album, if it is still a bookmark. */
+    fun update(card: AlbumCard) {
+        synchronized(lock) {
+            val list = load()
+            val index = list.indexOfFirst { it.url == card.url }
+            if (index < 0) return
+            list[index] = card
+            store(list)
+        }
+    }
+
     fun remove(url: String) {
         synchronized(lock) {
             val list = load()

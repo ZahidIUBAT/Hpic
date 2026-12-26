@@ -115,7 +115,8 @@ class OfflineService : Service() {
         }
         notifyProgress("Saving $title", 0, 0, 0)
 
-        val media = collectMedia(albumUrl)
+        val collected = collectMedia(albumUrl)
+        val media = collected.entries
         if (media.isEmpty()) {
             // Nothing came back. Only drop the entry when there was nothing saved in the
             // first place — a repair pass that ran without a network must not delete an
@@ -201,6 +202,14 @@ class OfflineService : Service() {
         // disk before the entry is marked finished.
         Offline.flush()
         val complete = !cancelled.get() && done.get() >= total
+        if (complete && collected.complete) {
+            // A full re-read: drop whatever the album no longer has, so a sync really
+            // updates the copy instead of only ever adding to it.
+            val names = media.mapIndexed { index, entry ->
+                "%03d.%s".format(index, entry.media.extension())
+            }.toSet()
+            Offline.reconcile(albumUrl, names)
+        }
         Offline.finish(albumUrl, complete)
         val saved = Offline.get(albumUrl)
         val size = saved?.bytes ?: bytes.get()
@@ -213,6 +222,9 @@ class OfflineService : Service() {
         // Let the same album be requested again after a partial run or a new page.
         finished(albumUrl)
     }
+
+    /** What a page turned out to contain, and whether that is the whole album. */
+    private class Collected(val entries: List<Entry>, val complete: Boolean)
 
     /** One thing to save: the file, the page it belongs to, and its cover. */
     private class Entry(
@@ -230,26 +242,38 @@ class OfflineService : Service() {
      * pages, so the two are paired here: that pairing is what later lets the app answer
      * "this `/i/<id>` tile is this file on the phone".
      */
-    private fun collectMedia(albumUrl: String): List<Entry> {
+    private fun collectMedia(albumUrl: String): Collected {
         val fetched = try {
             AlbumFetcher.fetch(albumUrl, Trust.HOME_URL)
         } catch (error: Throwable) {
             null
-        } ?: return emptyList()
+        } ?: return Collected(emptyList(), false)
         val out = LinkedHashMap<String, Entry>()
         addEntries(out, fetched)
+        var complete = true
         if (out.isEmpty() && fetched.links.isNotEmpty()) {
+            if (fetched.links.size > MAX_CHILD_ALBUMS) complete = false
+            var read = 0
             for (link in fetched.links.take(MAX_CHILD_ALBUMS)) {
-                if (cancelled.get()) break
+                if (cancelled.get()) {
+                    complete = false
+                    break
+                }
                 val child = try {
                     AlbumFetcher.fetch(link.page, albumUrl)
                 } catch (error: Throwable) {
                     null
-                } ?: continue
+                }
+                if (child == null) {
+                    complete = false
+                    continue
+                }
+                read++
                 addEntries(out, child)
             }
+            if (read == 0) complete = false
         }
-        return out.values.toList()
+        return Collected(out.values.toList(), complete)
     }
 
     private fun addEntries(out: MutableMap<String, Entry>, fetched: AlbumFetcher.Fetched) {
