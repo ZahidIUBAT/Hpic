@@ -1,3 +1,30 @@
+# 1.29.0 — favourites that can leave the phone
+
+## What it does
+
+`Favourites` writes the bookmark list in three shapes, offered from **Export** in the
+favourites row and **Export favourites** in the ⋯ menu:
+
+| Shape | What it is for |
+|-------|----------------|
+| `links` | one address per line — pasted into a chat, another browser, anywhere |
+| `text` | header plus `title<TAB>address` per line, still readable by a person |
+| `json` | the app's own record (`url`, `title`, `cover`, `count`) — the only one that round-trips |
+
+* **Copy** and **Share as text** need no permission at all (clipboard and `ACTION_SEND`).
+* **Save as .json / .txt** writes into `cacheDir/exports/` and hands the file over through
+  the same `Provided` FileProvider the clips use — a new `exports` path was added to
+  `clip_paths.xml`. No `WRITE_EXTERNAL_STORAGE`, no MediaStore, works unchanged from
+  Android 8 to 15. The newest export replaces the previous one.
+* **Import** reads through `ACTION_OPEN_DOCUMENT`: the app's own JSON, a bare JSON array,
+  or plain text (`title<TAB>address` or addresses alone). Anything that is not a site
+  address is skipped, so a hand-edited file still imports what it can. `Bookmarks.addAll`
+  adds only what is not already saved and reports the count.
+
+Duplicate handling is deliberately on the side of not overwriting: an album that is
+already a bookmark keeps its existing card, because that one may carry a better cover or
+title than the imported line.
+
 # 1.28.0 — one-tap sync for favourites
 
 ## What the user asked for

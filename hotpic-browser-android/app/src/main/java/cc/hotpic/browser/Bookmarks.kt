@@ -49,6 +49,37 @@ object Bookmarks {
         }
     }
 
+    /**
+     * Adds every card that is not already saved.
+     *
+     * Used by the import: an address that is already a bookmark keeps the entry it has,
+     * because that one may carry a better cover or title than the imported line.
+     *
+     * @return how many cards were actually added.
+     */
+    fun addAll(cards: List<AlbumCard>): Int {
+        if (cards.isEmpty()) return 0
+        synchronized(lock) {
+            val list = load()
+            val known = list.map { canonicalUrl(it.url) }.toHashSet()
+            var added = 0
+            for (card in cards) {
+                if (!Trust.isSiteUrl(card.url)) continue
+                if (!known.add(canonicalUrl(card.url))) continue
+                list.add(0, card)
+                added++
+            }
+            if (added > 0) {
+                while (list.size > MAX) list.removeAt(list.size - 1)
+                store(list)
+            }
+            return added
+        }
+    }
+
+    /** The same reduction the offline index uses, so a saved album is found either way. */
+    private fun canonicalUrl(url: String): String = Offline.canonical(url)
+
     /** Replaces the stored card for this album, if it is still a bookmark. */
     fun update(card: AlbumCard) {
         synchronized(lock) {
