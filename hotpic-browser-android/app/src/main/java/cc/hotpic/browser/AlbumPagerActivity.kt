@@ -743,7 +743,9 @@ class AlbumPagerActivity : Activity() {
             val items = visibleItems()
             // Resolution only fills in the file behind each tile; the pictures are the
             // same, so the grid must not rebind (that was the flash while scrolling).
-            if (gridAdapter.samePictures(items)) gridAdapter.setDataQuietly(items) else gridAdapter.data = items
+            // Rebind only what changed: a full refresh here cancelled every thumbnail
+            // request in flight, which is what made scrolling feel unresponsive.
+            gridAdapter.update(items)
             if (items.isEmpty()) {
                 statePanel.visibility = View.VISIBLE
                 pageProgress.visibility = View.GONE

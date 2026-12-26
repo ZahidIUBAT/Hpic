@@ -990,6 +990,12 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     // ------------------------------------------------------------------ gestures
 
     override fun onTap() {
+        val built = player
+        if (built != null && isVideoAt(index) && !built.isPlaying) {
+            // Tapping a stopped clip means "play it" — the chrome is a second thought.
+            togglePlay()
+            return
+        }
         toggleChrome()
     }
 
@@ -1125,6 +1131,12 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             hideIssue()
             issueRetry.setOnClickListener { retryVideo() }
             issueExternal.setOnClickListener { openExternally() }
+            // The big centre button is the obvious way to start a clip.
+            badge.setOnClickListener {
+                val built = player
+                if (built == null) return@setOnClickListener
+                if (!built.isPlaying) togglePlay()
+            }
             // Bind happens for preloaded neighbours too; only the visible page takes
             // the surface, otherwise the picture lands on an offscreen view.
             if (bindingAdapterPosition == index) attach(player)
