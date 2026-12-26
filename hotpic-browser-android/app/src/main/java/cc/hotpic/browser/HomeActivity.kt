@@ -172,14 +172,44 @@ class HomeActivity : FragmentActivity() {
         val url = from.getStringExtra(EXTRA_SECTION)?.takeIf { Trust.isSiteUrl(it) } ?: return
         if (!::navRow.isInitialized) return
         from.removeExtra(EXTRA_SECTION)
+        // Never act on a link while the app is still locked: the screen behind the prompt
+        // would be a list the user has not unlocked the app to see.
+        if (AppLock.needsUnlock()) {
+            pendingSection = url
+            return
+        }
         val label = url.substringAfter("hotpic.cc").trim('/').ifBlank { "Results" }
         openNav(label, url)
     }
 
-    /** A hotpic.cc/album/... link opens that album straight away. */
+    /** Links held back until the lock is answered. */
+    private var pendingLink: String? = null
+    private var pendingSection: String? = null
+
+    private fun consumePendingTargets() {
+        if (AppLock.needsUnlock()) return
+        val section = pendingSection
+        val link = pendingLink
+        pendingSection = null
+        pendingLink = null
+        if (section != null) {
+            openNav(section.substringAfter("hotpic.cc").trim('/').ifBlank { "Results" }, section)
+        }
+        if (link != null) openAlbum(link)
+    }
+
+    /** A hotpic.cc/album/... link opens that album straight away — unless it is locked. */
     private fun handleIntent(intent: Intent?) {
         val link = intent?.data?.toString() ?: return
         if (!Trust.isSiteUrl(link)) return
+        if (AppLock.needsUnlock()) {
+            pendingLink = link
+            return
+        }
+        openAlbum(link)
+    }
+
+    private fun openAlbum(link: String) {
         val card = AlbumCard(url = link, title = "HotPic album", cover = null, count = 0)
         AlbumBus.feed = listOf(card)
         AlbumBus.feedIndex = 0
@@ -189,6 +219,8 @@ class HomeActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         askForUnlock()
+        // The lock may have been switched off while a link was held back.
+        consumePendingTargets()
         val pending = pendingRelease
         if (pending != null && Updater.canInstall(this)) {
             pendingRelease = null
@@ -583,7 +615,10 @@ class HomeActivity : FragmentActivity() {
         lockAsking = true
         AppLock.request(
             this,
-            onUnlocked = { lockAsking = false },
+            onUnlocked = {
+                lockAsking = false
+                consumePendingTargets()
+            },
             onDismissed = {
                 lockAsking = false
                 // No unlock, no app: going back must not leave the grid on screen.

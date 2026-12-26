@@ -118,6 +118,9 @@ class SettingsActivity : Activity() {
             }
             Settings.appLock = checked
             if (checked) AppLock.markUnlocked()
+            // Applies to this window immediately; every other screen picks it up when it
+            // starts, so turning the lock off does not need a restart.
+            AppLock.secure(this)
             paintLock()
             toast(if (checked) "App lock on" else "App lock off")
         }

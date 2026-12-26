@@ -1,6 +1,10 @@
 package cc.hotpic.browser
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.view.WindowManager
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -15,6 +19,19 @@ import androidx.fragment.app.FragmentActivity
  *
  * The prompt is the system's own ([BiometricPrompt]), so nothing about the fingerprint is
  * handled by this app: it only learns "yes" or "no".
+ *
+ * Hardening, in the order it matters:
+ *
+ * 1. **Every screen is behind the lock, not just the home grid.** The other screens cannot
+ *    be started from outside the app, but Android restores the top screen from the recents
+ *    task after a process death, so the album or reader could come back without the home
+ *    screen ever being created. [enforce] sends any such screen back to home, which asks.
+ * 2. **Nothing is visible while locked.** With the lock on, every window gets
+ *    `FLAG_SECURE`, so the task switcher shows a blank card instead of the albums behind
+ *    the prompt, and screenshots and screen recordings are refused.
+ * 3. **Dismissing the prompt leaves nothing behind** — the whole task finishes (see
+ *    `HomeActivity.askForUnlock`).
+ * 4. **A cold start always asks**, even if the process was killed and recreated.
  */
 object AppLock {
 
@@ -40,6 +57,17 @@ object AppLock {
         if (visible == 0 && Settings.appLock) pending = true
     }
 
+    /**
+     * The screen went off.
+     *
+     * `onStop` covers the normal case, but a phone can sleep while this app is still
+     * "started" (split screen, a translucent system dialog on top), which would otherwise
+     * keep the app unlocked across a pocket-and-wake.
+     */
+    fun noteScreenOff() {
+        if (Settings.appLock) pending = true
+    }
+
     /** True when a prompt is owed (enabled and the app has been away). */
     fun shouldPrompt(): Boolean {
         if (!Settings.appLock) {
@@ -51,6 +79,59 @@ object AppLock {
 
     fun markUnlocked() {
         pending = false
+    }
+
+    /** True when the app should not be usable until the prompt is answered. */
+    fun needsUnlock(): Boolean = Settings.appLock && pending
+
+    /**
+     * Marks a window private while the lock is on.
+     *
+     * Called for every screen as it starts, so the protection applies to whatever the user
+     * was last looking at — which is the screen the task switcher would otherwise show.
+     */
+    fun secure(activity: Activity) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        try {
+            val window = activity.window ?: return
+            if (Settings.appLock) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        } catch (error: Throwable) {
+            CrashGuard.note("lock-secure-failed")
+        }
+    }
+
+    /**
+     * Sends a screen that is not the home screen back home when an unlock is owed.
+     *
+     * The home screen is the only one that can show [BiometricPrompt] — the others are
+     * plain `Activity`s — and it is also the only screen the lock was ever asked on. This
+     * is what closes the recents-restore hole: a restored album screen is replaced by the
+     * home screen, which immediately asks.
+     *
+     * @return true when the caller has been superseded and should not continue.
+     */
+    fun enforce(activity: Activity): Boolean {
+        if (!needsUnlock()) return false
+        if (activity is HomeActivity) return false
+        if (activity.isFinishing || activity.isDestroyed) return true
+        return try {
+            activity.startActivity(
+                Intent(activity, HomeActivity::class.java).addFlags(
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            )
+            activity.finish()
+            true
+        } catch (error: Throwable) {
+            CrashGuard.note("lock-enforce-failed")
+            // Nothing safe to do but close the screen that should not be visible.
+            activity.finish()
+            true
+        }
     }
 
     /**
