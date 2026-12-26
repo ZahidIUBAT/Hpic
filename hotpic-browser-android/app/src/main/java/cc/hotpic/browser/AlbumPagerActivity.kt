@@ -286,63 +286,82 @@ class AlbumPagerActivity : Activity() {
             .setMessage(text)
             .setPositiveButton(R.string.close, null)
             .setNeutralButton("Copy") { _, _ -> copy(text) }
-            .setNegativeButton("Open page") { _, _ -> openBrowser(card.url) }
+            .setNegativeButton("Diagnose") { _, _ -> diagnose(card.url) }
             .show()
     }
 
+    /**
+     * The album's own menu.
+     *
+     * Kept short on purpose: a menu of twelve rows is a menu nobody reads. The two
+     * diagnostics ("diagnose" and the media probe) still exist, but they live in the
+     * details dialog where a broken album is already being looked at.
+     */
     private fun showMenu() {
         val card = feed.getOrNull(current) ?: return
-        val options = arrayOf(
-            if (Bookmarks.has(card.url)) "Remove bookmark" else "Bookmark this album",
-            "Download this album…",
-            "Copy album link",
-            "Open album page in browser",
-            "Save the cover",
-            "Reload album",
-            "Album details",
-            "Diagnose this album",
-            "Why did media fail? (probe)",
-            "Tags",
-            if (Offline.isSaved(card.url)) "Remove the offline copy" else "Save for offline",
-            "Remove offline copy and un-favourite"
+        val holder = adapter.holderAt(current)
+        val actions = ArrayList<Pair<String, () -> Unit>>(8)
+        actions.add(
+            (if (Bookmarks.has(card.url)) "Remove bookmark" else "Bookmark this album") to { toggleBookmark() }
         )
-        AlertDialog.Builder(this, R.style.HotPicDialog)
-            .setTitle(card.title)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> toggleBookmark()
-                    1 -> adapter.holderAt(current)?.startDownload(FILTER_ALL)
-                    2 -> copy(card.url)
-                    3 -> openBrowser(card.url)
-                    4 -> saveCover(card)
-                    5 -> {
-                        val holder = adapter.holderAt(current)
-                        holder?.reload()
-                    }
-                    6 -> showDetails(card)
-                    7 -> diagnose(card.url)
-                    8 -> probeMedia()
-                    9 -> showTags()
-                    10 -> {
-                        if (Offline.isSaved(card.url)) {
-                            Offline.remove(card.url)
-                            toast("Offline copy removed")
-                            updateHeader(current)
-                        } else {
-                            Offline.enqueue(this, card.url, card.title)
-                            toast("Saving this album for offline use…")
-                        }
-                    }
-                    11 -> {
-                        Offline.remove(card.url)
-                        Bookmarks.remove(card.url)
-                        paintBookmark(card)
-                        updateHeader(current)
-                        toast("Offline copy removed and bookmark dropped")
-                    }
+        actions.add("Download this album…" to { holder?.startDownload(FILTER_ALL) })
+        actions.add(
+            (if (Offline.isSaved(card.url)) "Remove the offline copy" else "Save for offline") to {
+                if (Offline.isSaved(card.url)) {
+                    Offline.remove(card.url)
+                    toast("Offline copy removed")
+                    updateHeader(current)
+                } else {
+                    Offline.enqueue(this, card.url, card.title)
+                    toast("Saving this album for offline use…")
                 }
             }
+        )
+        val author = holder?.author() ?: Repository.cached(card.url)?.author
+        if (author != null) actions.add("Uploader: ${author.name}" to { showUploader() })
+        actions.add("Tags" to { showTags() })
+        actions.add("Album details" to { showDetails(card) })
+        actions.add("Copy album link" to { copy(card.url) })
+        actions.add("Reload album" to { holder?.reload() })
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(card.title)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+                actions.getOrNull(which)?.second?.invoke()
+            }
+            .setNegativeButton(R.string.close, null)
             .show()
+    }
+
+    /**
+     * Who uploaded this album, and the way to their other albums.
+     *
+     * The byline is read from the album page as it is fetched (see
+     * [AlbumFetcher.authorOf]); a profile is a list page like any other, so it opens in the
+     * home grid rather than in a WebView.
+     */
+    private fun showUploader() {
+        val card = feed.getOrNull(current) ?: return
+        val holder = adapter.holderAt(current)
+        val author = holder?.author() ?: Repository.cached(card.url)?.author
+        if (author == null) {
+            toast("This album doesn't name its uploader")
+            return
+        }
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(author.name)
+            .setMessage("Uploaded this album.\n\n" + author.url)
+            .setPositiveButton("View profile") { _, _ -> openProfile(author.url) }
+            .setNeutralButton("Copy link") { _, _ -> copy(author.url) }
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    private fun openProfile(url: String) {
+        startActivity(
+            Intent(this, HomeActivity::class.java)
+                .putExtra(HomeActivity.EXTRA_SECTION, url)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        )
     }
 
     /** Every tag the app has seen, as a list that opens in the album grid. */
@@ -364,31 +383,6 @@ class AlbumPagerActivity : Activity() {
             }
             .setNegativeButton("Close", null)
             .show()
-    }
-
-    /** Tests the pictures and clips on screen against the network, and prints the answers. */
-    private fun probeMedia() {
-        val card = feed.getOrNull(current) ?: return
-        val holder = adapter.holderAt(current)
-        toast("Probing media…")
-        MediaProbe.report(card.url, holder?.itemsForProbe().orEmpty()) { report ->
-            runOnUiThread {
-                AlertDialog.Builder(this, R.style.HotPicDialog)
-                    .setTitle("Media probe")
-                    .setMessage(report.trim())
-                    .setPositiveButton("Close", null)
-                    .setNeutralButton("Copy") { _, _ -> copy(report) }
-                    .show()
-            }
-        }
-    }
-
-    private fun saveCover(card: AlbumCard) {
-        val cover = card.cover ?: run {
-            toast("This album has no cover")
-            return
-        }
-        DownloadFlow.start(this, "${card.title} cover", card.url, listOf(MediaItem(url = cover, kind = KIND_IMAGE)))
     }
 
     private fun copy(text: String) {
@@ -511,6 +505,8 @@ class AlbumPagerActivity : Activity() {
         private var filter = FILTER_ALL
         private var requested = false
         private var token = 0
+        /** How many times an empty answer has been retried without the user asking. */
+        private var autoRetries = 0
 
         /** Guards the "nothing arrived" retry so it never fires on a page that is gone. */
         private val clock = android.os.Handler(android.os.Looper.getMainLooper())
@@ -535,6 +531,8 @@ class AlbumPagerActivity : Activity() {
                 override fun onScroll(view: android.widget.AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) = Unit
             })
             btnRetry.setOnClickListener { reload() }
+            // The byline is on the subtitle; tapping it is the "touch to show uploader".
+            subtitle.setOnClickListener { showUploader() }
             btnFull.setOnClickListener { startDownload(FILTER_ALL) }
             btnPhotos.setOnClickListener { startDownload(FILTER_PHOTOS) }
             btnVideos.setOnClickListener { startDownload(FILTER_VIDEOS) }
@@ -545,6 +543,7 @@ class AlbumPagerActivity : Activity() {
             val sameAlbum = card?.url == entry.url
             card = entry
             requested = false
+            autoRetries = 0
             token++
             filter = prefs().getInt(KEY_FILTER, FILTER_ALL)
             if (!sameAlbum) gridAdapter.data = emptyList()
@@ -568,6 +567,7 @@ class AlbumPagerActivity : Activity() {
             val entry = card ?: return
             payload = null
             requested = false
+            autoRetries = 0
             token++
             showLoading(entry)
             load(entry)
@@ -576,7 +576,12 @@ class AlbumPagerActivity : Activity() {
         /** The background item-page reader changed something for this album. */
         fun onAlbumUpdated(url: String) {
             val entry = card ?: return
-            if (entry.url != url && payload?.pageUrl != url) return
+            // The repository may name an album with a trailing slash or without it; the
+            // raw comparison dropped exactly those updates, leaving the page empty.
+            val asked = Offline.canonical(url)
+            val mine = Offline.canonical(entry.url)
+            val page = payload?.pageUrl?.let { Offline.canonical(it) }
+            if (asked != mine && asked != page) return
             val fresh = Repository.cached(entry.url) ?: return
             val changed = fresh.items != payload?.items
             payload = fresh
@@ -625,13 +630,21 @@ class AlbumPagerActivity : Activity() {
                 requested = false
                 disarmWatchdog()
                 if (loaded == null || loaded.items.isEmpty()) {
-                    statePanel.visibility = View.VISIBLE
-                    pageProgress.visibility = View.GONE
-                    btnRetry.visibility = View.VISIBLE
-                    message.text = getString(R.string.album_failed) + "\nTap the text for details."
-                    message.setOnClickListener { diagnose(entry.url) }
-                    newChipsEnabled(true)
+                    // Ask again by ourselves. "Open the album, then reload it" was the
+                    // report, and the reload was doing nothing the first open could not:
+                    // a re-read of the page. Doing it here removes the second tap.
+                    if (autoRetries < MAX_AUTO_RETRIES) {
+                        retryQuietly(entry)
+                    } else {
+                        statePanel.visibility = View.VISIBLE
+                        pageProgress.visibility = View.GONE
+                        btnRetry.visibility = View.VISIBLE
+                        message.text = getString(R.string.album_failed) + "\nTap the text for details."
+                        message.setOnClickListener { diagnose(entry.url) }
+                        newChipsEnabled(true)
+                    }
                 } else {
+                    autoRetries = 0
                     apply(loaded)
                 }
             }
@@ -656,6 +669,46 @@ class AlbumPagerActivity : Activity() {
             clock.postDelayed(runnable, 12_000L)
         }
 
+        /**
+         * Re-reads an album that came back empty, without waiting to be asked.
+         *
+         * Goes through [Repository.refreshAlbumNow], which ignores both the memory copy and
+         * the disk copy — retrying through the same cache that just failed is what made the
+         * manual reload look like the fix.
+         */
+        private fun retryQuietly(entry: AlbumCard) {
+            autoRetries++
+            statePanel.visibility = View.VISIBLE
+            pageProgress.visibility = View.VISIBLE
+            btnRetry.visibility = View.GONE
+            message.text = "Reading the album again (${autoRetries + 1})…"
+            newChipsEnabled(false)
+            CrashGuard.note("album-auto-retry")
+            clock.postDelayed({
+                if (card?.url != entry.url) return@postDelayed
+                Thread {
+                    val fresh = try {
+                        Repository.refreshAlbumNow(entry.url)
+                    } catch (error: Throwable) {
+                        null
+                    }
+                    clock.post {
+                        if (card?.url != entry.url) return@post
+                        if (fresh != null && fresh.items.isNotEmpty()) {
+                            autoRetries = 0
+                            apply(fresh)
+                        } else if (autoRetries < MAX_AUTO_RETRIES) {
+                            retryQuietly(entry)
+                        } else {
+                            payload = null
+                            requested = false
+                            load(entry)
+                        }
+                    }
+                }.start()
+            }, 800L)
+        }
+
         private fun disarmWatchdog() {
             watchdog?.let { clock.removeCallbacks(it) }
             watchdog = null
@@ -669,16 +722,21 @@ class AlbumPagerActivity : Activity() {
             newChipsEnabled(true)
         }
 
+        /** The uploader this page's album names, when the page named one. */
+        fun author(): Author? = payload?.author ?: Repository.cached(card?.url)?.author
+
         private fun updateSubtitle() {
             val entry = card ?: return
             val total = payload?.items?.size ?: 0
             val progress = Repository.loadProgress(entry.url)
-            subtitle.text = when {
+            val base = when {
                 progress != null && progress.second > 0 ->
                     getString(R.string.resolving_files, progress.first, progress.second)
                 total > 0 -> getString(R.string.count_items, total)
                 else -> "Album ${bindingAdapterPosition + 1}"
             }
+            val by = author()?.name
+            subtitle.text = if (by != null) "$base · by $by" else base
         }
 
         private fun applyFilter() {
@@ -771,13 +829,11 @@ class AlbumPagerActivity : Activity() {
                 toast(if (mode == FILTER_VIDEOS) getString(R.string.empty_filter) else "This album is empty")
                 return
             }
+            // Whatever is not read yet is resolved by the downloader itself, so there is
+            // no reason to refuse the tap and ask the user to come back later.
             val ready = selected.count { !it.provisional && Trust.isMediaUrl(it.url) }
-            if (ready == 0) {
-                toast("This album is still being read — try again in a moment")
-                return
-            }
             if (ready < selected.size) {
-                toast("$ready of ${selected.size} files are ready; the rest are still being read")
+                toast("Saving ${selected.size} files — ${selected.size - ready} still being read")
             }
             val label = when (mode) {
                 FILTER_PHOTOS -> "photos"
@@ -843,5 +899,7 @@ class AlbumPagerActivity : Activity() {
         private const val FILTER_PHOTOS = 1
         private const val FILTER_VIDEOS = 2
         private const val KEY_FILTER = "album_filter"
+        /** Automatic re-reads of an album that answered with nothing. */
+        private const val MAX_AUTO_RETRIES = 2
     }
 }

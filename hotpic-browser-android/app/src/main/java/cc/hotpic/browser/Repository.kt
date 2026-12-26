@@ -1352,12 +1352,16 @@ object Repository {
             return
         }
         val cached = albums[url]
-        if (cached != null) {
+        // An entry with no items is not an answer. It used to be served as one (an album
+        // whose page read had failed earlier), so the screen sat on an empty grid and only
+        // "reload" — which re-reads the page — brought the album back.
+        if (cached != null && cached.items.isNotEmpty()) {
             prefetchNeighbours(url)
             callback(cached)
             startResolving(url, cached)
             return
         }
+        if (cached != null) albums.remove(url)
         val queue = waiting[url]
         if (queue != null) {
             queue.add(callback)
@@ -1539,6 +1543,7 @@ object Repository {
             items.addAll(fetched.media)
         }
         return AlbumPayload(
+            author = fetched.author,
             title = fetched.title.ifBlank { "HotPic album" },
             pageUrl = url,
             items = items,

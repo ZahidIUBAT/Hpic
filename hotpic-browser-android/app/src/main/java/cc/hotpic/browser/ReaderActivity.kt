@@ -95,6 +95,12 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private var cacheDisabled = false
     /** True while a clip is being fetched for another app. */
     private var savingClip = false
+    /** True while the player is reading the copy on the phone rather than the site. */
+    private var playingLocal = false
+    /** A saved file that failed once is not tried again for this page. */
+    private var localRefused = false
+    /** Set once the item page has been re-read because its saved file was unusable. */
+    private var resolvedAfterDrop = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -121,6 +127,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         counterView = findViewById(R.id.readerCounter)
 
         titleView.text = AlbumBus.readerTitle.ifBlank { "HotPic album" }
+        // Touch the album name to see who uploaded it, and to reach their profile.
+        titleView.setOnClickListener { showUploader() }
         MediaCache.beginUse()
         buildPlayer()
 
@@ -294,12 +302,29 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 renderedFirstFrame = true
                 VideoLog.firstFrame()
                 handler.removeCallbacks(frameWatchdog)
+                handler.removeCallbacks(stallWatchdog)
                 hideIssue()
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 updateLoading()
                 handler.removeCallbacks(frameWatchdog)
+                handler.removeCallbacks(stallWatchdog)
+                if (playingLocal) {
+                    // The file on the phone is the problem, not the network.
+                    playingLocal = false
+                    localRefused = true
+                    val item = items.getOrNull(index)
+                    val bad = if (item == null) null else {
+                        Offline.localFor(item.url) ?: Offline.localFor(item.page)
+                    }
+                    if (bad != null) Offline.markBroken(bad)
+                    if (item != null) {
+                        VideoLog.failure("saved file failed to play — reading it from the site")
+                        startPlayback(item)
+                        return
+                    }
+                }
                 if (!cacheDisabled && error.cause?.javaClass?.name?.contains("Cache", true) == true) {
                     // Retrying over the network alone is better than no playback at all.
                     cacheDisabled = true
@@ -461,6 +486,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     }
 
     private fun prepare(item: MediaItem) {
+        localRefused = false
+        resolvedAfterDrop = false
         triedAlternate = false
         triedNoReferer = false
         triedGallery = false
@@ -483,8 +510,30 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         // An album kept offline plays from the phone; no CDN, no referer, no network.
         // The file is looked up by its address and by the item page it belongs to, so an
         // item that was never resolved still finds its own file.
-        val kept = Offline.localFor(item.url) ?: Offline.localFor(item.page)
+        var kept = if (localRefused) null else Offline.localFor(item.url) ?: Offline.localFor(item.page)
+        if (kept != null && item.isVideo && !MediaSniff.isPlayableVideo(kept)) {
+            // The file on the phone is a poster, not a clip: some item pages answer with
+            // the preview image, and that image was what got saved. Playing it shows the
+            // picture with a 0:00 duration and no error at all. Throw it away, mark the
+            // album for repair, and read the real file from the site instead.
+            VideoLog.failure("saved file is not a video (${kept.name}) — dropped")
+            Offline.markBroken(kept)
+            kept = null
+            // The tile may still be unresolved, in which case its address is the poster
+            // too. Reading the item page again is the only way to reach the real clip.
+            if (!resolvedAfterDrop && item.provisional && item.page != null) {
+                resolvedAfterDrop = true
+                loading.visibility = View.VISIBLE
+                val at = index
+                resolveItem(item) { ready ->
+                    if (index != at) return@resolveItem
+                    startPlayback(ready)
+                }
+                return
+            }
+        }
         if (kept != null) {
+            playingLocal = true
             loading.visibility = View.VISIBLE
             renderedFirstFrame = false
             sawVideoTrack = false
@@ -496,8 +545,10 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             built.prepare()
             built.playWhenReady = true
             armWatchdog()
+            armStallWatchdog()
             return
         }
+        playingLocal = false
         // A "video" whose address ends in .jpg/.webp is a page's preview image, not a
         // clip: handing it to the player only produces a decoder error that reads like a
         // broken file. Say what actually happened instead.
@@ -533,6 +584,60 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         built.prepare()
         built.playWhenReady = true
         armWatchdog()
+        armStallWatchdog()
+    }
+
+    /**
+     * Catches the clip that never starts at all.
+     *
+     * A picture handed to the player — a saved poster, or an item page that answered with
+     * one — reaches READY with no duration and no position, so nothing here is buffering
+     * and nothing is slow: it is already over. The frame watchdog cannot see this, because
+     * it only judges a clip that is actually playing. Six seconds of that is long enough.
+     */
+    private fun armStallWatchdog() {
+        handler.removeCallbacks(stallWatchdog)
+        handler.postDelayed(stallWatchdog, 6000L)
+    }
+
+    private val stallWatchdog: Runnable = Runnable {
+        val built = player ?: return@Runnable
+        if (!isVideoAt(index)) return@Runnable
+        if (renderedFirstFrame || sawVideoTrack) return@Runnable
+        if (built.playbackState == Player.STATE_BUFFERING) {
+            handler.postDelayed(stallWatchdog, 3000L)
+            return
+        }
+        if (built.playbackState != Player.STATE_READY && built.playbackState != Player.STATE_IDLE) {
+            return@Runnable
+        }
+        if (built.currentPosition > 400) return@Runnable
+        handler.removeCallbacks(frameWatchdog)
+        val item = items.getOrNull(index) ?: return@Runnable
+        VideoLog.failure("stalled: state ${built.playbackState}, duration ${built.duration}")
+        if (playingLocal) {
+            // The copy on the phone is what failed; the site may still have the clip.
+            playingLocal = false
+            localRefused = true
+            val bad = Offline.localFor(item.url) ?: Offline.localFor(item.page)
+            if (bad != null) Offline.markBroken(bad)
+            VideoLog.failure("local file stalled — reading it from the site")
+            startPlayback(item)
+            return@Runnable
+        }
+        if (!triedGallery) {
+            val own = Repository.galleryFileAt(AlbumBus.readerPageUrl, index)
+            if (own != null && own != item.url) {
+                triedGallery = true
+                VideoLog.failure("stalled — trying the album's own file")
+                startPlayback(item.copy(url = own, provisional = false))
+                return@Runnable
+            }
+        }
+        showIssue(
+            "This clip's address came back as a picture, so there is nothing to play.\n" +
+                "Re-save the album, or open the page in the site view."
+        )
     }
 
     // ---------------------------------------------------------- picture check
@@ -603,6 +708,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private fun retryVideo() {
         hideIssue()
         softwareRetried = false
+        localRefused = false
         // "Try again" is a fresh start: the whole ladder runs again.
         triedAlternate = false
         triedNoReferer = false
@@ -704,6 +810,31 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             if (neighbour.isVideo) continue
             Thumbs.prefetch(neighbour.url, referer)
         }
+    }
+
+    private fun showUploader() {
+        val author = Repository.cached(AlbumBus.readerPageUrl)?.author
+        if (author == null) {
+            toast("This album doesn't name its uploader")
+            return
+        }
+        AlertDialog.Builder(this, R.style.HotPicDialog)
+            .setTitle(author.name)
+            .setMessage("Uploaded this album.\n\n" + author.url)
+            .setPositiveButton("View profile") { _, _ ->
+                startActivity(
+                    Intent(this, HomeActivity::class.java)
+                        .putExtra(HomeActivity.EXTRA_SECTION, author.url)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                )
+            }
+            .setNeutralButton("Copy link") { _, _ ->
+                val clipboard = getSystemService(ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(ClipData.newPlainText("HotPic", author.url))
+                toast("Copied")
+            }
+            .setNegativeButton(R.string.close, null)
+            .show()
     }
 
     private fun togglePlay() {

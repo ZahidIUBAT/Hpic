@@ -224,6 +224,48 @@ object Offline {
 
     fun isLocal(url: String?): Boolean = localFor(url) != null
 
+    /**
+     * Forgets a saved file that turned out to be unusable, and reopens its album for repair.
+     *
+     * The case this exists for: an item page answered with the clip's poster, so the poster
+     * was what got saved under that position. Handing a picture to the player shows the
+     * picture, `0:00 / 0:00` and no error at all. The file is deleted, the index entry goes
+     * with it, and the album is marked incomplete so the next sync or launch re-reads that
+     * file from the network.
+     */
+    fun markBroken(file: File?) {
+        if (file == null) return
+        val parent = file.parentFile?.name
+        try {
+            file.delete()
+        } catch (error: Throwable) {
+            CrashGuard.note("offline-broken-delete-failed")
+        }
+        synchronized(lock) {
+            val list = load()
+            val kept = ArrayList<OfflineAlbum>(list.size)
+            var changed = false
+            for (album in list) {
+                if (album.dir != parent) {
+                    kept.add(album)
+                    continue
+                }
+                val rest = album.items.filter { it.name != file.name }
+                if (rest.size == album.items.size) {
+                    kept.add(album)
+                    continue
+                }
+                changed = true
+                // Nothing left at all: the album entry goes too, so it can be saved again.
+                if (rest.isEmpty()) continue
+                kept.add(album.copy(items = rest, complete = false))
+            }
+            if (!changed) return
+            pendingWrites = 0
+            store(kept)
+        }
+    }
+
     /** Starts (or restarts) an album entry. Existing files are kept and skipped. */
     fun begin(albumUrl: String, title: String, pageUrl: String): File? {
         val dir = dirFor(albumUrl) ?: return null

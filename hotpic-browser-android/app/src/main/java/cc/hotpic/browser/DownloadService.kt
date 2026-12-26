@@ -557,6 +557,11 @@ class DownloadService : Service() {
                 if (errors.isNotEmpty()) failure = errors.first()
             }
             if (failure != null) return failure
+            // A video's bytes must be a video: an item page that answered with the poster
+            // would otherwise be saved as a clip that plays as a still picture.
+            if (item.kind == KIND_VIDEO && MediaSniff.isPicture(temp)) {
+                return "the site sent a picture instead of the video"
+            }
             target = createTarget(item, folder, name)
             var ok = false
             try {
@@ -688,6 +693,9 @@ class DownloadService : Service() {
                 }
                 if (written == 0L) failure = "empty file"
             }
+            if (failure == null && item.kind == KIND_VIDEO && looksLikePicture(target)) {
+                failure = "the site sent a picture instead of the video"
+            }
             if (failure == null) ok = true
         } catch (error: Exception) {
             failure = error.message ?: "Download failed"
@@ -706,6 +714,18 @@ class DownloadService : Service() {
             }
         }
         return if (ok) null else failure
+    }
+
+    /** Reads the first bytes of a just-written file, to catch a picture saved as video. */
+    private fun looksLikePicture(target: Uri?): Boolean {
+        if (target == null) return false
+        return try {
+            val head = ByteArray(16)
+            val read = contentResolver.openInputStream(target)?.use { it.read(head) } ?: return false
+            MediaSniff.isPictureBytes(head, read)
+        } catch (error: Throwable) {
+            false
+        }
     }
 
     private fun uniqueName(item: MediaItem, folder: String): String {
