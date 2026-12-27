@@ -1,3 +1,39 @@
+# 1.34.0 — favourites sync checks every file
+
+## The gap
+
+"Sync favourites" re-read the album page and compared the *list*. An album whose files were
+all present, whose count had not changed, was declared healthy — while one clip inside it
+was a saved poster, or truncated, or missing entirely. That is exactly the case the user
+reports as "some saved videos don't play", and no album-level check can see it.
+
+## What it does now
+
+Per bookmarked album, after the page is re-read:
+
+1. **Every file the album should have is checked on its own** — `Offline.audit` looks up
+   the file, compares its length with the size the index recorded (a file that lost a
+   fifth of its bytes is a dropped download), and sniffs its first bytes with `MediaSniff`:
+   a clip must be a clip, a picture must be a picture.
+2. Anything missing or damaged is **deleted** (`Offline.markBroken`) so the re-save fetches
+   that file again, and the album is queued for `OfflineService`.
+3. The bookmark card, the offline index and the album's own list stay in step, as before.
+
+An album that was never saved is not audited: its files are not missing, they were never
+there.
+
+## Progress
+
+The dialog now has a **determinate bar** — the albums are known before the run starts, so
+the run has a real length — and two counters:
+
+* `3 of 12 albums` (bar position);
+* `54 files checked · 2 missing or damaged`.
+
+The status line says which album is being read (`Reading: …`) or which is being examined
+(`Checking files: …`). The summary at the end adds files checked and files being fetched
+again, next to albums changed and offline copies updating.
+
 # 1.33.0 — pagination everywhere, and search that pages
 
 ## One source of truth for "more"
