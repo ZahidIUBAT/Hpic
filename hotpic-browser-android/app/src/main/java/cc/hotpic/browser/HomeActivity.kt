@@ -554,12 +554,20 @@ class HomeActivity : FragmentActivity() {
                         .append(if (result.files == 1) "" else "s").append(" checked")
                 }
                 if (result.badFiles > 0) {
-                    summary.append("\n").append(result.badFiles).append(" missing or damaged")
-                        .append(" — being fetched again")
+                    summary.append("\n").append(result.badFiles).append(" file")
+                        .append(if (result.badFiles == 1) "" else "s").append(" to fetch again")
+                    val parts = ArrayList<String>(2)
+                    if (result.missingFiles > 0) parts.add("${result.missingFiles} not on the phone")
+                    if (result.damagedFiles > 0) parts.add("${result.damagedFiles} unusable")
+                    if (parts.isNotEmpty()) summary.append(" (").append(parts.joinToString(", ")).append(")")
                 }
                 if (result.queued > 0) summary.append("\n").append(result.queued)
                     .append(" offline cop").append(if (result.queued == 1) "y" else "ies")
                     .append(" updating")
+                if (result.badFiles > 0 && result.queued == 0) {
+                    summary.append("\n\nOffline favourites are off, so nothing is being ")
+                        .append("downloaded. Turn them on in Settings to keep these albums.")
+                }
                 if (result.failed.isNotEmpty()) {
                     summary.append("\n").append(result.failed.size).append(" could not be read:")
                     for (name in result.failed.take(4)) summary.append("\n· ").append(name)

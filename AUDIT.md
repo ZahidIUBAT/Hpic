@@ -1,3 +1,48 @@
+# 1.35.0 — search stopped typing into upload forms; sync numbers that mean something
+
+## The search box
+
+`SiteEngine.search` reused whatever page the engine last had, then filled **the first text
+input on it**. On the upload form that input is "Album title", so a search typed the query
+into somebody's album title and submitted the upload. Two fixes, both needed:
+
+* the search script now only accepts a **recognised search box** — `input[type=search]`,
+  `name=q|s|query|keyword|k`, `placeholder`/`aria-label` containing "search", a form whose
+  action mentions search, `[role=search]`, `.search`, `#search`, or a header/nav text input
+  — and refuses any field inside a form that has a file input, a textarea, a multipart
+  enctype or an upload/create/edit/save action, and any field whose own name, id, class or
+  label mentions title, description, caption, comment, email, password or username;
+* a page whose path is an edit form (`upload`, `create`, `edit`, `new`, `settings`,
+  `account`, `profile`, `login`, `register`, `signup`, `submit`) is never reused: the
+  engine goes to the front page first. The page checks the same thing in JS, so a stale
+  navigation cannot slip through, and the app falls back to URL candidates instead of
+  typing.
+
+The bare "first form on the page" fallback is gone; when no proper search box exists the
+script answers `none`/`skip` and nothing is typed anywhere.
+
+## "55 changed / 1232 files missing"
+
+Both numbers came from the same mistake: comparing things that are not the same thing.
+
+* **55 changed**: the cached copy holds *resolved* file addresses while a fresh read holds
+  *item pages*, so the two lists never matched and every album was reported as changed. The
+  comparison now uses the item page (or the address when there is no page): an album that
+  did not change reports no change.
+* **1232 missing**: the audit looked up each item by its address — which, for an unresolved
+  item, is its **thumbnail**, and the thumbnail has a saved *cover* under it. It was
+  checking covers, and calling a clip healthy because its poster was on disk. For a
+  provisional item the **item page** is now asked first, because the index maps the page to
+  the media file. Files are counted as they are: **not on the phone**, or **on the phone but
+  unusable** (the second is what gets deleted and re-fetched).
+* Sync no longer resolves every item page of every album (`refreshAlbumNow(url, resolve =
+  false)`): fifty albums meant a thousand page reads nobody was looking at. The album
+  resolves its own pages when it is opened.
+
+The summary says what happened: files checked, files to fetch again (split into "not on the
+phone" and "unusable"), copies updating — and, if offline favourites are off, that nothing
+is being downloaded and where to turn it on.
+
 # 1.34.0 — favourites sync checks every file
 
 ## The gap

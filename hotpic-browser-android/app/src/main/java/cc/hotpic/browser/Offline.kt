@@ -408,14 +408,26 @@ object Offline {
         var missing = 0
         var damaged = 0
         for (item in items) {
-            val file = localFor(item.url) ?: localFor(item.page)
+            // An unresolved tile is addressed by its thumbnail, and the thumbnail has a
+            // saved *cover* under it. Looking that up first would check the cover and call
+            // the clip healthy, so the item page — which the index maps to the media file
+            // — is asked first whenever the item is still provisional.
+            val file = if (item.provisional && item.page != null) {
+                localFor(item.page) ?: localFor(item.url)
+            } else {
+                localFor(item.url) ?: localFor(item.page)
+            }
             if (file == null) {
                 missing++
                 continue
             }
             var good = file.length() >= MIN_FILE_BYTES
             if (good) {
-                val want = declared[key(item.url)] ?: item.page?.let { declared[key(it)] }
+                val want = if (item.provisional && item.page != null) {
+                    declared[key(item.page)] ?: declared[key(item.url)]
+                } else {
+                    declared[key(item.url)] ?: item.page?.let { declared[key(it)] }
+                }
                 // A file that lost a fifth of its bytes is a dropped download, not a file.
                 if (want != null && want > MIN_FILE_BYTES && file.length() * 5 < want * 4) good = false
             }

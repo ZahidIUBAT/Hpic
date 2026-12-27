@@ -1738,7 +1738,7 @@ object Repository {
      *
      * @return the album as the site now describes it, or null when it could not be read.
      */
-    fun refreshAlbumNow(url: String?): AlbumPayload? {
+    fun refreshAlbumNow(url: String?, resolve: Boolean = true): AlbumPayload? {
         if (url == null || !Trust.isSiteUrl(url)) return null
         val referer = feedUrl
         val fetched = try {
@@ -1763,7 +1763,10 @@ object Repository {
                 progress.remove(url)
                 cacheWrite(payload)
                 notifyAlbum(url)
-                startResolving(url, payload)
+                // A favourite sync re-reads fifty albums; resolving every item page of
+                // every one of them is a thousand requests nobody is looking at. The
+                // album resolves its own pages when it is opened.
+                if (resolve) startResolving(url, payload)
             } catch (error: Throwable) {
                 CrashGuard.note("favourite-refresh-apply-failed")
             } finally {

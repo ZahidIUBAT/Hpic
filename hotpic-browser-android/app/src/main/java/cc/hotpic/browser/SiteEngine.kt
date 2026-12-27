@@ -286,9 +286,10 @@ class SiteEngine(val webView: WebView) {
             return
         }
         // The search box lives in the site's header, so use the page that is already
-        // loaded: no navigation, no guessed route, and the form is the real one.
+        // loaded — but only if that page can be a search page at all. An upload form
+        // was being reused here, and the query landed in its "Album title" field.
         val current = loadedUrl
-        if (current != null && active == null) {
+        if (current != null && active == null && !EDIT_PAGE.containsMatchIn(current)) {
             val job = Job(current, 0, PRIORITY_HIGH, callback, trimmed)
             active = job
             scrollsLeft = 0
@@ -318,6 +319,9 @@ class SiteEngine(val webView: WebView) {
             webView.evaluateJavascript(SEARCH_SCRIPT.replace("__QUERY__", literal)) { result ->
                 if (active !== job) return@evaluateJavascript
                 val outcome = result?.trim()?.trim('"').orEmpty()
+                if (outcome == "skip") {
+                    CrashGuard.note("search-form-skipped")
+                }
                 if (outcome != "submit" && outcome != "navigate") {
                     // No search box on that page: read what is already there instead
                     // of waiting for a navigation that will never come.
@@ -641,6 +645,14 @@ class SiteEngine(val webView: WebView) {
     companion object {
         const val PRIORITY_HIGH = 1
         const val PRIORITY_LOW = 0
+        /**
+         * Pages that are forms, not lists: filling a "search" box there means typing into
+         * somebody's album title. The page itself checks this too; this is the backstop.
+         */
+        private val EDIT_PAGE = Regex(
+            "/(?:upload|create|edit|new|settings|account|profile|login|register|signup|submit)(?:/|$)",
+            RegexOption.IGNORE_CASE
+        )
         private const val SETTLE_MS = 420L
         private const val SCROLL_MS = 300L
         private const val TIMEOUT_MS = 22000L
@@ -664,53 +676,72 @@ class SiteEngine(val webView: WebView) {
         private val SEARCH_SCRIPT = """
             (function(q){
               try {
-                var inputs = Array.prototype.slice.call(
-                  document.querySelectorAll('input[type=search], input[type=text], input[name]'));
-                var input = null;
-                for (var i = 0; i < inputs.length; i++) {
-                  var el = inputs[i];
+                var path = (location.pathname || '').toLowerCase();
+                // An edit or upload form is never a search page. Typing here once put a
+                // search query into an album's title field and submitted the upload.
+                var blocked = ['upload', 'create', 'edit', 'settings', 'account', 'profile',
+                               'login', 'register', 'signup', 'submit'];
+                for (var b = 0; b < blocked.length; b++) {
+                  if (path.indexOf(blocked[b]) >= 0) return 'skip';
+                }
+                function usable(el) {
+                  if (!el) return false;
                   var type = (el.type || 'text').toLowerCase();
-                  if (type === 'hidden' || type === 'checkbox' || type === 'radio' || type === 'submit') continue;
-                  input = el;
-                  if (el.form) break;
-                }
-                if (input) {
-                  try { input.focus(); } catch (e) {}
-                  input.value = q;
-                  try { input.dispatchEvent(new Event('input', {bubbles: true})); } catch (e) {}
-                  try { input.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {}
-                  var form = input.form;
+                  if (type !== 'text' && type !== 'search' && type !== '') return false;
+                  if (el.disabled || el.readOnly) return false;
+                  var form = el.form || el.closest('form');
                   if (form) {
-                    try { if (form.requestSubmit) { form.requestSubmit(); return 'submit'; } } catch (e) {}
-                    try { form.submit(); return 'submit'; } catch (e) {}
+                    var action = (form.getAttribute('action') || '').toLowerCase();
+                    if (action.indexOf('upload') >= 0 || action.indexOf('create') >= 0 ||
+                        action.indexOf('edit') >= 0 || action.indexOf('save') >= 0 ||
+                        action.indexOf('post') >= 0 || action.indexOf('delete') >= 0) return false;
+                    if (form.querySelector('input[type=file]') || form.querySelector('textarea')) return false;
+                    var enctype = (form.getAttribute('enctype') || '').toLowerCase();
+                    if (enctype.indexOf('multipart') >= 0) return false;
                   }
-                  var keys = ['keydown', 'keypress', 'keyup'];
-                  for (var k = 0; k < keys.length; k++) {
-                    try {
-                      input.dispatchEvent(new KeyboardEvent(keys[k], {
-                        key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
-                      }));
-                    } catch (e) {}
-                  }
-                  var scope = input.closest('form, header, nav, .search, [class*=search]') || document.body;
-                  var button = scope.querySelector('button[type=submit], button.search, [class*=search] button, button');
-                  if (button) { try { button.click(); } catch (e) {} return 'navigate'; }
-                  var ms = input.getAttribute('data-action') || input.getAttribute('data-url');
-                  if (ms) { location.href = ms + encodeURIComponent(q); return 'navigate'; }
-                  if (location.search.indexOf('q=') < 0) {
-                    var base = location.href.split('?')[0].replace(/\/$/, '');
-                    location.href = base + '?q=' + encodeURIComponent(q);
-                    return 'navigate';
-                  }
-                  return 'none';
+                  var hints = [el.name, el.id, el.className, el.getAttribute('placeholder'),
+                               el.getAttribute('aria-label'), el.getAttribute('title')]
+                             .join(' ').toLowerCase();
+                  // Fields that are plainly about content, not about finding it.
+                  if (/(title|description|caption|comment|email|password|passwd|username|login)/.test(hints)) return false;
+                  return true;
                 }
-                var forms = document.querySelectorAll('form');
-                for (var j = 0; j < forms.length; j++) {
-                  var cand = forms[j].querySelector('input[type=search], input[type=text], input[name]');
-                  if (cand && (cand.type || 'text').toLowerCase() !== 'hidden') {
-                    try { cand.value = q; forms[j].submit(); return 'submit'; } catch (e) {}
+                var selectors = [
+                  'input[type=search]',
+                  'input[name=q]', 'input[name=s]', 'input[name=query]', 'input[name=keyword]', 'input[name=k]',
+                  'input[placeholder*="search" i]', 'input[aria-label*="search" i]',
+                  '[role=search] input[type=text]', 'form[action*="search"] input[type=text]',
+                  '.search input[type=text]', '#search input[type=text]', 'input.search[type=text]',
+                  'header input[type=text]', 'nav input[type=text]'
+                ];
+                var input = null;
+                for (var i = 0; i < selectors.length && !input; i++) {
+                  var list = document.querySelectorAll(selectors[i]);
+                  for (var j = 0; j < list.length; j++) {
+                    if (usable(list[j])) { input = list[j]; break; }
                   }
                 }
+                if (!input) return 'none';
+                try { input.focus(); } catch (e) {}
+                input.value = q;
+                try { input.dispatchEvent(new Event('input', {bubbles: true})); } catch (e) {}
+                try { input.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {}
+                var form = input.form;
+                if (form) {
+                  try { if (form.requestSubmit) { form.requestSubmit(); return 'submit'; } } catch (e) {}
+                  try { form.submit(); return 'submit'; } catch (e) {}
+                }
+                var keys = ['keydown', 'keypress', 'keyup'];
+                for (var k = 0; k < keys.length; k++) {
+                  try {
+                    input.dispatchEvent(new KeyboardEvent(keys[k], {
+                      key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
+                    }));
+                  } catch (e) {}
+                }
+                var scope = input.closest('form, header, nav, .search, [class*=search]') || document.body;
+                var button = scope.querySelector('button[type=submit], button.search, [class*=search] button, button');
+                if (button) { try { button.click(); } catch (e) {} return 'navigate'; }
                 return 'none';
               } catch (e) { return 'error'; }
             })(__QUERY__)
