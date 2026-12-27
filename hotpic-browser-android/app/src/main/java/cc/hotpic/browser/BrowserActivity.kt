@@ -35,13 +35,20 @@ class BrowserActivity : Activity() {
     private lateinit var address: EditText
     private lateinit var progress: ProgressBar
 
+    /**
+     * The ad guard, read from the APK once.
+     *
+     * It used to be read on the main thread in onPageStarted, i.e. on every page load.
+     */
+    private val guardScript: String by lazy { readAsset("hotpic-guard.js") }
+
     /** The site's one search script, shared with the hidden engine. */
-    private val searchScript: String by lazy {
-        try {
-            assets.open("hotpic-search.js").bufferedReader().use { it.readText() }
-        } catch (error: Exception) {
-            ""
-        }
+    private val searchScript: String by lazy { readAsset("hotpic-search.js") }
+
+    private fun readAsset(name: String): String = try {
+        assets.open(name).bufferedReader().use { it.readText() }
+    } catch (error: Exception) {
+        ""
     }
 
     /** Set when this view was opened to run a search on the site itself. */
@@ -57,6 +64,14 @@ class BrowserActivity : Activity() {
         progress = findViewById(R.id.progress)
 
         configure()
+        // The two scripts live in the APK: read them once, off the main thread, instead of
+        // opening an asset on the UI thread at every page start.
+        Thread {
+            runCatching {
+                guardScript.length
+                searchScript.length
+            }
+        }.start()
 
         findViewById<ImageView>(R.id.btnBack).setOnClickListener { goBack() }
         findViewById<ImageView>(R.id.btnReload).setOnClickListener { web.reload() }
@@ -131,7 +146,14 @@ class BrowserActivity : Activity() {
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return true
-                if (!request.isForMainFrame) return true
+                if (!request.isForMainFrame) {
+                    // Cancelling every sub-frame also cancelled the site's own player and
+                    // embeds. A frame that stays on HotPic is kept; anything off-site is an
+                    // ad frame and never loads.
+                    if (Trust.isSiteUrl(url)) return false
+                    AdBlocker.recordBlock(Trust.parse(url)?.host)
+                    return true
+                }
                 if (!Trust.isSiteUrl(url)) {
                     // Never leave HotPic inside this view: those are the tab-grabbing ads.
                     AdBlocker.recordPopup()
@@ -247,7 +269,8 @@ class BrowserActivity : Activity() {
     private fun injectGuard(view: WebView?) {
         if (view == null) return
         try {
-            val script = assets.open("hotpic-guard.js").bufferedReader().use { it.readText() }
+            val script = guardScript
+            if (script.isEmpty()) return
             view.evaluateJavascript(script, null)
         } catch (error: Exception) {
             // Guard is a nicety; the WebViewClient already blocks most of it.

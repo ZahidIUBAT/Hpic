@@ -1,3 +1,119 @@
+# 1.38.0 — an outside review, checked finding by finding
+
+A static review of this source arrived as a report: 5 critical, 5 high, 10 medium, 10 low.
+The reviewer had a truncated copy — `CrashGuard.kt` cut off, and `Repository.kt`,
+`HomeActivity.kt`, `ReaderActivity.kt`, `HotPicApp.kt` and the rest of the big files absent —
+and said so. So every finding was opened against the tree before a line changed. Nine were
+real, one was the app's deliberate design, and the rest were already handled or depended on
+code the reviewer never saw. What follows is what the code actually did.
+
+## The one that was a crash (C4)
+
+`AlbumPagerActivity.onCreate` calls `finish(); return` when the feed is empty. `finish()`
+does not end the lifecycle — `onStart` still runs, and `onStart` registers the download
+receiver and calls `onReceive` directly, which touches `adapter`. `onResume` had the
+`::adapter.isInitialized` guard; `onStart` did not. A cold start with nothing to show (or a
+deep link that outran the feed) therefore died with
+`UninitializedPropertyAccessException`. Both the receiver and `onStart` are guarded now.
+
+## The menu that acted on the wrong album (C5)
+
+`PageAdapter.holders` is keyed by bind position. `onViewRecycled` removed entries by
+identity (a 1.37.0 fix), but a holder can be **rebound at a new position without being
+recycled** — the old position kept pointing at it. `holderAt(current)` then answered with a
+page showing a different album, and "Download this album…" saved whatever that page had.
+A bind now clears every other entry for that holder, `holderFor(url)` matches by the album
+the page is actually bound to, and the menu asks for a holder that shows *this* card.
+
+## The album cache that never hit (C3)
+
+`AlbumCache.read` keyed on the address asked for; `write` keyed on the address served. The
+site answers `hotpic.cc/album/x` with `www.hotpic.cc/album/x/`, so exactly the albums that
+went through a redirect were stored under one key and looked up under another. Keys are the
+album's path now (scheme, host, query, fragment and trailing slash removed), and the
+"is this really this album" guard compares paths too — it compared full strings, which
+rejected `www.` before the key ever mattered. The instant first paint now happens for
+redirected albums as well.
+
+## The version that could be "1" (C2)
+
+`versionCode` fell back to `1` and `versionName` to `1.0.0` when the `-P` flags were absent.
+Releases passed them, so no shipped APK was wrong — but a fork, a local build, or a CI step
+that forgot a flag produced an APK that cannot install over any earlier release ("App not
+installed", with no explanation) and that reported the wrong version in every crash report.
+`app/build.gradle.kts` now reads `BUILD_VERSION.txt` (name on line 1, code on line 2) as the
+default, and a missing or malformed file fails configuration instead of quietly inventing a
+version.
+
+## The small ones that were real
+
+* **Uploader lost to a query string (H3).** `PROFILE_PATH` is anchored at the end of the
+  address, so `/u/alice?tab=albums` and `/u/alice#uploads` never matched, and the byline —
+  and the uploader row — disappeared on those albums. Query and fragment are stripped
+  before matching and storing.
+* **"Removed from bookmarks" for an album never saved (H4).** `Bookmarks.toggle` returned
+  `false` for "removed" *and* for "not a HotPic address", so the caller reported a removal
+  that never happened and also deleted the offline copy. It returns `null` for refused now.
+* **"Album 0" while swiping (M2).** `bindingAdapterPosition` is `NO_POSITION` during a
+  recycle, and `-1 + 1` was printed. It reads "Album" in that window.
+* **Retry timers on recycled pages (M3).** A page swiped away mid-load still had its 12 s
+  watchdog armed, which re-fetched an album nobody was looking at. Recycle disarms it.
+* **The pager's 25 s watchdog outlived the screen (M8).** `onDestroy` drops every callback.
+* **An empty filter while the album was still loading (H5).** The chip handler could reach
+  `applyFilter` before any payload existed, which hid the spinner and said "nothing matches".
+  Waiting is drawn as waiting now. The chips also reflect what the album actually holds:
+  "Videos" is disabled on a photo album instead of offering a filter that can only be empty,
+  and a remembered filter with nothing to show falls back to All rather than a dead screen.
+* **Logos collected as album pictures (M9).** The JSON-LD regex accepted a bare `"url"`,
+  which is any address in the block. Only `contentUrl`/`contentURL` are the file; a bare
+  `url` on a branding path (`og-image`, `logo`, `avatar`, `banner`, `icon`, `sprite`) is
+  skipped. Truncation at the 1,500-link / 400-media caps is now noted in the crash report
+  instead of silently cutting an album short.
+* **`titleOf` cut names in half (L10).** It split on every `" - "` and `" | "`, so
+  "Tokyo - Night" became "Tokyo". Only the site's own suffix is removed now.
+* **A blank item title (L7).** `?:` does not catch `""`; a blank title now falls back to
+  "Video"/"Photo".
+* **Menu items that did nothing (L6).** With no holder bound, "Download this album…" and
+  "Reload album" were listed and silently no-ops. They say "This page is still loading".
+* **Ad-host matching was O(list) per request (M1).** `shouldInterceptRequest` scans every
+  subresource of every page; the block list is now walked by domain label (a.b.c → b.c → c)
+  with a hash lookup at each step, instead of ~200 string comparisons each time.
+* **Every iframe was cancelled (M6).** `shouldOverrideUrlLoading` returned `true` for all
+  sub-frames, which also killed the site's own player and embeds. Same-site frames load;
+  off-site ones are still blocked and counted.
+* **A 32-bit item id (M4).** `setHasStableIds(true)` was fed `String.hashCode()`; a
+  collision animates two albums as one row. 64-bit hash now.
+* **A racy stage file (L2).** `CrashGuard.note` compared and wrote outside a lock, so the
+  report could name a stage the app had already left. One lock, compare-and-write.
+* **Assets read on the main thread per page (M5).** `hotpic-guard.js` was opened and parsed
+  on every `onPageStarted`; both scripts are read once, warmed off the main thread.
+* **A retry that outlived its bind (M10).** `retryQuietly` captures the bind token and drops
+  its answer if the page has moved on since.
+
+## What the review got right about the design
+
+* **The committed signing key (C1).** Deliberate, and unchanged: builds are sideloaded, and
+  every release must have the same certificate or it will not install as an update. The
+  password being in the repository is the price of that, and it is a real one — anyone with
+  the keystore can sign an APK that installs over this app. Rotating the key would break
+  updates for every existing install, so the fix is a distribution decision (a new package
+  with a new key), not a code change. It is written down here rather than quietly ignored.
+
+## Findings that did not survive the check
+
+* **H1 — "the lock is only enforced on the home screen."** `HotPicApp` registers
+  `ActivityLifecycleCallbacks` that call `AppLock.noteVisible/secure/enforce` for *every*
+  activity; `HotPicApp.kt` was not in the text the reviewer had. The recents-restore hole
+  the finding describes was closed in 1.24.0.
+* **H2 — "the visible counter can drift".** Partly fair: it was an `int`. It is a set of
+  activity instances now, so a doubled start or a missing stop cannot move it out of step.
+* **M7 — "the blocker's counters are not persisted".** There is no toggle to persist;
+  the counters are per-run by design, because the shield dialog is about *this* session.
+* **L1, L4, L5, L8, L9** — noted, not changed: `overridePendingTransition` still works on
+  target 34; the clip downloader is the fallback path behind the player; the API 29- lock
+  question needs a PIN pad the app deliberately does not own; and `AlbumBus.feed` has one
+  writer. They are on the list, not on the floor.
+
 # 1.37.0 — a deep pass: what the phone feels, made measurable
 
 "Run each action, test UI and smoothness, then fix what you find" needs something that can

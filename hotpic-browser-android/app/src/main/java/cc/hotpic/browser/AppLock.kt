@@ -35,26 +35,36 @@ import androidx.fragment.app.FragmentActivity
  */
 object AppLock {
 
-    /** How many of this app's screens are visible right now. */
-    private var visible = 0
+    /**
+     * The screens of this app that are visible right now, by identity.
+     *
+     * This was a plain counter, which assumed every start was answered by exactly one stop.
+     * One missing stop left it stuck above zero and the lock silently stopped arming; one
+     * extra stop zeroed it while the app was still on screen and locked the user out
+     * mid-task. A set cannot drift: a start is an idempotent add, a stop an idempotent
+     * remove.
+     */
+    private val visible = HashSet<Activity>()
 
     /** When true the app must ask before it may be used again. */
+    @Volatile
     private var pending = false
 
     /** Set the first time the app is created so a cold start also asks. */
     private var initialised = false
 
-    fun noteVisible() {
-        visible++
+    fun noteVisible(activity: Activity?) {
+        if (activity != null) synchronized(visible) { visible.add(activity) }
         if (!initialised) {
             initialised = true
             if (Settings.appLock) pending = true
         }
     }
 
-    fun noteHidden() {
-        visible = (visible - 1).coerceAtLeast(0)
-        if (visible == 0 && Settings.appLock) pending = true
+    fun noteHidden(activity: Activity?) {
+        if (activity != null) synchronized(visible) { visible.remove(activity) }
+        val anyVisible = synchronized(visible) { visible.isNotEmpty() }
+        if (!anyVisible && Settings.appLock) pending = true
     }
 
     /**

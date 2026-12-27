@@ -55,8 +55,14 @@ class AlbumCardAdapter(
         notifyDataSetChanged()
     }
 
-    override fun getItemId(position: Int): Long =
-        items.getOrNull(position)?.url?.hashCode()?.toLong() ?: RecyclerView.NO_ID
+    override fun getItemId(position: Int): Long {
+        val url = items.getOrNull(position)?.url ?: return RecyclerView.NO_ID
+        // 32-bit String.hashCode() collides, and setHasStableIds(true) promises unique ids:
+        // a collision animates two different albums as the same row.
+        var hash = 1125899906842597L
+        for (character in url) hash = 31 * hash + character.code
+        return hash
+    }
 
     fun append(cards: List<AlbumCard>): Int {
         if (cards.isEmpty()) return 0

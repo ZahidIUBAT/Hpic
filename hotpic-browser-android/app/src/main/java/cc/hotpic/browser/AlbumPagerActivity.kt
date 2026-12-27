@@ -65,6 +65,11 @@ class AlbumPagerActivity : Activity() {
     /** Download progress is drawn on the tiles themselves. */
     private val downloadWatcher = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            // onCreate finishes this screen when the feed is empty, but finish() does not
+            // stop the rest of the lifecycle: onStart still runs, and it calls this
+            // receiver directly. Touching `adapter` before it exists crashed the app with
+            // UninitializedPropertyAccessException on any cold start that had no feed.
+            if (!::adapter.isInitialized) return
             val states = DownloadStore.snapshot().associateBy { it.id }
             adapter.onDownloadsChanged(states)
         }
@@ -142,6 +147,9 @@ class AlbumPagerActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        // Nothing to show: onCreate already asked to finish. Registering the download
+        // receiver would only touch an adapter that does not exist.
+        if (isFinishing || !::adapter.isInitialized) return
         val filter = IntentFilter().apply {
             addAction(DownloadStore.ACTION_CHANGED)
             addAction(DownloadStore.ACTION_FINISHED)
@@ -166,6 +174,9 @@ class AlbumPagerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        // The "loading more" watchdog ran 25 s after the screen was gone, holding the
+        // activity and calling updateHeader on detached views.
+        handler.removeCallbacksAndMessages(null)
         Repository.removeAlbumListener(albumUpdated)
         Repository.detach(findViewById(R.id.engineHost))
         super.onDestroy()
@@ -237,6 +248,12 @@ class AlbumPagerActivity : Activity() {
     private fun toggleBookmark() {
         val card = feed.getOrNull(current) ?: return
         val saved = Bookmarks.toggle(card)
+        if (saved == null) {
+            // Not a HotPic album address: saying "removed" for this was a lie, and it also
+            // deleted the offline copy of an album that was never bookmarked.
+            toast("That is not a HotPic album address")
+            return
+        }
         paintBookmark(card)
         if (saved) {
             // A favourite that is not with you offline is only half a favourite.
@@ -326,12 +343,12 @@ class AlbumPagerActivity : Activity() {
      */
     private fun showMenu() {
         val card = feed.getOrNull(current) ?: return
-        val holder = adapter.holderAt(current)
+        val holder = adapter.holderAt(current) ?: adapter.holderFor(card.url)
         val actions = ArrayList<Pair<String, () -> Unit>>(8)
         actions.add(
             (if (Bookmarks.has(card.url)) "Remove bookmark" else "Bookmark this album") to { toggleBookmark() }
         )
-        actions.add("Download this album…" to { holder?.startDownload(FILTER_ALL) })
+        actions.add("Download this album…" to { withHolder(holder) { it.startDownload(FILTER_ALL) } })
         actions.add(
             (if (Offline.isSaved(card.url)) "Remove the offline copy" else "Save for offline") to {
                 if (Offline.isSaved(card.url)) {
@@ -349,7 +366,7 @@ class AlbumPagerActivity : Activity() {
         actions.add("Tags" to { showTags() })
         actions.add("Album details" to { showDetails(card) })
         actions.add("Copy album link" to { copy(card.url) })
-        actions.add("Reload album" to { holder?.reload() })
+        actions.add("Reload album" to { withHolder(holder) { it.reload() } })
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setTitle(card.title)
             .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
@@ -357,6 +374,21 @@ class AlbumPagerActivity : Activity() {
             }
             .setNegativeButton(R.string.close, null)
             .show()
+    }
+
+    /**
+     * Runs an action that needs the page itself.
+     *
+     * These used to be `holder?.…` with no else branch: when the page was not bound (still
+     * loading, or recycled during a fast swipe) the menu item was listed and did nothing at
+     * all when tapped.
+     */
+    private fun withHolder(holder: PageHolder?, action: (PageHolder) -> Unit) {
+        if (holder == null) {
+            toast("This page is still loading")
+            return
+        }
+        action(holder)
     }
 
     /**
@@ -368,7 +400,7 @@ class AlbumPagerActivity : Activity() {
      */
     private fun showUploader() {
         val card = feed.getOrNull(current) ?: return
-        val holder = adapter.holderAt(current)
+        val holder = adapter.holderAt(current) ?: adapter.holderFor(card.url)
         val author = holder?.author() ?: Repository.cached(card.url)?.author
         if (author == null) {
             toast("This album doesn't name its uploader")
@@ -484,6 +516,11 @@ class AlbumPagerActivity : Activity() {
         override fun getItemCount(): Int = feed.size
 
         override fun onBindViewHolder(holder: PageHolder, position: Int) {
+            // A holder can be rebound at another position without being recycled first, and
+            // the old position -> holder entry then outlived its bind. holderAt() answered
+            // for a page that was showing a different album, so the menu's download/reload
+            // acted on the wrong one.
+            holders.entries.removeAll { it.value === holder && it.key != position }
             holders[position] = holder
             holder.bind(feed[position], position)
         }
@@ -500,9 +537,16 @@ class AlbumPagerActivity : Activity() {
             // past, which is what made a long browsing session heavy. Remove by identity.
             val stale = holders.entries.filter { it.value === holder }.map { it.key }
             for (key in stale) holders.remove(key)
+            // A recycled page must stop retrying: its 12 s watchdog used to fire on a page
+            // nobody was looking at and re-fetch the album.
+            holder.onRecycled()
         }
 
         fun holderAt(position: Int): PageHolder? = holders[position]
+
+        /** The page showing [url], if that page is still bound and on screen. */
+        fun holderFor(url: String): PageHolder? =
+            holders.values.firstOrNull { it.boundUrl() == url }
 
         fun onDownloadsChanged(states: Map<String, DownloadStore.Entry>) {
             for (holder in holders.values) {
@@ -711,6 +755,9 @@ class AlbumPagerActivity : Activity() {
          */
         private fun retryQuietly(entry: AlbumCard) {
             autoRetries++
+            // A retry belongs to the bind that scheduled it: if the page moved on, its
+            // answer must not be applied over whatever the page shows now.
+            val minted = token
             statePanel.visibility = View.VISIBLE
             pageProgress.visibility = View.VISIBLE
             btnRetry.visibility = View.GONE
@@ -718,7 +765,7 @@ class AlbumPagerActivity : Activity() {
             newChipsEnabled(false)
             CrashGuard.note("album-auto-retry")
             clock.postDelayed({
-                if (card?.url != entry.url) return@postDelayed
+                if (card?.url != entry.url || minted != token) return@postDelayed
                 Thread {
                     val fresh = try {
                         Repository.refreshAlbumNow(entry.url)
@@ -726,7 +773,7 @@ class AlbumPagerActivity : Activity() {
                         null
                     }
                     clock.post {
-                        if (card?.url != entry.url) return@post
+                        if (card?.url != entry.url || minted != token) return@post
                         if (fresh != null && fresh.items.isNotEmpty()) {
                             autoRetries = 0
                             apply(fresh)
@@ -753,7 +800,7 @@ class AlbumPagerActivity : Activity() {
             hideState()
             updateSubtitle()
             applyFilter()
-            newChipsEnabled(true)
+            syncChips()
             if (wasEmpty && gridAdapter.count > 0) {
                 // First pictures for this page: fade them in rather than snapping from a
                 // spinner to a full grid, which is the "flicker while swapping" report.
@@ -761,6 +808,16 @@ class AlbumPagerActivity : Activity() {
                 grid.alpha = 0f
                 grid.animate().alpha(1f).setDuration(180L).start()
             }
+        }
+
+        /** The album this page is bound to, for identity checks against the feed. */
+        fun boundUrl(): String? = card?.url
+
+        /** Stops the retry timers of a page that has been recycled. */
+        fun onRecycled() {
+            disarmWatchdog()
+            requested = false
+            card = null
         }
 
         /** The uploader this page's album names, when the page named one. */
@@ -774,11 +831,17 @@ class AlbumPagerActivity : Activity() {
                 progress != null && progress.second > 0 ->
                     getString(R.string.resolving_files, progress.first, progress.second)
                 total > 0 -> getString(R.string.count_items, total)
-                else -> "Album ${bindingAdapterPosition + 1}"
+                else -> {
+                    // NO_POSITION (-1) during a recycle made this read "Album 0".
+                    val position = bindingAdapterPosition
+                    if (position == RecyclerView.NO_POSITION) "Album" else "Album ${position + 1}"
+                }
             }
             val by = author()?.name
             subtitle.text = if (by != null) "$base · by $by" else base
         }
+
+        private fun visiblePayload(): AlbumPayload? = Repository.cached(card?.url) ?: payload
 
         private fun applyFilter() {
             val items = visibleItems()
@@ -787,7 +850,24 @@ class AlbumPagerActivity : Activity() {
             // Rebind only what changed: a full refresh here cancelled every thumbnail
             // request in flight, which is what made scrolling feel unresponsive.
             gridAdapter.update(items)
-            if (items.isEmpty()) {
+            val loaded = visiblePayload()
+            if (items.isEmpty() && loaded == null) {
+                // Nothing has arrived yet: waiting is not the same as "this filter is empty",
+                // and claiming otherwise hid the spinner and made the page look dead.
+                statePanel.visibility = View.VISIBLE
+                pageProgress.visibility = View.VISIBLE
+                message.text = getString(R.string.loading_album)
+            } else if (items.isEmpty() && filter != FILTER_ALL && loaded?.items?.isNotEmpty() == true) {
+                // The remembered filter has nothing to show on this album (photos on a video
+                // album). Show everything instead of a screen that looks broken.
+                filter = FILTER_ALL
+                prefs().edit().putInt(KEY_FILTER, FILTER_ALL).apply()
+                for (index in 0 until chips.childCount) {
+                    chips.getChildAt(index).isSelected = index == FILTER_ALL
+                }
+                applyFilter()
+                return
+            } else if (items.isEmpty()) {
                 statePanel.visibility = View.VISIBLE
                 pageProgress.visibility = View.GONE
                 message.text = getString(R.string.empty_filter)
@@ -833,6 +913,23 @@ class AlbumPagerActivity : Activity() {
                     else -> true
                 }
                 chips.addView(chip)
+            }
+        }
+
+        /**
+         * Enables only the filters this album can answer.
+         *
+         * `newChipsEnabled(true)` after a load turned the Videos chip on for photo albums,
+         * where tapping it can only ever produce "nothing matches".
+         */
+        private fun syncChips() {
+            val items = payload?.items.orEmpty()
+            for (index in 0 until chips.childCount) {
+                chips.getChildAt(index).isEnabled = when (index) {
+                    FILTER_PHOTOS -> items.any { !it.isVideo }
+                    FILTER_VIDEOS -> items.any { it.isVideo }
+                    else -> true
+                }
             }
         }
 
@@ -915,7 +1012,7 @@ class AlbumPagerActivity : Activity() {
                 "Open item page"
             )
             AlertDialog.Builder(this@AlbumPagerActivity, R.style.HotPicDialog)
-                .setTitle(item.title ?: if (item.isVideo) "Video" else "Photo")
+                .setTitle((item.title?.takeIf { it.isNotBlank() }) ?: if (item.isVideo) "Video" else "Photo")
                 .setItems(options) { _, which ->
                     when (which) {
                         0 -> openReader(items, index, albumTitle(), albumUrl())

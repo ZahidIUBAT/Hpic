@@ -40,9 +40,16 @@ object Bookmarks {
         load().any { canonicalUrl(it.url) == wanted }
     }
 
-    /** @return true when the album is now saved, false when it was removed. */
-    fun toggle(card: AlbumCard): Boolean {
-        if (!Trust.isSiteUrl(card.url)) return false
+    /**
+     * @return true when the album is now saved, false when it was removed, null when the
+     *     address was refused (not a HotPic album), so the caller can say what happened.
+     *
+     * The old signature used `false` for both "removed" and "refused", and the album screen
+     * reported "Removed from bookmarks" for an address it had never saved - and removed the
+     * offline copy of an album it had never stored.
+     */
+    fun toggle(card: AlbumCard): Boolean? {
+        if (!Trust.isSiteUrl(card.url)) return null
         synchronized(lock) {
             val list = load()
             val wanted = canonicalUrl(card.url)
