@@ -1302,7 +1302,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 if (boundUrl != item.url) return@resolveItem
                 val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
                 Thumbs.load(photo, ready.url, Trust.originalVariant(ready.url), referer, 0) { bitmap ->
-                    if (boundUrl != item.url) return@Thumbs
+                    if (boundUrl != item.url) return@load
                     // The spinner used to be cleared only when a picture arrived, so a
                     // failed load left it turning over a black page for as long as the
                     // page stayed open - a picture that "fails" and never says so.

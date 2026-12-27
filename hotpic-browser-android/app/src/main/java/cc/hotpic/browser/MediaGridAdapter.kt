@@ -153,12 +153,12 @@ class MediaGridAdapter(
         val item = data.getOrNull(position) ?: return
         val columns = if (grid.numColumns > 0) grid.numColumns else 3
         val available = grid.width - grid.paddingLeft - grid.paddingRight
-        val cell = if (available > 0) available / columns else 110
+        val cellSize = if (available > 0) available / columns else 110
         val params = view.layoutParams
-        if (params == null || params.height != cell) {
+        if (params == null || params.height != cellSize) {
             // Assigning this on every bind asks the grid to lay out again, which
             // re-binds every cell and cancels the image requests in flight.
-            view.layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cell)
+            view.layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cellSize)
         }
 
         val cell = cellOf(view)
@@ -202,7 +202,7 @@ class MediaGridAdapter(
         }
 
         val image = item.thumbUrl()
-        val side = if (cell > 0) cell else 220
+        val side = if (cellSize > 0) cellSize else 220
         // Pictures fall back to the full file when the thumbnail itself is missing; a
         // video cannot, so it keeps the CDN copy of its poster — and, failing that, a
         // frame grabbed from the clip itself.
