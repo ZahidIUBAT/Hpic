@@ -44,7 +44,8 @@ object MediaProbe {
             text.append("\n== videos the app tried ==\n").append(VideoLog.summary())
 
             text.append("\n== cdn ==\n")
-            text.append("live cdn host: ").append(Trust.liveCdnHost() ?: "none answers").append('\n')
+            Trust.refreshCdnHost()
+            text.append("live cdn host: ").append(Trust.liveCdnHost() ?: "not resolved yet").append('\n')
             text.append("\n== dns ==\n").append(HostResolver.summary())
 
             if (sample.isEmpty()) {

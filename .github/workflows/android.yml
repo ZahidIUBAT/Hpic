@@ -39,7 +39,6 @@ jobs:
   js-tests:
     name: Extractor tests
     runs-on: ubuntu-24.04
-    continue-on-error: true
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -49,11 +48,12 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Install jsdom and run the extractor suite
+      - name: Install jsdom and run the page-script suites
         working-directory: tools/extractor-test
         run: |
           npm install --no-audit --no-fund
           node run.js
+          node search.js
 
   build:
     name: Assemble debug + release

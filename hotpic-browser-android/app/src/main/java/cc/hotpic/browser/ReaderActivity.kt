@@ -107,6 +107,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private var triedHandoff = false
     /** A mime the server stated, used for the next prepare. */
     private var probedMime: String? = null
+    /** How many watchdog rounds a clip has spent buffering without a first frame. */
+    private var bufferingWaits = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -617,6 +619,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun startPlayback(item: MediaItem, startAt: Long = 0L) {
         val built = player ?: return
+        bufferingWaits = 0
         // An album kept offline plays from the phone; no CDN, no referer, no network.
         // The file is looked up by its address and by the item page it belongs to, so an
         // item that was never resolved still finds its own file.
@@ -729,7 +732,19 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         if (!isVideoAt(index)) return@Runnable
         if (renderedFirstFrame || sawVideoTrack) return@Runnable
         if (built.playbackState == Player.STATE_BUFFERING) {
-            handler.postDelayed(stallWatchdog, 3000L)
+            // Buffering is not a failure *yet* - but it used to be rescheduled forever, so
+            // a clip whose bytes never arrive showed a spinner and nothing else, for as
+            // long as the screen stayed open. Six rounds is eighteen seconds: past that,
+            // something is wrong and the ladder runs.
+            bufferingWaits++
+            if (bufferingWaits <= BUFFERING_ROUNDS) {
+                handler.postDelayed(stallWatchdog, 3000L)
+                return@Runnable
+            }
+            bufferingWaits = 0
+            val stuck = items.getOrNull(index) ?: return@Runnable
+            VideoLog.failure("buffering for ${(BUFFERING_ROUNDS + 1) * 3}s, no frame")
+            escalateStalled(stuck)
             return@Runnable
         }
         if (built.playbackState != Player.STATE_READY && built.playbackState != Player.STATE_IDLE) {
@@ -761,6 +776,49 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         showIssue(
             "This clip's address came back as a picture, so there is nothing to play.\n" +
                 "Re-save the album, or open the page in the site view."
+        )
+    }
+
+    /**
+     * A clip that will never start: try the other host, then no Referer, then the phone's
+     * own player - instead of waiting for a timeout that never fires.
+     */
+    private fun escalateStalled(item: MediaItem) {
+        if (!triedAlternate) {
+            val alternate = Trust.cdnVariant(item.url) ?: Trust.originalVariant(item.url)
+            if (alternate != null && alternate != item.url) {
+                triedAlternate = true
+                CrashGuard.note("video-alternate-host")
+                VideoLog.failure("stalled on ${Trust.hostOf(item.url)} - trying ${Trust.hostOf(alternate)}")
+                startPlayback(item.copy(url = alternate))
+                return
+            }
+        }
+        if (!triedNoReferer) {
+            triedNoReferer = true
+            CrashGuard.note("video-no-referer")
+            VideoLog.failure("stalled - retrying without a referer")
+            rebuildPlayerWithoutReferer()
+            startPlayback(item)
+            return
+        }
+        if (!triedProbe) {
+            triedProbe = true
+            probeMimeThenRetry(item)
+            return
+        }
+        if (!triedHandoff) {
+            triedHandoff = true
+            CrashGuard.note("video-handoff-stalled")
+            VideoLog.failure("stalled - handing the clip to the phone's player")
+            handOff(item)
+            return
+        }
+        val host = Trust.hostOf(item.url)
+        showIssue(
+            "This clip never starts downloading" +
+                (if (host != null) " from $host" else "") +
+                ".\nThe file may be gone, or the media host unreachable on this network."
         )
     }
 
@@ -1323,6 +1381,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     }
 
     companion object {
+        /** Watchdog rounds (3 s each) a clip may spend buffering before it is a stall. */
+        private const val BUFFERING_ROUNDS = 6
+
         private const val TYPE_PHOTO = 0
         private const val TYPE_VIDEO = 1
         private val PICTURE_EXTENSION =

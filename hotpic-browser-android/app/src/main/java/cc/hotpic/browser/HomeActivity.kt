@@ -45,6 +45,33 @@ class HomeActivity : FragmentActivity() {
     private var lockAsking = false
     /** True once the current grid has no further pages; reset whenever it changes. */
     private var listEnded = false
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /**
+     * Clears a "loading" flag that never came back.
+     *
+     * Every one of these flags is the lock on the next page: when a callback is lost (a
+     * dropped engine job, a resolver thread that died, an activity that lost the answer to
+     * a rotation) the grid stops growing and nothing on screen says why. Twenty seconds is
+     * long enough for a slow page and short enough that the user's next scroll works.
+     */
+    private val pagingWatchdog = Runnable {
+        if (loadingMore || loadingFeed) {
+            loadingMore = false
+            loadingFeed = false
+            CrashGuard.note("paging-watchdog")
+            toast("That page didn't arrive — scroll again to retry")
+        }
+    }
+
+    private fun armPagingWatchdog() {
+        handler.removeCallbacks(pagingWatchdog)
+        handler.postDelayed(pagingWatchdog, 20000L)
+    }
+
+    private fun disarmPagingWatchdog() {
+        handler.removeCallbacks(pagingWatchdog)
+    }
     private lateinit var feedTitleView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -242,6 +269,10 @@ class HomeActivity : FragmentActivity() {
             adapter.submit(Repository.feed)
             hideStatus()
         }
+        // Favourites saved in the background are picked up here too, not only on the first
+        // create: a star pressed on another screen, or a run the phone interrupted, must
+        // not wait for the next cold start. Offline.resume throttles itself.
+        if (Repository.isReady) Offline.resume(this)
     }
 
     override fun onDestroy() {
@@ -261,12 +292,14 @@ class HomeActivity : FragmentActivity() {
     private fun loadFeed(refresh: Boolean) {
         if (loadingFeed) return
         loadingFeed = true
+        armPagingWatchdog()
         if (refresh) {
             if (adapter.itemCount == 0) showStatus(getString(R.string.loading_feed), retry = false)
         } else {
             loadingMore = true
         }
         Repository.loadFeed(refresh) { ok, message ->
+            disarmPagingWatchdog()
             loadingFeed = false
             loadingMore = false
             this.refresh.isRefreshing = false
@@ -291,7 +324,9 @@ class HomeActivity : FragmentActivity() {
     private fun loadMore() {
         if (loadingMore || loadingFeed || listEnded) return
         loadingMore = true
+        armPagingWatchdog()
         val done: (Boolean, String?) -> Unit = { ok, message ->
+            disarmPagingWatchdog()
             loadingMore = false
             if (ok) {
                 adapter.submit(Repository.feed)
@@ -299,6 +334,10 @@ class HomeActivity : FragmentActivity() {
             } else if (message != null && message.startsWith("No more")) {
                 // Once a list has nothing more, stop asking on every scroll.
                 listEnded = true
+                toast(message)
+            } else if (message != null) {
+                // A page that failed for a reason other than the end of the list keeps
+                // the list open: the next scroll tries again.
                 toast(message)
             }
         }
@@ -1411,7 +1450,8 @@ class HomeActivity : FragmentActivity() {
             append("Video cache: ${Settings.formatBytes(MediaCache.sizeBytes())} of ${Settings.videoCacheMb} MB\n")
             append("Software video decoding: ${Settings.softwareVideo}\n")
             append("\n== cdn ==\n")
-            val liveCdn = Trust.liveCdnHost() ?: "none answers"
+            Trust.refreshCdnHost()
+            val liveCdn = Trust.liveCdnHost() ?: "not resolved yet (probing)"
             append("live cdn host: $liveCdn\n")
             append("\n== dns ==\n")
             append(HostResolver.summary())

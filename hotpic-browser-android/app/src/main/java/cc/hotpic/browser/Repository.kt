@@ -291,6 +291,9 @@ object Repository {
             // Learn the site's search form now, off the main thread, so the first search
             // is one request instead of a sweep of twelve guessed addresses.
             resolver.execute { rememberSearchTemplate() }
+            // Which numbered CDN answers today: asked in the background and remembered, so
+            // no grid, tile or clip ever waits on a DNS lookup to find out.
+            Trust.refreshCdnHost()
         } catch (error: Throwable) {
             engine = null
             initError = "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
@@ -705,7 +708,10 @@ object Repository {
                 val cards = page?.albums.orEmpty()
                 Perf.record("page-" + method, System.currentTimeMillis() - started)
                 if (cards.isEmpty()) {
-                    callback(false, "No more albums.")
+                    // "busy"/"error" are transient: reporting them as the end of the list
+                    // is what made one busy moment stop the grid from ever growing again.
+                    val transient = method == "busy" || method == "error"
+                    callback(false, if (transient) "Couldn't load more right now." else "No more albums.")
                     return@nextPage
                 }
                 val added = merge(cards)
@@ -913,6 +919,9 @@ object Repository {
         searchNext = null
         searchPages = 0
         resolver.execute {
+            // One home-page read now saves a sweep of guessed URLs below. Cheap, cached by
+            // the disk cache, and only until it succeeds.
+            if (searchTemplate == null) rememberSearchTemplate()
             val trace = ArrayList<String>()
             val found = LinkedHashMap<String, AlbumCard>()
             val needle = trimmed.lowercase()
@@ -1020,9 +1029,7 @@ object Repository {
     /** Remembers a search address that the site itself produced (from the site view). */
     fun learnSearchAddress(template: String) {
         if (!Trust.isSiteUrl(template.replace("%s", "x"))) return
-        if (template == searchTemplate) return
-        searchTemplate = template
-        Settings.searchTemplate = template
+        saveTemplate(template)
         lastSearchReport = "learned from the site: $template"
         CrashGuard.note("search-template-learned")
     }
@@ -1051,9 +1058,7 @@ object Repository {
         }
         if (template == working || template == searchTemplate) return
         if (!Trust.isSiteUrl(template.replace("%s", "x"))) return
-        searchTemplate = template
-        Settings.searchTemplate = template
-        CrashGuard.note("search-template")
+        saveTemplate(template)
     }
 
     private fun engineSearch(
@@ -1201,29 +1206,83 @@ object Repository {
         return out.toList()
     }
 
-    /** The site's search form, read once from the front page. */
+    /**
+     * The site's search form, read from the front page.
+     *
+     * It used to read `feedUrl`, which is empty on a fresh install - `Http.get("")` answers
+     * null, the function gave up, and every search after that had to guess twelve URL
+     * shapes because the one address the site actually uses was never learned. It also
+     * took the first `input[name]` in the form, which on a form with a hidden token is not
+     * the query field.
+     *
+     * Retried until it succeeds, and written to Settings so a restart keeps the answer.
+     */
     private fun rememberSearchTemplate() {
         if (searchTemplate != null) return
         val home = try {
-            Http.get(feedUrl, Trust.HOME_URL)?.body
+            Http.get(Trust.HOME_URL, Trust.HOME_URL)?.body
         } catch (error: Throwable) {
             null
-        } ?: return
-        try {
-            val document = Jsoup.parse(home, feedUrl)
-            val form = document.selectFirst("form[action~=(?i)search], form[action~=(?i)find], form#search")
-            if (form != null) {
-                var action = form.absUrl("action")
-                if (action.isEmpty()) action = form.attr("action")
-                val field = form.selectFirst("input[name]")?.attr("name")?.ifBlank { null } ?: "q"
-                if (action.startsWith("http")) {
-                    searchTemplate = if (action.contains("?")) "$action&$field=%s" else "$action?$field=%s"
+        }
+        if (!home.isNullOrBlank()) {
+            try {
+                val document = Jsoup.parse(home, Trust.HOME_URL)
+                val form = document.selectFirst(
+                    "form[role=search], form[action~=(?i)search], form[action~=(?i)find], form#search, .search form"
+                )
+                if (form != null) {
+                    var action = form.absUrl("action")
+                    if (action.isEmpty()) action = form.attr("action")
+                    val field = searchFieldName(form)
+                    if (action.startsWith("http")) {
+                        val template = if (action.contains("?")) "$action&$field=%s" else "$action?$field=%s"
+                        if (Trust.isSiteUrl(template.replace("%s", "x"))) {
+                            saveTemplate(template)
+                            return
+                        }
+                    }
+                }
+                // No form: the site's own navigation may still name its search page.
+                val navSearch = document.selectFirst("a[href~=(?i)/search], a[href~=(?i)/find]")
+                    ?.absUrl("href")
+                if (!navSearch.isNullOrBlank() && Trust.isSiteUrl(navSearch)) {
+                    saveTemplate(navSearch.trimEnd('/') + "?q=%s")
                     return
                 }
+            } catch (error: Throwable) {
+                // Fall back to the fixed candidates; the next call tries again.
             }
-        } catch (error: Throwable) {
-            // Fall back to the fixed candidates.
         }
+        val named = nav["search"]
+        if (named != null && Trust.isSiteUrl(named)) {
+            saveTemplate(named.trimEnd('/') + "?q=%s")
+        }
+    }
+
+    /** The query field of a form: its search input, not its first hidden token. */
+    private fun searchFieldName(form: org.jsoup.nodes.Element): String {
+        val preferred = listOf(
+            "input[type=search][name]", "input[name=q]", "input[name=s]",
+            "input[name=query]", "input[name=keyword]", "input[name=term]", "input[name=search]"
+        )
+        for (selector in preferred) {
+            val name = form.selectFirst(selector)?.attr("name")
+            if (!name.isNullOrBlank()) return name
+        }
+        val text = form.select("input[type=text], input:not([type])").firstOrNull { input ->
+            val name = input.attr("name")
+            val lower = name.lowercase()
+            name.isNotBlank() && !lower.startsWith("_") &&
+                !lower.contains("token") && !lower.contains("csrf")
+        }
+        return text?.attr("name")?.ifBlank { null } ?: "q"
+    }
+
+    private fun saveTemplate(template: String) {
+        if (template == searchTemplate) return
+        searchTemplate = template
+        Settings.searchTemplate = template
+        CrashGuard.note("search-template")
     }
 
     /** Loads an arbitrary site page (a navigation chip, a random album list). */

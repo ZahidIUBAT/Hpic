@@ -27,14 +27,26 @@ object Bookmarks {
 
     fun count(): Int = synchronized(lock) { load().size }
 
-    fun has(url: String): Boolean = synchronized(lock) { load().any { it.url == url } }
+    /**
+     * True when this album is saved.
+     *
+     * Compared the way [Offline] compares albums (`hotpic.cc/album/x` is
+     * `www.hotpic.cc/album/x/`), because the card that reaches this screen comes from a
+     * different page than the one that saved it often enough to matter: the star then
+     * showed "not saved" for an album that was, and pressing it added a duplicate.
+     */
+    fun has(url: String): Boolean = synchronized(lock) {
+        val wanted = canonicalUrl(url)
+        load().any { canonicalUrl(it.url) == wanted }
+    }
 
     /** @return true when the album is now saved, false when it was removed. */
     fun toggle(card: AlbumCard): Boolean {
         if (!Trust.isSiteUrl(card.url)) return false
         synchronized(lock) {
             val list = load()
-            val existing = list.indexOfFirst { it.url == card.url }
+            val wanted = canonicalUrl(card.url)
+            val existing = list.indexOfFirst { canonicalUrl(it.url) == wanted }
             val saved: Boolean
             if (existing >= 0) {
                 list.removeAt(existing)
@@ -84,7 +96,8 @@ object Bookmarks {
     fun update(card: AlbumCard) {
         synchronized(lock) {
             val list = load()
-            val index = list.indexOfFirst { it.url == card.url }
+            val wanted = canonicalUrl(card.url)
+            val index = list.indexOfFirst { canonicalUrl(it.url) == wanted }
             if (index < 0) return
             list[index] = card
             store(list)
@@ -94,7 +107,8 @@ object Bookmarks {
     fun remove(url: String) {
         synchronized(lock) {
             val list = load()
-            if (list.removeAll { it.url == url }) store(list)
+            val wanted = canonicalUrl(url)
+            if (list.removeAll { canonicalUrl(it.url) == wanted }) store(list)
         }
     }
 

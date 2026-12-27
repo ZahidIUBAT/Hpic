@@ -1,3 +1,110 @@
+# 1.36.0 — the five things that were still broken, and a test suite that can fail
+
+The report was short and complete: bookmarks don't auto-save, the video decoder fails,
+thumbs fail, search fails, scrolling stops. None of those turned out to share a cause, so
+each one was followed to a specific line. The one thing they *did* share is that nothing
+in the build could ever catch them - the page-script suite in CI was marked
+`continue-on-error: true`, so it could fail on every run and still ship an APK. That is
+fixed first, because it is the reason the same bugs kept coming back.
+
+## Search: there were two copies of the script
+
+1.35.0 hardened the search script inside `SiteEngine` - and the site view
+(`BrowserActivity`) kept its own inline copy, which still filled "the first visible text
+input on the page". That copy is what the app used whenever the query went through the
+site view, and on the upload form the first text input is **Album title**. So the bug
+survived the release that claimed to fix it.
+
+Both are gone. There is one file now, `assets/hotpic-search.js`, and it scores candidates
+instead of taking the first one: `input[type=search]` 50, a form whose action mentions
+search 40, a search-shaped name/id/placeholder 30, `[role=search]`/header/nav 20, a
+`.search` container 15. Below 25 nothing is typed at all, and every field inside an
+upload/create/edit/settings/account/profile/login page, inside a form with a file input, a
+textarea or a multipart body, or labelled title/description/caption/email/password is
+refused outright.
+
+Two more search defects went with it:
+
+* `rememberSearchTemplate()` read `feedUrl`, which is empty on a fresh install - so the
+  site's real search address was *never* learned, and every search had to guess twelve
+  URL shapes. It reads the home page now, retries until it succeeds, takes the form's
+  search input rather than its first `hidden` token, falls back to the nav's search link,
+  and is written to Settings so a restart keeps it.
+* the visibility test used layout metrics (`offsetWidth`, `offsetParent`). A WebView
+  reports those as 0 until layout, and `position: fixed` has no `offsetParent` at all - so
+  a real header search box was judged invisible. It walks computed styles now, including
+  ancestors, so a field in a collapsed panel is still refused.
+
+## Scrolling: a busy engine was reported as "no more albums"
+
+`SiteEngine.nextPage` answered `busy` the moment another job was active, and
+`Repository.pageWithEngine` turned *any* empty answer into "No more albums." -
+`HomeActivity` then set `listEnded = true` and never asked again. One scroll during
+another page read ended the list permanently. Now:
+
+* `nextPage` waits for the engine (12 rounds of 400 ms) before it gives up;
+* `busy`/`error` are reported as transient ("Couldn't load more right now.") and never
+  end the list;
+* `HomeActivity` arms a 20 s watchdog on every feed/page load that clears a `loadingMore`
+  or `loadingFeed` flag whose callback never came, and says so, so the next scroll works
+  instead of being locked out by a lost callback.
+
+## Thumbs: the CDN choice did a DNS lookup on the UI thread
+
+`Trust.liveCdnHost()` resolved up to six hostnames inline, and it is called from
+`Media.playableUrl()` and `Thumbs.variants()` - both on the main thread while a grid
+binds. On a network where the numbered CDN names do not resolve, every tile bind blocked
+on DNS: the list stuttered, then stalled. Now the choice is read from Settings, refreshed
+by a single background probe, and never blocks; a total tile failure triggers one re-probe
+for the next attempt. `HostResolver.systemOnly` also caches its answers, including
+failures, so a probe is not six fresh lookups.
+
+Tiles addressed by an item *page* (`/i/<id>`) are no longer requested as if they were
+pictures, and no longer latched as permanently failed.
+
+## Video: an endless buffer was never a failure
+
+The stall watchdog rescheduled itself every 3 s for as long as the player said
+`STATE_BUFFERING`. A clip whose bytes never arrive therefore showed a spinner forever and
+never reached any recovery step. Buffering is now allowed 18 s, and then the ladder runs:
+other host, then no Referer, then a MIME probe, then the phone's own player - with an
+explanation if all four fail.
+
+## Bookmarks: one cancelled save disabled auto-save for the session
+
+`OfflineService.request()` de-duplicated against a `known` set that was only cleared when
+a job finished cleanly. A cancelled run, a killed service or a malformed intent left
+albums marked "queued" for the life of the process, and every later star was dropped on
+the floor - silently, because the toast still said "keeping this album on the phone".
+`known` is now cleared when the service is destroyed, a malformed intent no longer stops
+the service under the albums queued behind it, `Bookmarks.has/toggle/update/remove` compare
+canonical album addresses (`www.`, `hotpic3.cc`, trailing slash), and
+`Offline.resume()` runs whenever the app comes back to the front, not only on cold start.
+
+## The guard was hiding the site's own download panel
+
+`hotpic-guard.js` hid `[class*="ad-container"]`, which also matches
+`downlo**ad-container**` - so the site's download panel was hidden by the app's own
+ad filter. All the generic selectors are token-anchored now
+(`[class^="ad-container"], [class*=" ad-container"]`).
+
+## What is actually tested now
+
+`tools/extractor-test` runs the real asset files in jsdom, and the CI job is no longer
+allowed to fail quietly:
+
+* `search.js` - 21 checks against an upload form (query refused, title untouched), the
+  same upload form behind a real header search box (query goes to the header), a
+  `[role=search]` box, an `input[type=search]` with no name, a box with no form, a page
+  with no search box, a search-shaped field inside a form that also uploads a file, a
+  hidden box, and an empty query. Plus 8 checks on the guard: the download panel and
+  album links stay visible while ad containers, `.adsbygoogle`, ad frames and pop-unders
+  are removed.
+* `run.js` - the existing extractor suite (album page, grid, list page), unchanged.
+
+What is still not tested: anything that needs a phone. The engine's WebView behaviour, the
+actual site markup and every question about "does it look right" remain device-only.
+
 # 1.35.0 — search stopped typing into upload forms; sync numbers that mean something
 
 ## The search box

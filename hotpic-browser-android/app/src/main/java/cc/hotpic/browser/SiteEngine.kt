@@ -63,6 +63,16 @@ class SiteEngine(val webView: WebView) {
     private val pageScript: String by lazy { asset("hotpic-page.js") }
     private val guardScript: String by lazy { asset("hotpic-guard.js") }
 
+    /**
+     * The site's own search box, as one shared script (`hotpic-search.js`).
+     *
+     * It used to be an inline copy here *and* another one in the site view, which is how
+     * the upload form kept receiving search queries after one of them was fixed. There is
+     * one file now, and `tools/extractor-test/search.js` runs it against an upload form, a
+     * header search box and a page with no box at all.
+     */
+    private val searchScript: String by lazy { asset("hotpic-search.js") }
+
     private val handler = Handler(Looper.getMainLooper())
     private val high = ArrayDeque<Job>()
     private val low = ArrayDeque<Job>()
@@ -289,7 +299,10 @@ class SiteEngine(val webView: WebView) {
         // loaded — but only if that page can be a search page at all. An upload form
         // was being reused here, and the query landed in its "Album title" field.
         val current = loadedUrl
-        if (current != null && active == null && !EDIT_PAGE.containsMatchIn(current)) {
+        val live = webView.url
+        val formPage = (current != null && EDIT_PAGE.containsMatchIn(current)) ||
+            (live != null && EDIT_PAGE.containsMatchIn(live))
+        if (current != null && active == null && !formPage) {
             val job = Job(current, 0, PRIORITY_HIGH, callback, trimmed)
             active = job
             scrollsLeft = 0
@@ -316,7 +329,8 @@ class SiteEngine(val webView: WebView) {
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, TIMEOUT_MS)
         try {
-            webView.evaluateJavascript(SEARCH_SCRIPT.replace("__QUERY__", literal)) { result ->
+            val script = searchScript + "\n;window.__hotpicSearch(" + literal + ");"
+            webView.evaluateJavascript(script) { result ->
                 if (active !== job) return@evaluateJavascript
                 val outcome = result?.trim()?.trim('"').orEmpty()
                 if (outcome == "skip") {
@@ -344,14 +358,29 @@ class SiteEngine(val webView: WebView) {
      * actually used is reported back, so the app can cache what worked and show it in
      * Diagnostics instead of guessing.
      */
-    fun nextPage(callback: (Page?, String) -> Unit) {
+    fun nextPage(callback: (Page?, String) -> Unit) = nextPage(callback, 0)
+
+    /**
+     * The list's next page.
+     *
+     * A busy engine used to answer "busy" immediately, and the caller reported that as
+     * "No more albums." - so one unlucky scroll while another page was being read ended
+     * the list for good, which is exactly what a grid that stops growing looks like. Now
+     * the request waits for the engine (up to [PAGER_WAITS] short rounds) before it gives
+     * up, and "no more albums" is only ever said about a page that really has no pager.
+     */
+    private fun nextPage(callback: (Page?, String) -> Unit, waits: Int) {
         val current = loadedUrl ?: webView.url
         if (current == null || !Trust.isSiteUrl(current)) {
             callback(null, "none")
             return
         }
         if (active != null) {
-            callback(null, "busy")
+            if (waits >= PAGER_WAITS) {
+                callback(null, "busy")
+                return
+            }
+            handler.postDelayed({ nextPage(callback, waits + 1) }, PAGER_WAIT_MS)
             return
         }
         try {
@@ -654,6 +683,9 @@ class SiteEngine(val webView: WebView) {
             RegexOption.IGNORE_CASE
         )
         private const val SETTLE_MS = 420L
+        /** How long [nextPage] waits for a busy engine: 12 rounds of 400 ms. */
+        private const val PAGER_WAITS = 12
+        private const val PAGER_WAIT_MS = 400L
         private const val SCROLL_MS = 300L
         private const val TIMEOUT_MS = 22000L
         private const val MAX_SCROLLS = 12
@@ -661,91 +693,6 @@ class SiteEngine(val webView: WebView) {
         private const val MAX_ALBUMS = 200
         private const val MAX_PAGES = 400
         private const val MAX_ITEMS = 1500
-
-        /**
-         * Fills the first real search box on the page and submits its form.
-         * Runs inside the page, so it reaches forms the app cannot see.
-         */
-        /**
-         * Types the query into the site's search box and submits it.
-         *
-         * The box is often an `input` with no form and no submit button; in that case
-         * Enter is dispatched on it and the nearest button is clicked. Only when nothing
-         * on the page accepts text does `?q=` get tried, as a last guess.
-         */
-        private val SEARCH_SCRIPT = """
-            (function(q){
-              try {
-                var path = (location.pathname || '').toLowerCase();
-                // An edit or upload form is never a search page. Typing here once put a
-                // search query into an album's title field and submitted the upload.
-                var blocked = ['upload', 'create', 'edit', 'settings', 'account', 'profile',
-                               'login', 'register', 'signup', 'submit'];
-                for (var b = 0; b < blocked.length; b++) {
-                  if (path.indexOf(blocked[b]) >= 0) return 'skip';
-                }
-                function usable(el) {
-                  if (!el) return false;
-                  var type = (el.type || 'text').toLowerCase();
-                  if (type !== 'text' && type !== 'search' && type !== '') return false;
-                  if (el.disabled || el.readOnly) return false;
-                  var form = el.form || el.closest('form');
-                  if (form) {
-                    var action = (form.getAttribute('action') || '').toLowerCase();
-                    if (action.indexOf('upload') >= 0 || action.indexOf('create') >= 0 ||
-                        action.indexOf('edit') >= 0 || action.indexOf('save') >= 0 ||
-                        action.indexOf('post') >= 0 || action.indexOf('delete') >= 0) return false;
-                    if (form.querySelector('input[type=file]') || form.querySelector('textarea')) return false;
-                    var enctype = (form.getAttribute('enctype') || '').toLowerCase();
-                    if (enctype.indexOf('multipart') >= 0) return false;
-                  }
-                  var hints = [el.name, el.id, el.className, el.getAttribute('placeholder'),
-                               el.getAttribute('aria-label'), el.getAttribute('title')]
-                             .join(' ').toLowerCase();
-                  // Fields that are plainly about content, not about finding it.
-                  if (/(title|description|caption|comment|email|password|passwd|username|login)/.test(hints)) return false;
-                  return true;
-                }
-                var selectors = [
-                  'input[type=search]',
-                  'input[name=q]', 'input[name=s]', 'input[name=query]', 'input[name=keyword]', 'input[name=k]',
-                  'input[placeholder*="search" i]', 'input[aria-label*="search" i]',
-                  '[role=search] input[type=text]', 'form[action*="search"] input[type=text]',
-                  '.search input[type=text]', '#search input[type=text]', 'input.search[type=text]',
-                  'header input[type=text]', 'nav input[type=text]'
-                ];
-                var input = null;
-                for (var i = 0; i < selectors.length && !input; i++) {
-                  var list = document.querySelectorAll(selectors[i]);
-                  for (var j = 0; j < list.length; j++) {
-                    if (usable(list[j])) { input = list[j]; break; }
-                  }
-                }
-                if (!input) return 'none';
-                try { input.focus(); } catch (e) {}
-                input.value = q;
-                try { input.dispatchEvent(new Event('input', {bubbles: true})); } catch (e) {}
-                try { input.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {}
-                var form = input.form;
-                if (form) {
-                  try { if (form.requestSubmit) { form.requestSubmit(); return 'submit'; } } catch (e) {}
-                  try { form.submit(); return 'submit'; } catch (e) {}
-                }
-                var keys = ['keydown', 'keypress', 'keyup'];
-                for (var k = 0; k < keys.length; k++) {
-                  try {
-                    input.dispatchEvent(new KeyboardEvent(keys[k], {
-                      key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
-                    }));
-                  } catch (e) {}
-                }
-                var scope = input.closest('form, header, nav, .search, [class*=search]') || document.body;
-                var button = scope.querySelector('button[type=submit], button.search, [class*=search] button, button');
-                if (button) { try { button.click(); } catch (e) {} return 'navigate'; }
-                return 'none';
-              } catch (e) { return 'error'; }
-            })(__QUERY__)
-        """.trimIndent()
 
         /** Plain-text description of the live page's forward controls and size. */
         private val REPORT_SCRIPT = """

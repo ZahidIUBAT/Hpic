@@ -501,8 +501,15 @@ object Offline {
      * Resumes work after a restart: anything favourited but incomplete is queued again.
      * Silently does nothing when offline saving is switched off.
      */
-    fun resume(context: Context) {
+    @Volatile
+    private var lastResume = 0L
+    private const val RESUME_GAP_MS = 60_000L
+
+    fun resume(context: Context, force: Boolean = false) {
         if (!Settings.offlineFavourites) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastResume < RESUME_GAP_MS) return
+        lastResume = now
         // Called from a screen (never from Application.onCreate): a foreground service
         // may only be started while the app is actually in the foreground, and the index
         // read is not worth a frame either.
@@ -510,24 +517,26 @@ object Offline {
         Thread {
             val pending = try {
                 // Unfinished work, plus albums saved by a build that did not record pages
-                // and covers: those play, but their grids cannot draw offline.
-                all().filter { !it.complete || needsRepair(it) }
+                // and covers: those play, but their grids cannot draw offline. Capped like
+                // the list below, so a first launch after an update does not start every
+                // album at once; the next launch continues.
+                all().filter { !it.complete || needsRepair(it) }.take(MAX_RESUME_ALBUMS)
             } catch (error: Throwable) {
                 emptyList()
             }
             for (album in pending) {
                 OfflineService.request(app, album.url, album.title)
             }
-            // A bookmark made before this feature existed has no offline copy: the files
-            // were never fetched. Three per launch is enough to catch up without turning
-            // the first start after an update into a gigabyte of downloading.
+            // A bookmark with no copy at all is the most urgent thing this app can do,
+            // so it goes first; the cap keeps one launch from turning into a gigabyte of
+            // downloading, and the next launch picks up where this one stopped.
             val missing = try {
                 Bookmarks.all()
                     .filter { bookmarked ->
                         val saved = get(bookmarked.url)
                         saved == null || saved.items.isEmpty()
                     }
-                    .take(3)
+                    .take(MAX_RESUME_ALBUMS)
             } catch (error: Throwable) {
                 emptyList()
             }
@@ -545,6 +554,9 @@ object Offline {
     }
 
     fun isBusy(): Boolean = OfflineService.isRunning()
+
+    /** Albums a single launch will queue to catch up on bookmarks that have no copy. */
+    private const val MAX_RESUME_ALBUMS = 8
 
     private fun load(): MutableList<OfflineAlbum> {
         cached?.let { return it }
