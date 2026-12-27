@@ -33,8 +33,26 @@ class MediaGridAdapter(
     var downloads: Map<String, DownloadStore.Entry> = emptyMap()
         set(value) {
             field = value
-            notifyDataSetChanged()
+            // A progress tick every 300 ms must not rebind the grid: that made a running
+            // download look like the album was reloading itself. Only the cells whose
+            // state changed are touched.
+            refreshSaveStates()
         }
+
+    private fun refreshSaveStates() {
+        val first = grid.firstVisiblePosition
+        for (index in 0 until grid.childCount) {
+            val position = first + index
+            val item = items.getOrNull(position) ?: continue
+            val child = grid.getChildAt(index) ?: continue
+            if (child.getTag(R.id.saveBar) != saveStamp(item)) populate(child, position)
+        }
+    }
+
+    private fun saveStamp(item: MediaItem): String {
+        val state = downloads[item.url] ?: return "none"
+        return "${state.state}:${state.progress}:${state.total}"
+    }
 
     private var items: List<MediaItem> = emptyList()
 
@@ -119,6 +137,7 @@ class MediaGridAdapter(
 
         val saveBar = view.findViewById<ProgressBar>(R.id.saveBar)
         val saveLabel = view.findViewById<TextView>(R.id.saveLabel)
+        view.setTag(R.id.saveBar, saveStamp(item))
         val state = downloads[item.url]
         when {
             state == null -> {

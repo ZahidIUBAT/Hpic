@@ -6,8 +6,6 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
-import coil.load
-import coil.request.ImageRequest
 
 /** Home feed: one card per album, cover first. */
 class AlbumCardAdapter(
@@ -90,6 +88,9 @@ class AlbumCardAdapter(
                 count.visibility = View.GONE
             }
             val image = card.cover
+            // One loader for the whole app. Coil was used here alone, which meant a second
+            // bitmap cache, a second thread pool and a different cross-fade from every
+            // other screen — the cover grid visibly settled at a different rhythm.
             Thumbs.load(cover, image, Trust.originalVariant(image), referer())
         }
     }

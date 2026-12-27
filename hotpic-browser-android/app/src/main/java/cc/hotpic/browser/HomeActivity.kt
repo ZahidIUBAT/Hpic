@@ -695,8 +695,17 @@ class HomeActivity : FragmentActivity() {
 
     private fun openNav(label: String, url: String) {
         showingBookmarks = false
-        showStatus("Loading $label…", retry = false)
+        // The old grid stays where it is, dimmed, while the new one is read. Blanking it
+        // first was the flash everyone sees when switching tabs.
+        if (adapter.itemCount > 0) {
+            feedView.animate().cancel()
+            feedView.animate().alpha(0.45f).setDuration(120L).start()
+        } else {
+            showStatus("Loading $label…", retry = false)
+        }
         Repository.loadSection(url) { ok, message, used ->
+            feedView.animate().cancel()
+            feedView.animate().alpha(1f).setDuration(160L).start()
             adapter.submit(Repository.feed)
             listEnded = false
             if (ok) {
@@ -783,14 +792,23 @@ class HomeActivity : FragmentActivity() {
     }
 
     private fun showStatus(message: String, retry: Boolean) {
-        status.visibility = View.VISIBLE
         statusSpinner.visibility = if (retry) View.GONE else View.VISIBLE
         statusText.text = message
         btnRetry.visibility = if (retry) View.VISIBLE else View.GONE
+        if (status.visibility != View.VISIBLE) {
+            status.animate().cancel()
+            status.visibility = View.VISIBLE
+            status.alpha = 0f
+            status.animate().alpha(1f).setDuration(150L).start()
+        }
     }
 
     private fun hideStatus() {
-        status.visibility = View.GONE
+        if (status.visibility != View.VISIBLE) return
+        status.animate().cancel()
+        status.animate().alpha(0f).setDuration(130L).withEndAction {
+            if (status.alpha < 0.05f) status.visibility = View.GONE
+        }.start()
     }
 
     private class MenuRow(
