@@ -101,6 +101,12 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private var localRefused = false
     /** Set once the item page has been re-read because its saved file was unusable. */
     private var resolvedAfterDrop = false
+    /** Set once the server has been asked what the file actually is. */
+    private var triedProbe = false
+    /** Set once the clip has been handed to the phone's own player. */
+    private var triedHandoff = false
+    /** A mime the server stated, used for the next prepare. */
+    private var probedMime: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -332,6 +338,27 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 }
                 val reason = error.cause?.javaClass?.simpleName ?: error.javaClass.simpleName
                 VideoLog.failure("$reason (code ${error.errorCode})")
+                val itemNow = items.getOrNull(index)
+                // "This video fails" is usually one of two things: the file is not what its
+                // address promised, or the phone has no decoder for it. Both are answered
+                // without asking the user to try again.
+                if (MediaTypes.isDecoderProblem(error.errorCode) && itemNow != null) {
+                    // 1. What did the server actually send?
+                    if (!triedProbe) {
+                        triedProbe = true
+                        probeMimeThenRetry(itemNow)
+                        return
+                    }
+                    // 2. Hand it to the phone's own player, which uses a different engine
+                    //    (and honours formats the in-app decoder list does not list).
+                    if (!triedHandoff) {
+                        triedHandoff = true
+                        CrashGuard.note("video-handoff")
+                        VideoLog.failure("handing the clip to the phone's player")
+                        handOff(itemNow)
+                        return
+                    }
+                }
                 // The site lists media on its own host but serves it from a CDN (and the
                 // other way round). A refusal on one host is often a working file on the
                 // other, so try that before telling the user the clip is broken.
@@ -488,6 +515,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private fun prepare(item: MediaItem) {
         localRefused = false
         resolvedAfterDrop = false
+        triedProbe = false
+        triedHandoff = false
+        probedMime = null
         triedAlternate = false
         triedNoReferer = false
         triedGallery = false
@@ -503,6 +533,86 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             if (index != position) return@resolveItem
             startPlayback(ready)
         }
+    }
+
+    /** Asks the server for the real content type, then plays again with it stated. */
+    private fun probeMimeThenRetry(item: MediaItem) {
+        val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
+        setIssueText("Checking what kind of file this is…")
+        try {
+            resolver.execute {
+                val probed = try {
+                    MediaTypes.probe(item.url, referer)
+                } catch (error: Throwable) {
+                    null
+                }
+                handler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    val declared = probed
+                    val promised = MediaTypes.of(item.url)
+                    if (declared != null && declared != promised) {
+                        VideoLog.note("server says $declared")
+                        probedMime = declared
+                        hideIssue()
+                        startPlayback(item)
+                        return@post
+                    }
+                    // Nothing new to learn: go straight to the second engine.
+                    if (!triedHandoff) {
+                        triedHandoff = true
+                        CrashGuard.note("video-handoff")
+                        handOff(item)
+                    } else {
+                        showIssue(
+                            "This clip's format isn't supported here" +
+                                (if (declared != null) " ($declared)" else "") +
+                                ".\nThe phone's own player may open it — use \"Another app\"."
+                        )
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            handOff(item)
+        }
+    }
+
+    /**
+     * The second engine: save the clip with the right headers and open it in whatever
+     * player the phone has.
+     *
+     * The in-app player has one decoder pipeline; the system one has another (and the
+     * user may well have VLC). A clip that will not play here frequently plays there, and
+     * that is a better answer than a black screen with a button.
+     */
+    private fun handOff(item: MediaItem) {
+        if (savingClip) return
+        if (item.isStreamManifest()) {
+            showIssue("A streaming clip can only be played here, and this one won't start.")
+            return
+        }
+        setIssueText("Opening this clip with your phone's player…")
+        savingClip = true
+        val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
+        Clips.fetch(
+            context = this,
+            item = item,
+            referer = referer,
+            position = index,
+            progress = { written, total -> setIssueText(Clips.caption(written, total)) },
+            done = { file ->
+                savingClip = false
+                VideoLog.note("handoff ready: ${file.name}")
+                launchClip(file, item)
+            },
+            fail = { message ->
+                savingClip = false
+                VideoLog.failure("handoff: $message")
+                showIssue(
+                    "This clip can't be played on this phone ($message).\n" +
+                        "The phone's own player could not open it either."
+                )
+            }
+        )
     }
 
     private fun startPlayback(item: MediaItem, startAt: Long = 0L) {
@@ -570,13 +680,27 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             )
             return
         }
+        val earlyMime = probedMime ?: MediaTypes.of(playable)
+        if (earlyMime != null && !MediaTypes.playableInApp(playable, earlyMime) && !triedHandoff) {
+            triedHandoff = true
+            VideoLog.failure("container not handled in-app ($earlyMime)")
+            CrashGuard.note("video-handoff-container")
+            handOff(item)
+            return
+        }
         loading.visibility = View.VISIBLE
         renderedFirstFrame = false
         sawVideoTrack = false
         hideIssue()
         VideoLog.start(playable)
         val exo = ExoItem.Builder().setUri(playable)
-        if (playable.contains(".m3u8", ignoreCase = true)) {
+        // Say what the file is instead of making the player guess. A `.mp4` behind
+        // `?download=1`, a `.mov` that is really an MP4 and a segment served as
+        // octet-stream are all things the sniffer gets wrong and an explicit mime fixes.
+        val mime = earlyMime
+        if (mime != null) {
+            exo.setMimeType(mime)
+        } else if (playable.contains(".m3u8", ignoreCase = true)) {
             exo.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
         built.setMediaItem(exo.build())
@@ -772,7 +896,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         handler.post {
             try {
                 val intent = Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(Clips.uri(this, file), item.mimeType())
+                    .setDataAndType(Clips.uri(this, file), MediaTypes.of(item.url) ?: item.mimeType())
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 startActivity(intent)
                 hideIssue()
@@ -918,10 +1042,30 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     }
 
     private fun applyChrome() {
-        chromeTop.visibility = if (controlsVisible) View.VISIBLE else View.GONE
         val video = isVideoAt(index)
-        chromeBottom.visibility = if (controlsVisible && video) View.VISIBLE else View.GONE
+        fade(chromeTop, controlsVisible)
+        fade(chromeBottom, controlsVisible && video)
         if (controlsVisible) scheduleHide() else handler.removeCallbacks(hideChrome)
+    }
+
+    /**
+     * Shows or hides a bar by fading it.
+     *
+     * `visibility = GONE` on a tap produced the hard cut between "controls" and "picture"
+     * that reads as flicker. 150 ms of alpha is the same information without the blink.
+     */
+    private fun fade(view: View, show: Boolean) {
+        view.animate().cancel()
+        if (show) {
+            if (view.visibility != View.VISIBLE || view.alpha < 1f) {
+                view.visibility = View.VISIBLE
+                view.alpha = 0f
+                view.animate().alpha(1f).setDuration(150L).start()
+            }
+        } else if (view.visibility == View.VISIBLE) {
+            view.animate().alpha(0f).setDuration(130L).start()
+            handler.postDelayed({ if (!controlsVisible) view.visibility = View.GONE }, 140L)
+        }
     }
 
     private fun scheduleHide() {
@@ -932,8 +1076,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private val hideChrome = Runnable {
         if (player?.isPlaying == true) {
             controlsVisible = false
-            chromeTop.visibility = View.GONE
-            chromeBottom.visibility = View.GONE
+            fade(chromeTop, false)
+            fade(chromeBottom, false)
         }
     }
 

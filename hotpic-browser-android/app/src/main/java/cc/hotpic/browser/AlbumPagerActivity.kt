@@ -195,10 +195,17 @@ class AlbumPagerActivity : Activity() {
 
     private fun updateHeader(position: Int) {
         val card = feed.getOrNull(position) ?: return
-        headerTitle.text = card.title
         val counter = String.format(Locale.US, "%d / %d", position + 1, feed.size)
         val offline = Offline.describe(card.url)
-        headerCounter.text = if (offline != null) "$counter · $offline" else counter
+        val subtitle = if (offline != null) "$counter · $offline" else counter
+        // A swipe should read as one page replacing another, not as text being overwritten.
+        if (headerTitle.text != card.title) {
+            headerTitle.animate().cancel()
+            headerTitle.alpha = 0.25f
+            headerTitle.text = card.title
+            headerTitle.animate().alpha(1f).setDuration(140L).start()
+        }
+        headerCounter.text = subtitle
         paintBookmark(card)
     }
 
@@ -568,6 +575,8 @@ class AlbumPagerActivity : Activity() {
             payload = null
             requested = false
             autoRetries = 0
+            grid.animate().cancel()
+            grid.alpha = 1f
             token++
             showLoading(entry)
             load(entry)
@@ -715,11 +724,19 @@ class AlbumPagerActivity : Activity() {
         }
 
         private fun apply(loaded: AlbumPayload) {
+            val wasEmpty = gridAdapter.count == 0
             payload = loaded
             hideState()
             updateSubtitle()
             applyFilter()
             newChipsEnabled(true)
+            if (wasEmpty && gridAdapter.count > 0) {
+                // First pictures for this page: fade them in rather than snapping from a
+                // spinner to a full grid, which is the "flicker while swapping" report.
+                grid.animate().cancel()
+                grid.alpha = 0f
+                grid.animate().alpha(1f).setDuration(180L).start()
+            }
         }
 
         /** The uploader this page's album names, when the page named one. */

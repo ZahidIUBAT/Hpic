@@ -1,3 +1,42 @@
+# 1.32.0 — a second decoder engine, and swaps without flicker
+
+## Video: what "some videos fail" actually was
+
+Three things were being treated as one:
+
+1. **The file is not what its address promised.** A `.mp4` behind `?download=1`, a `.mov`
+   that is really an MP4, a clip served as `application/octet-stream`. `MediaTypes` now
+   states the type on the media item (from the extension), and when the player still
+   refuses, asks the server with a one-byte ranged request and retries with *that* answer.
+2. **The in-app player has no demuxer for the container.** AVI, WMV, FLV and anything
+   undocumented are now recognised by extension and handed straight to the phone's player
+   instead of being fed to a demuxer that can only say "unsupported" after ten seconds.
+3. **The phone has no decoder for the codec** (HEVC/AV1 on some devices, odd MPEG-4). A
+   decoder error (codes 4001–4101) now goes: probe the real type → retry with it →
+   **hand the clip to the phone's own player automatically**, fetched with the right
+   referer and opened through the FileProvider. That is a genuinely different engine —
+   Stagefright, or whatever the user has installed — and it plays formats the in-app
+   decoder list does not contain.
+
+The player also gets an explicit mime on every prepare, which removes the guessing step
+entirely for `.ts`, `.mkv`, `.mov`, `.mp4` and playlists.
+
+## Swaps that do not blink
+
+* **Home sections**: the old grid stays on screen, dimmed to 45 %, while the next one is
+  read; the new list fades in at 160 ms. Blanking the grid first was the flash.
+* **Status panel**: fades in and out (150/130 ms) instead of appearing and vanishing.
+* **Album pager**: the header title cross-fades on a swipe, and a page's grid fades in the
+  first time its pictures arrive instead of snapping from a spinner to a full grid.
+* **Reader chrome**: the top and bottom bars fade (150 ms) instead of `visibility = GONE`,
+  which was the hard cut between "controls" and "picture" that read as flicker.
+* **Running downloads**: the grid no longer rebinds on every 300 ms progress tick — only
+  cells whose state changed are touched. A download used to make the album look like it was
+  reloading itself.
+* **Album covers**: the home grid used Coil while every other screen used `Thumbs` — a
+  second bitmap cache, a second thread pool and a different cross-fade. One loader now.
+* Tiles have a press ripple, so a tap is acknowledged before the screen changes.
+
 # 1.31.0 — a grid that fills in, and a play button worth aiming at
 
 ## Blank tiles, and the three reasons a cell stayed empty
