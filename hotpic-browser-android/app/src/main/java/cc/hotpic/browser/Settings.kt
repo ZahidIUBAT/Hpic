@@ -93,11 +93,11 @@ object Settings {
      */
     /** The numbered CDN that answered last time, so a restart need not probe again. */
     var liveCdn: String?
-        get() = prefs?.getString(KEY_LIVE_CDN, null)?.takeIf { it.isNotBlank() }
+        get() = prefs()?.getString(KEY_LIVE_CDN, null)?.takeIf { it.isNotBlank() }
         set(value) {
-            prefs?.edit()?.apply {
-                if (value.isNullOrBlank()) remove(KEY_LIVE_CDN) else putString(KEY_LIVE_CDN, value)
-            }?.apply()
+            val editor = prefs()?.edit() ?: return
+            if (value.isNullOrBlank()) editor.remove(KEY_LIVE_CDN) else editor.putString(KEY_LIVE_CDN, value)
+            editor.apply()
         }
 
     var searchTemplate: String?
