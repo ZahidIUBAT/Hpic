@@ -5,24 +5,42 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * One tap that brings every favourite up to date.
+ * One tap that brings every favourite up to date, **file by file**.
  *
- * Two things happen per bookmarked album: the page is re-read (so new items appear and
- * removed ones disappear) and, when the album is kept offline, the copy on the phone is
- * re-fetched from that fresh list — new files added, changed ones replaced, files the
- * album no longer has deleted.
+ * Per bookmarked album three things happen, in this order:
  *
- * It runs on its own thread, reports progress album by album, and never blocks the screen;
- * the offline downloads it queues are done by [OfflineService], which already knows how to
- * do three at a time with a notification.
+ * 1. the page is re-read, so new items appear and removed ones disappear;
+ * 2. every file the album should have on this phone is checked — present, the right size,
+ *    and really the kind of file it claims to be (a clip that is a saved poster is the
+ *    fault that reads as "the video won't play", and no album-level check ever finds it);
+ * 3. anything missing or damaged is queued for the offline copy, which re-reads the album
+ *    and fetches exactly what is gone.
+ *
+ * It runs on its own thread and reports both counters — albums and files — so the screen
+ * can show a real progress bar rather than a spinner.
  */
 object FavouriteSync {
+
+    /** One step of the run: album n of m (the bar), and the files checked so far. */
+    data class Progress(
+        val album: Int,
+        val albums: Int,
+        val title: String,
+        val filesChecked: Int,
+        val badFiles: Int,
+        /** True while the album's own files are being checked, not read. */
+        val checking: Boolean = false
+    )
 
     data class Result(
         val albums: Int,
         val changed: Int,
         val failed: List<String>,
-        val queued: Int
+        val queued: Int,
+        /** Files the albums should have on this phone, counted once per file. */
+        val files: Int = 0,
+        /** Files that were missing or damaged and were put back in the queue. */
+        val badFiles: Int = 0
     )
 
     @Volatile
@@ -32,7 +50,7 @@ object FavouriteSync {
 
     fun start(
         context: Context,
-        onProgress: (done: Int, total: Int, title: String) -> Unit,
+        onProgress: (Progress) -> Unit,
         onDone: (Result) -> Unit
     ): Boolean {
         if (running) return false
@@ -42,13 +60,17 @@ object FavouriteSync {
         Thread {
             var changed = 0
             var queued = 0
+            var files = 0
+            var badFiles = 0
             val failed = ArrayList<String>()
             var total = 0
             try {
                 val cards = Bookmarks.all()
                 total = cards.size
                 for ((index, card) in cards.withIndex()) {
-                    main.post { onProgress(index, total, card.title) }
+                    main.post {
+                        onProgress(Progress(index, total, card.title, files, badFiles))
+                    }
                     if (!Trust.isSiteUrl(card.url)) {
                         failed.add(card.title)
                         continue
@@ -78,21 +100,48 @@ object FavouriteSync {
                         )
                     }
                     val saved = Offline.get(card.url)
-                    val needsCopy = saved == null || saved.items.isEmpty() ||
-                        Offline.needsRepair(saved)
-                    if (Settings.offlineFavourites && (updated || needsCopy)) {
+                    val hasCopy = saved != null && saved.items.isNotEmpty()
+                    // Every file, not just the album — but only for an album that is
+                    // actually on the phone. "Missing" files in an album that was never
+                    // saved are not damage, they are simply not there.
+                    var bad = 0
+                    if (hasCopy) {
+                        main.post {
+                            onProgress(
+                                Progress(index, total, now.title, files, badFiles, checking = true)
+                            )
+                        }
+                        val audit = try {
+                            Offline.audit(card.url, now.items)
+                        } catch (error: Throwable) {
+                            CrashGuard.note("favourite-audit-failed")
+                            null
+                        }
+                        if (audit != null) {
+                            files += audit.total
+                            bad = audit.bad
+                            badFiles += bad
+                        }
+                    }
+                    main.post {
+                        onProgress(Progress(index + 1, total, now.title, files, badFiles))
+                    }
+                    val needsCopy = !hasCopy || (saved != null && Offline.needsRepair(saved))
+                    if ((hasCopy || Settings.offlineFavourites) &&
+                        (updated || needsCopy || bad > 0)
+                    ) {
                         OfflineService.request(app, card.url, now.title)
                         queued++
                     }
                 }
                 main.post {
-                    onProgress(total, total, "Finished")
-                    onDone(Result(total, changed, failed, queued))
+                    onProgress(Progress(total, total, "Finished", files, badFiles))
+                    onDone(Result(total, changed, failed, queued, files, badFiles))
                 }
             } catch (error: Throwable) {
                 CrashGuard.report(app, error)
                 main.post {
-                    onDone(Result(total, changed, failed, queued))
+                    onDone(Result(total, changed, failed, queued, files, badFiles))
                 }
             } finally {
                 running = false

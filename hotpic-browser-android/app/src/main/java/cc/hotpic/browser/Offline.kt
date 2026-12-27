@@ -378,6 +378,71 @@ object Offline {
         }
     }
 
+    /** What a per-file check of one saved album found. */
+    data class Audit(val total: Int, val ok: Int, val missing: Int, val damaged: Int) {
+        /** Files that are not usable as they stand. */
+        val bad: Int get() = missing + damaged
+    }
+
+    /**
+     * Checks **every file** an album should have on this phone, one by one.
+     *
+     * "Is the album saved" is not the question the user is asking when a video will not
+     * play: the album can be saved and one file inside it can be missing, truncated, or
+     * the item page's poster saved under a clip's name. Each expected file is looked up,
+     * measured against the size the index recorded, and sniffed for what it really is;
+     * anything unusable is deleted (so the re-save fetches it again) and counted.
+     *
+     * Blocking: reads a few bytes per file, but call it off the main thread anyway.
+     */
+    fun audit(albumUrl: String, items: List<MediaItem>): Audit {
+        val album = get(albumUrl) ?: return Audit(items.size, 0, items.size, 0)
+        // The size the index recorded for each address, so a truncated download is caught.
+        val declared = HashMap<String, Long>(album.items.size * 2)
+        for (file in album.items) {
+            if (file.bytes <= 0) continue
+            declared[key(file.url)] = file.bytes
+            file.page?.let { declared[key(it)] = file.bytes }
+        }
+        var ok = 0
+        var missing = 0
+        var damaged = 0
+        for (item in items) {
+            val file = localFor(item.url) ?: localFor(item.page)
+            if (file == null) {
+                missing++
+                continue
+            }
+            var good = file.length() >= MIN_FILE_BYTES
+            if (good) {
+                val want = declared[key(item.url)] ?: item.page?.let { declared[key(it)] }
+                // A file that lost a fifth of its bytes is a dropped download, not a file.
+                if (want != null && want > MIN_FILE_BYTES && file.length() * 5 < want * 4) good = false
+            }
+            if (good) {
+                when (MediaSniff.of(file)) {
+                    // A clip must be a clip; a picture saved under a clip's name plays as a
+                    // still frame with a 0:00 duration and no error at all.
+                    MediaSniff.Kind.PICTURE -> if (item.isVideo) good = false
+                    MediaSniff.Kind.VIDEO -> if (!item.isVideo) good = false
+                    // Unknown containers are left alone: refusing to keep a file we cannot
+                    // identify is how a working copy gets deleted and re-downloaded forever.
+                    else -> Unit
+                }
+            }
+            if (good) {
+                ok++
+            } else {
+                damaged++
+                markBroken(file)
+            }
+        }
+        return Audit(total = items.size, ok = ok, missing = missing, damaged = damaged)
+    }
+
+    /** Smallest file that is still worth keeping, in bytes. */
+    private const val MIN_FILE_BYTES = 1024L
+
     /** Deletes one album's files. @return true when something was removed. */
     fun remove(albumUrl: String): Boolean {
         val dir = dirFor(albumUrl)

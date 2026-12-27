@@ -471,24 +471,44 @@ class HomeActivity : FragmentActivity() {
             text = "Reading bookmarks…"
             setTextColor(getColor(R.color.hp_text))
             setTextSize(14f)
-            setPadding(dp(20), dp(16), dp(20), dp(4))
+            setPadding(dp(20), dp(10), dp(20), dp(4))
         }
         val counts = TextView(this).apply {
-            text = "0 of ${cards.size}"
+            text = "0 of ${cards.size} albums"
             setTextColor(getColor(R.color.hp_text_dim))
             setTextSize(12f)
-            setPadding(dp(20), 0, dp(20), dp(12))
+            setPadding(dp(20), 0, dp(20), dp(4))
+        }
+        val filesLine = TextView(this).apply {
+            text = "0 files checked"
+            setTextColor(getColor(R.color.hp_text_dim))
+            setTextSize(12f)
+            setPadding(dp(20), 0, dp(20), dp(14))
+        }
+        // A determinate bar: the albums are known up front, so the run has a real length.
+        val bar = ProgressBar(
+            this,
+            null,
+            android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            progress = 0
+            isIndeterminate = false
+            progressTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.hp_accent))
+            progressBackgroundTintList =
+                android.content.res.ColorStateList.valueOf(getColor(R.color.hp_surface_high))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(6)
+            )
+            setPadding(dp(20), dp(6), dp(20), 0)
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(
-                ProgressBar(this@HomeActivity).apply {
-                    isIndeterminate = true
-                    setPadding(dp(20), dp(8), dp(20), 0)
-                }
-            )
+            addView(bar)
             addView(status)
             addView(counts)
+            addView(filesLine)
         }
         val dialog = AlertDialog.Builder(this, R.style.HotPicDialog)
             .setTitle("Syncing favourites")
@@ -500,10 +520,22 @@ class HomeActivity : FragmentActivity() {
 
         val started = FavouriteSync.start(
             this,
-            onProgress = { done, total, title ->
+            onProgress = { step ->
                 if (isFinishing || isDestroyed) return@start
-                counts.text = "$done of $total"
-                status.text = if (done >= total) "Finishing…" else "Reading: $title"
+                val percent = if (step.albums > 0) (step.album * 100 / step.albums) else 0
+                bar.progress = percent.coerceIn(0, 100)
+                counts.text = "${step.album} of ${step.albums} albums"
+                filesLine.text = buildString {
+                    append(step.filesChecked).append(" files checked")
+                    if (step.badFiles > 0) {
+                        append(" · ").append(step.badFiles).append(" missing or damaged")
+                    }
+                }
+                status.text = when {
+                    step.album >= step.albums -> "Finishing…"
+                    step.checking -> "Checking files: ${step.title}"
+                    else -> "Reading: ${step.title}"
+                }
             },
             onDone = { result ->
                 try {
@@ -517,6 +549,14 @@ class HomeActivity : FragmentActivity() {
                     .append(if (result.albums == 1) "" else "s").append(" checked")
                 if (result.changed > 0) summary.append("\n").append(result.changed)
                     .append(" changed")
+                if (result.files > 0) {
+                    summary.append("\n").append(result.files).append(" file")
+                        .append(if (result.files == 1) "" else "s").append(" checked")
+                }
+                if (result.badFiles > 0) {
+                    summary.append("\n").append(result.badFiles).append(" missing or damaged")
+                        .append(" — being fetched again")
+                }
                 if (result.queued > 0) summary.append("\n").append(result.queued)
                     .append(" offline cop").append(if (result.queued == 1) "y" else "ies")
                     .append(" updating")
