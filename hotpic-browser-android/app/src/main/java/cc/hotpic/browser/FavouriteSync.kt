@@ -39,9 +39,13 @@ object FavouriteSync {
         val queued: Int,
         /** Files the albums should have on this phone, counted once per file. */
         val files: Int = 0,
-        /** Files that were missing or damaged and were put back in the queue. */
-        val badFiles: Int = 0
-    )
+        /** Files that are not on the phone at all and were queued. */
+        val missingFiles: Int = 0,
+        /** Files that were there but unusable, deleted and queued again. */
+        val damagedFiles: Int = 0
+    ) {
+        val badFiles: Int get() = missingFiles + damagedFiles
+    }
 
     @Volatile
     private var running = false
@@ -61,7 +65,8 @@ object FavouriteSync {
             var changed = 0
             var queued = 0
             var files = 0
-            var badFiles = 0
+            var missingFiles = 0
+            var damagedFiles = 0
             val failed = ArrayList<String>()
             var total = 0
             try {
@@ -69,21 +74,28 @@ object FavouriteSync {
                 total = cards.size
                 for ((index, card) in cards.withIndex()) {
                     main.post {
-                        onProgress(Progress(index, total, card.title, files, badFiles))
+                        onProgress(Progress(index, total, card.title, files, missingFiles + damagedFiles))
                     }
                     if (!Trust.isSiteUrl(card.url)) {
                         failed.add(card.title)
                         continue
                     }
                     val before = Repository.cached(card.url)
-                    val now = Repository.refreshAlbumNow(card.url)
+                    // resolve = false: the sync needs the item *list*, not every item page
+                    // read. Fifty albums are re-read per tap; a thousand page reads behind
+                    // them is not work anybody asked for.
+                    val now = Repository.refreshAlbumNow(card.url, resolve = false)
                     if (now == null) {
                         failed.add(card.title)
                         continue
                     }
+                    // Compare what the album *is*, not how far it has been read: the
+                    // cached copy holds resolved file addresses while a fresh read holds
+                    // item pages, so comparing urls reported all fifty-five albums as
+                    // "changed" on every sync.
                     val updated = before == null ||
                         before.items.size != now.items.size ||
-                        before.items.map { it.url } != now.items.map { it.url }
+                        before.items.map { it.page ?: it.url } != now.items.map { it.page ?: it.url }
                     if (updated) {
                         changed++
                         // Keep the bookmark's own card (title, cover, count) in step with
@@ -105,10 +117,15 @@ object FavouriteSync {
                     // actually on the phone. "Missing" files in an album that was never
                     // saved are not damage, they are simply not there.
                     var bad = 0
+                    var missing = 0
+                    var damaged = 0
                     if (hasCopy) {
                         main.post {
                             onProgress(
-                                Progress(index, total, now.title, files, badFiles, checking = true)
+                                Progress(
+                                    index, total, now.title, files,
+                                    missingFiles + damagedFiles, checking = true
+                                )
                             )
                         }
                         val audit = try {
@@ -120,11 +137,14 @@ object FavouriteSync {
                         if (audit != null) {
                             files += audit.total
                             bad = audit.bad
-                            badFiles += bad
+                            missing = audit.missing
+                            damaged = audit.damaged
+                            missingFiles += missing
+                            damagedFiles += damaged
                         }
                     }
                     main.post {
-                        onProgress(Progress(index + 1, total, now.title, files, badFiles))
+                        onProgress(Progress(index + 1, total, now.title, files, missingFiles + damagedFiles))
                     }
                     val needsCopy = !hasCopy || (saved != null && Offline.needsRepair(saved))
                     if ((hasCopy || Settings.offlineFavourites) &&
@@ -135,13 +155,13 @@ object FavouriteSync {
                     }
                 }
                 main.post {
-                    onProgress(Progress(total, total, "Finished", files, badFiles))
-                    onDone(Result(total, changed, failed, queued, files, badFiles))
+                    onProgress(Progress(total, total, "Finished", files, missingFiles + damagedFiles))
+                    onDone(Result(total, changed, failed, queued, files, missingFiles, damagedFiles))
                 }
             } catch (error: Throwable) {
                 CrashGuard.report(app, error)
                 main.post {
-                    onDone(Result(total, changed, failed, queued, files, badFiles))
+                    onDone(Result(total, changed, failed, queued, files, missingFiles, damagedFiles))
                 }
             } finally {
                 running = false
