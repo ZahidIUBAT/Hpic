@@ -645,6 +645,14 @@ class SiteEngine(val webView: WebView) {
     companion object {
         const val PRIORITY_HIGH = 1
         const val PRIORITY_LOW = 0
+        /**
+         * Pages that are forms, not lists: filling a "search" box there means typing into
+         * somebody's album title. The page itself checks this too; this is the backstop.
+         */
+        private val EDIT_PAGE = Regex(
+            "/(?:upload|create|edit|new|settings|account|profile|login|register|signup|submit)(?:/|$)",
+            RegexOption.IGNORE_CASE
+        )
         private const val SETTLE_MS = 420L
         private const val SCROLL_MS = 300L
         private const val TIMEOUT_MS = 22000L
