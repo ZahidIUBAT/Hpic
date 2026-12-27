@@ -274,6 +274,7 @@ class HomeActivity : FragmentActivity() {
             adapter.submit(Repository.feed)
             listEnded = false
             if (wasEmpty && Repository.feed.isNotEmpty()) fadeFeedIn()
+            maybeLoadMore()
             if (ok && Repository.feed.isNotEmpty()) {
                 activeSection = null
                 hideStatus()
@@ -294,6 +295,7 @@ class HomeActivity : FragmentActivity() {
             loadingMore = false
             if (ok) {
                 adapter.submit(Repository.feed)
+                maybeLoadMore()
             } else if (message != null && message.startsWith("No more")) {
                 // Once a list has nothing more, stop asking on every scroll.
                 listEnded = true
@@ -307,6 +309,25 @@ class HomeActivity : FragmentActivity() {
             Repository.loadMoreSection(section, done)
         } else {
             Repository.loadMoreFeed(done)
+        }
+    }
+
+    /**
+     * Pages a list that cannot be scrolled.
+     *
+     * A category with eight albums on a tall screen has no scroll gesture and therefore no
+     * way to reach page two: the "bottom of the list" is already on screen. Asking for the
+     * next page right away is what makes paging work *everywhere*, not only on lists long
+     * enough to reach their own end.
+     */
+    private fun maybeLoadMore() {
+        if (loadingMore || loadingFeed || listEnded || showingBookmarks) return
+        if (Repository.source != Repository.Source.HOME && Repository.source != Repository.Source.SECTION) return
+        if (adapter.itemCount == 0) return
+        if (!::feedView.isInitialized) return
+        feedView.post {
+            if (adapter.itemCount == 0 || listEnded || loadingMore || loadingFeed) return@post
+            if (!feedView.canScrollVertically(1) && !feedView.canScrollVertically(-1)) loadMore()
         }
     }
 
@@ -714,6 +735,7 @@ class HomeActivity : FragmentActivity() {
                 updateBlockChip()
                 buildNav()
                 feedView.scrollToPosition(0)
+                maybeLoadMore()
             } else {
                 buildNav()
                 showStatus(

@@ -1,3 +1,51 @@
+# 1.33.0 — pagination everywhere, and search that pages
+
+## One source of truth for "more"
+
+`loadMoreFeed()` used to mean "the home list's next page", whoever called it. After a
+search, or on a category, that appended **the front page's albums under the wrong list** —
+or answered "no more albums" while the list clearly had more. The feed now records what it
+is:
+
+| Source | What "more" means |
+|--------|-------------------|
+| `HOME` | the front list's next page (the site's own `rel=next`, then `?page=N`, `/page/N`) |
+| `SECTION` | that section's next page, merged into the section's own cache |
+| `SEARCH` | the next page of the search address that answered |
+| `VIEW` | a page read in the site view: the engine's scroll, nothing invented |
+
+`install(...)` records the source, and every screen that asks for more — the home grid and
+the album pager alike — gets the right answer without knowing which list is on screen.
+
+## The addresses themselves
+
+`pagedVariants(url, n)` builds the candidates, and does the thing the old builder got
+wrong: a list address that already carries a query gets `&page=n`, not `?page=n`. The old
+code turned `/search?q=x` into `/search?q=x?page=2` — a search for the literal text
+`x?page=2`. `?page=`, `?p=`, `/page/n` and `/page/n/` are all offered, in that order, and
+the site's own next link always comes first.
+
+## Lists that cannot scroll
+
+A category with eight albums on a tall screen has no scroll gesture, so its "bottom" is
+already on screen and no amount of scrolling asked for page two. `maybeLoadMore()` asks for
+the next page as soon as a home or section list fits entirely — paging everywhere, not only
+on lists long enough to reach their own end.
+
+## Search
+
+* The site's own search form is read at startup (off the main thread), so the first search
+  is one request instead of a sweep of twelve guessed addresses.
+* The address that answered is remembered as the search's base, together with the site's
+  next link: results page like any other list, and "more" continues them instead of
+  appending the front page.
+* A new query clears the previous search's paging state — the old next page belongs to the
+  old query.
+* Tag hits remember their tag page as the base too, so a search answered by a tag is
+  pageable.
+* `lastSearchReport` now logs each "more" page, so Diagnostics shows what the site
+  answered.
+
 # 1.32.0 — a second decoder engine, and swaps without flicker
 
 ## Video: what "some videos fail" actually was
