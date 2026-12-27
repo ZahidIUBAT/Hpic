@@ -111,21 +111,60 @@ class MediaGridAdapter(
         return view
     }
 
+    /** The five views a cell draws into, looked up once per view instead of per bind. */
+    private class Cell(
+        val thumb: ImageView,
+        val play: ImageView,
+        val label: TextView,
+        val saveBar: ProgressBar,
+        val saveLabel: TextView
+    )
+
+    /**
+     * Finds (or builds) the cell's views and installs the click handlers.
+     *
+     * This used to happen inside every bind: five `findViewById` calls and two new
+     * lambdas per tile. While scrolling a 400-item album that is thousands of allocations
+     * and a handful of traversals per frame, for a row whose layout never changes.
+     */
+    private fun cellOf(view: View): Cell {
+        (view.tag as? Cell)?.let { return it }
+        val cell = Cell(
+            thumb = view.findViewById(R.id.thumb),
+            play = view.findViewById(R.id.kindIcon),
+            label = view.findViewById(R.id.kindLabel),
+            saveBar = view.findViewById(R.id.saveBar),
+            saveLabel = view.findViewById(R.id.saveLabel)
+        )
+        view.tag = cell
+        view.setOnClickListener {
+            val position = grid.getPositionForView(view)
+            if (position != GridView.INVALID_POSITION) onClick(position)
+        }
+        view.setOnLongClickListener {
+            val position = grid.getPositionForView(view)
+            if (position != GridView.INVALID_POSITION) onLongClick(position)
+            true
+        }
+        return cell
+    }
+
     private fun populate(view: View, position: Int) {
         val item = data.getOrNull(position) ?: return
         val columns = if (grid.numColumns > 0) grid.numColumns else 3
         val available = grid.width - grid.paddingLeft - grid.paddingRight
-        val cell = if (available > 0) available / columns else 110
+        val cellSize = if (available > 0) available / columns else 110
         val params = view.layoutParams
-        if (params == null || params.height != cell) {
+        if (params == null || params.height != cellSize) {
             // Assigning this on every bind asks the grid to lay out again, which
             // re-binds every cell and cancels the image requests in flight.
-            view.layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cell)
+            view.layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cellSize)
         }
 
-        val thumb = view.findViewById<ImageView>(R.id.thumb)
-        val play = view.findViewById<ImageView>(R.id.kindIcon)
-        val label = view.findViewById<TextView>(R.id.kindLabel)
+        val cell = cellOf(view)
+        val thumb = cell.thumb
+        val play = cell.play
+        val label = cell.label
         view.setTag(R.id.thumb, item.pictureKey())
 
         play.visibility = if (item.isVideo) View.VISIBLE else View.GONE
@@ -135,8 +174,8 @@ class MediaGridAdapter(
         // address yet.
         label.visibility = View.GONE
 
-        val saveBar = view.findViewById<ProgressBar>(R.id.saveBar)
-        val saveLabel = view.findViewById<TextView>(R.id.saveLabel)
+        val saveBar = cell.saveBar
+        val saveLabel = cell.saveLabel
         view.setTag(R.id.saveBar, saveStamp(item))
         val state = downloads[item.url]
         when {
@@ -163,7 +202,7 @@ class MediaGridAdapter(
         }
 
         val image = item.thumbUrl()
-        val side = if (cell > 0) cell else 220
+        val side = if (cellSize > 0) cellSize else 220
         // Pictures fall back to the full file when the thumbnail itself is missing; a
         // video cannot, so it keeps the CDN copy of its poster — and, failing that, a
         // frame grabbed from the clip itself.
@@ -197,11 +236,6 @@ class MediaGridAdapter(
             )
         }
 
-        view.setOnClickListener { onClick(position) }
-        view.setOnLongClickListener {
-            onLongClick(position)
-            true
-        }
     }
 }
 

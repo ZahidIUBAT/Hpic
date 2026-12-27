@@ -39,6 +39,22 @@ class AlbumPagerActivity : Activity() {
     private lateinit var snap: PagerSnapHelper
 
     private var current = 0
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /**
+     * Clears the pager's "loading more albums" state if its answer never arrives.
+     *
+     * Without this the header stayed on "N / M · loading…" and `loadingAlbums` stayed
+     * true, so swiping never asked for another page again - the list simply ran out at
+     * the last album already loaded.
+     */
+    private val moreWatchdog = Runnable {
+        if (!loadingAlbums) return@Runnable
+        loadingAlbums = false
+        albumsRetryAt = System.currentTimeMillis() + 8000L
+        CrashGuard.note("pager-more-watchdog")
+        if (::adapter.isInitialized && ::headerCounter.isInitialized) updateHeader(current)
+    }
 
     /** Guards the append-at-the-end behaviour so a fast swipe cannot ask twice. */
     private var loadingAlbums = false
@@ -167,10 +183,13 @@ class AlbumPagerActivity : Activity() {
         if (albumsEnded && System.currentTimeMillis() < albumsRetryAt) return
         loadingAlbums = true
         albumsEnded = false
+        handler.removeCallbacks(moreWatchdog)
+        handler.postDelayed(moreWatchdog, 25000L)
         // Swiping into a wait with no word on screen reads as "stuck"; say what is happening.
         headerCounter.text = String.format(Locale.US, "%d / %d · loading…", current + 1, feed.size)
         val before = feed.size
         Repository.loadMoreFeed { ok, message ->
+            handler.removeCallbacks(moreWatchdog)
             loadingAlbums = false
             AlbumBus.feed = Repository.feed.toList()
             val after = AlbumBus.feed.size
@@ -180,6 +199,7 @@ class AlbumPagerActivity : Activity() {
                 Repository.prefetchAround(current)
                 Repository.warmNextPage()
             } else if (!ok) {
+                updateHeader(current)
                 if (message != null && message.startsWith("No more")) {
                     albumsEnded = true
                     albumsRetryAt = System.currentTimeMillis() + 10 * 60 * 1000L
@@ -474,8 +494,12 @@ class AlbumPagerActivity : Activity() {
 
         override fun onViewRecycled(holder: PageHolder) {
             super.onViewRecycled(holder)
-            val position = holder.bindingAdapterPosition
-            if (position != RecyclerView.NO_POSITION) holders.remove(position)
+            // `bindingAdapterPosition` is already NO_POSITION by the time this runs on most
+            // RecyclerView versions, so removing by position left every recycled holder in
+            // the map - a leaked page, its GridView and its bitmaps for every album swiped
+            // past, which is what made a long browsing session heavy. Remove by identity.
+            val stale = holders.entries.filter { it.value === holder }.map { it.key }
+            for (key in stale) holders.remove(key)
         }
 
         fun holderAt(position: Int): PageHolder? = holders[position]

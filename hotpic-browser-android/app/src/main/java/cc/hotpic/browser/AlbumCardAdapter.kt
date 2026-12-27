@@ -39,6 +39,17 @@ class AlbumCardAdapter(
             notifyItemRangeInserted(start, cards.size - start)
             return
         }
+        // Same albums, same order: only the cards whose text actually changed are
+        // rebound. A refresh used to call notifyDataSetChanged() and re-request every
+        // cover on screen, which is the "grid blinks when it refreshes" report.
+        if (cards.size == items.size && items.indices.all { items[it].url == cards[it].url }) {
+            val changed = items.indices.filter { items[it] != cards[it] }
+            items.clear()
+            items.addAll(cards)
+            if (changed.isEmpty()) return
+            for (index in changed) notifyItemChanged(index)
+            return
+        }
         items.clear()
         items.addAll(cards)
         notifyDataSetChanged()

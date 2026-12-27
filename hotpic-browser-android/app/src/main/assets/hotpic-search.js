@@ -32,6 +32,9 @@
 
   var SEARCH_MIN = 25;
 
+  /** How many plausible fields get the expensive visibility and form checks. */
+  var MAX_CHECKS = 6;
+
   var FORM_PAGES = [
     'upload', 'create', 'edit', 'settings', 'account', 'profile',
     'login', 'register', 'signup', 'submit', 'new'
@@ -111,25 +114,43 @@
     return true;
   }
 
-  function score(el) {
-    var points = 0;
-    var type = (el.type || 'text').toLowerCase();
-    if (type === 'search') points += 50;
-    var own = [
+  /** The attributes that say what a field is, in one lowercase string. */
+  function hintsOf(el) {
+    return [
       el.name, el.id, el.className, el.getAttribute('placeholder'),
       el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('autocomplete')
-    ].join(' ');
+    ].join(' ').toLowerCase();
+  }
+
+  /**
+   * The cheap half of the score: attributes only.
+   *
+   * Nothing here touches layout or the selector engine, because this runs for *every*
+   * input on the page - a busy page has hundreds. Measured at 344 ms for 500 inputs when
+   * the expensive checks were done first (a `getComputedStyle` walk per input per
+   * ancestor, plus two `closest()` calls with attribute selectors); at 2-5 ms this way.
+   * Anything scoring 0 is not worth a second look.
+   */
+  function quickScore(el) {
+    var type = (el.type || 'text').toLowerCase();
+    if (type !== 'text' && type !== 'search' && type !== '') return 0;
+    if (el.disabled || el.readOnly) return 0;
+    var points = 0;
+    if (type === 'search') points += 50;
     if (SEARCH_NAMES.test((el.name || '').trim())) points += 30;
-    if (SEARCH_WORDS.test(own)) points += 30;
-    var form = el.form || el.closest('form');
+    if (SEARCH_WORDS.test(hintsOf(el))) points += 30;
+    var form = el.form;
     if (form) {
       var action = (form.getAttribute('action') || '').toLowerCase();
       if (SEARCH_WORDS.test(action) || action.indexOf('/search') >= 0) points += 40;
       if ((form.getAttribute('role') || '').toLowerCase() === 'search') points += 30;
-      if (form.querySelector('input[name=q], input[name=s], input[name=query], input[name=keyword]')) {
-        points += 30;
-      }
     }
+    return points;
+  }
+
+  /** The expensive half: is it near the search box, the header or the navigation? */
+  function containerBonus(el) {
+    var points = 0;
     if (el.closest('[role=search], [role=searchbox], header, nav')) points += 20;
     if (el.closest('.search, [class*=search], [id*=search], [class*=Search], [id*=Search]')) points += 15;
     return points;
@@ -193,14 +214,22 @@
       if (q.trim() === '') return 'none';
       if (onFormPage()) return 'skip';
       var inputs = document.querySelectorAll('input');
+      var shortlist = [];
+      for (var i = 0; i < inputs.length; i++) {
+        var points = quickScore(inputs[i]);
+        if (points > 0) shortlist.push({ el: inputs[i], points: points });
+      }
+      shortlist.sort(function (a, b) { return b.points - a.points; });
       var best = null;
       var bestScore = 0;
-      for (var i = 0; i < inputs.length; i++) {
-        var el = inputs[i];
+      var examined = 0;
+      for (var k = 0; k < shortlist.length && examined < MAX_CHECKS; k++) {
+        var el = shortlist[k].el;
         if (!usable(el)) continue;
-        var points = score(el);
-        if (points > bestScore) {
-          bestScore = points;
+        examined++;
+        var total = shortlist[k].points + containerBonus(el);
+        if (total > bestScore) {
+          bestScore = total;
           best = el;
         }
       }

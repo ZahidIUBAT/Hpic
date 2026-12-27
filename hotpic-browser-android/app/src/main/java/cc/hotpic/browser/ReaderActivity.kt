@@ -1302,9 +1302,16 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 if (boundUrl != item.url) return@resolveItem
                 val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
                 Thumbs.load(photo, ready.url, Trust.originalVariant(ready.url), referer, 0) { bitmap ->
-                    if (boundUrl == item.url) {
-                        loading.visibility = View.GONE
-                        if (bitmap != null) photo.setImageBitmap(bitmap)
+                    if (boundUrl != item.url) return@load
+                    // The spinner used to be cleared only when a picture arrived, so a
+                    // failed load left it turning over a black page for as long as the
+                    // page stayed open - a picture that "fails" and never says so.
+                    loading.visibility = View.GONE
+                    if (bitmap != null) {
+                        photo.setImageBitmap(bitmap)
+                    } else {
+                        VideoLog.failure("picture not loaded: ${ready.url}")
+                        showHud("This picture didn't load")
                     }
                 }
             }
@@ -1314,6 +1321,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             photo.onTap = null
             photo.onDismiss = null
             boundUrl = null
+            // A recycled page must not keep the previous photo behind whatever arrives
+            // next: the zoom view would show the old picture under the new one.
+            photo.setImageDrawable(null)
         }
     }
 

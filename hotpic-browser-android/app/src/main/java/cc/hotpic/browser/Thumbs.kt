@@ -19,6 +19,16 @@ import java.util.concurrent.Executors
 object ImageLog {
 
     private const val MAX = 24
+
+    /**
+     * One formatter per thread.
+     *
+     * This is called for every thumbnail the grid asks for - a new `SimpleDateFormat` per
+     * picture was an allocation (and a locale lookup) per tile while scrolling.
+     */
+    private val stampFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue() = SimpleDateFormat("HH:mm:ss", Locale.US)
+    }
     private val entries = Collections.synchronizedList(ArrayList<String>())
     private val counts = Collections.synchronizedMap(HashMap<String, Int>())
 
@@ -33,7 +43,7 @@ object ImageLog {
         val key = "$host $tag"
         counts[key] = (counts[key] ?: 0) + 1
         if (entries.size >= MAX) entries.removeAt(0)
-        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val stamp = stampFormat.get()?.format(Date()) ?: ""
         entries.add("$stamp $tag ${shorten(url)}")
     }
 

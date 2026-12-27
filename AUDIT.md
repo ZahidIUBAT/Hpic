@@ -1,3 +1,80 @@
+# 1.37.0 — a deep pass: what the phone feels, made measurable
+
+"Run each action, test UI and smoothness, then fix what you find" needs something that can
+actually fail. Two of the three new tools below found defects that reading had missed, so
+the order of this release is: the tests, then what they caught.
+
+## New checks (all of them run in CI, all of them can fail the build)
+
+* `tools/check-resources.py` — every `android:name` in the manifest has a class and every
+  Activity/Service class is declared; every `R.layout/id/drawable/string/color/style/array`
+  exists; every `findViewById(R.id.x)` names an id that is actually in the layout that
+  screen inflates (resolved through `<include>`); every `Intent(this, X::class.java)` names
+  a declared component. A crash on opening a screen is now a red build, not a phone report.
+* `tools/audit-main-thread.py` — parses every Kotlin function that runs on the main thread
+  by definition (`onCreate`, `onBindViewHolder`, `getView`, `onScrolled`, `onClick`, …) and
+  reports network, DNS, file and bitmap work inside them, unless the body hands the work to
+  a thread. Hard rules (`runBlocking`) fail the build; findings are printed with file:line.
+* `tools/extractor-test/perf.js` — budgets for the shipped page scripts: a 60-card list, a
+  300-item album, the ad guard over 1500 nodes with 20 ad frames, and a search box on a
+  page with 500 inputs.
+
+## What the budget test found
+
+**The search script took 344 ms per call on a busy page.** It ran `usable()` — a
+`getComputedStyle` walk over every ancestor — and two attribute-selector `closest()` calls
+for *every* input before deciding anything. On the site's own pages that is a handful of
+inputs and it never showed; on a page with 500 inputs it is a third of a second of the main
+thread, once per search. The scoring is split in two now: attributes only (name, id,
+placeholder, type, form action) for every input, and the expensive visibility/form checks
+for at most six plausible candidates. **344 ms → 7.5 ms**, same results.
+
+## What the audits found
+
+* **A dropped callback locked paging for the whole session.** Every paging entry point
+  answers nothing while `feedLoading` is set; nothing ever expired that flag. `Repository`
+  now holds it as a 25-second lease (`beginPaging()`), so the next scroll recovers instead
+  of the grid silently never growing again.
+* **The album pager could be left showing "N / M · loading…" forever** — `loadingAlbums`
+  had the same problem, in the screen rather than the repository. It has a watchdog now
+  that clears the flag, restores the counter and allows a retry.
+* **The album pager leaked a page per album swiped.** `onViewRecycled` removed the holder
+  from its map by `bindingAdapterPosition`, which is already `NO_POSITION` at that point —
+  so every holder stayed, with its GridView, its adapter and its bitmaps. Removed by
+  identity instead.
+* **A failed picture in the reader left a spinner over a black page, forever.** The spinner
+  was only hidden when a bitmap arrived. It is hidden either way now, the stale picture is
+  cleared, and the failure says so in the HUD.
+* **The photo grid did five `findViewById` calls and created two listeners per bind.** A
+  per-view `Cell` (thumb, play badge, label, two save views) is built once per view and the
+  click handlers are installed once; `getPositionForView` resolves the position at tap time.
+* **A refresh re-bound every cover.** `AlbumCardAdapter.submit` called
+  `notifyDataSetChanged()` whenever the card list was replaced; identical cards are now left
+  alone and only changed rows are notified.
+* **The downloads screen redrew its whole list several times a second** while one file was
+  downloading (progress arrives throttled, but the adapter rebound every row each time).
+  Only rows whose entry changed are rebound.
+* **`ImageLog` allocated a `SimpleDateFormat` per thumbnail** — a formatter and a locale
+  lookup per tile while scrolling. One per thread now, same for `VideoLog`.
+* **Coil is gone.** Every picture in the app goes through `Thumbs`; the only Coil use left
+  was an `ImageLoaderFactory` that built an OkHttp client nobody called. Removing it drops
+  a second image pipeline (and its classes) from an APK whose whole point is being light.
+
+## Checked and found sound
+
+Manifest/resources/ids: 13 declared components, 17 layouts, 113 ids, no misses. No
+`runBlocking`, no main-thread network or DNS in any UI method (the two `Thread.sleep` calls
+are retry backoffs on worker threads). `ZoomImageView` already sets `scaleType = MATRIX`, so
+pinch and double-tap zoom really do move the picture; it reuses one `Matrix` and allocates
+nothing per frame.
+
+## Still not tested here
+
+Anything that needs the phone: how a transition looks, whether the site's markup matches
+what the extractor expects, real network behaviour. Those stay with the user, and the
+Diagnostics screen carries the facts (search box used, CDN host that answered, last video
+step) to make a one-line report enough.
+
 # 1.36.0 — the five things that were still broken, and a test suite that can fail
 
 The report was short and complete: bookmarks don't auto-save, the video decoder fails,
