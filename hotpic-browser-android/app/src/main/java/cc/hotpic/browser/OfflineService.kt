@@ -65,10 +65,12 @@ class OfflineService : Service() {
                 val url = intent.getStringExtra(EXTRA_URL)
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "HotPic album"
                 if (url.isNullOrBlank() || !Trust.isSiteUrl(url)) {
-                    stopSelf(startId)
-                    return START_NOT_STICKY
+                    // A malformed intent is not a reason to stop: other albums may be
+                    // queued behind it, and stopping here left them queued forever.
+                    CrashGuard.note("offline-bad-intent")
+                } else {
+                    enqueue(url, title)
                 }
-                enqueue(url, title)
             }
         }
         startForegroundNotice()
@@ -77,6 +79,17 @@ class OfflineService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        // The process may keep running long after this service does. Anything left in the
+        // queue is work nobody will do, and an album left in `known` can never be
+        // requested again - so both are emptied here.
+        alive = false
+        running.set(false)
+        known.clear()
+        queue.clear()
+        super.onDestroy()
+    }
 
     private fun startWorker() {
         running.set(true)
@@ -455,7 +468,12 @@ class OfflineService : Service() {
         /** Queues an album and makes sure the service is up. Safe to call repeatedly. */
         fun request(context: Context, albumUrl: String, title: String) {
             if (!Trust.isSiteUrl(albumUrl)) return
-            if (!known.add(albumUrl)) return
+            // De-duplicate only while a worker is actually running. The old check trusted
+            // `known` on its own, so one cancelled or killed run left every album it had
+            // touched marked "queued" for the life of the process - starring an album
+            // then did nothing at all, which is what "auto save doesn't work" looked like.
+            if (alive && known.contains(albumUrl)) return
+            known.add(albumUrl)
             queue.addLast(albumUrl to title.ifBlank { "HotPic album" })
             try {
                 val intent = Intent(context, OfflineService::class.java)

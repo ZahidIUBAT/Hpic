@@ -151,8 +151,28 @@ object HostResolver : Dns {
         return entry.source
     }
 
-    /** System resolver only, for callers that must not wait on the fallbacks. */
-    fun systemOnly(hostname: String): List<InetAddress> = Dns.SYSTEM.lookup(hostname)
+    /**
+     * System resolver only, for callers that must not wait on the fallbacks.
+     *
+     * Cached, including the failures: this is what [Trust.refreshCdnHost] walks when it
+     * looks for a live CDN name, and six uncached lookups per call on a network whose DNS
+     * is being tampered with is how a "quick check" turned into a stall.
+     */
+    fun systemOnly(hostname: String): List<InetAddress> {
+        val now = System.currentTimeMillis()
+        cache[hostname]?.let { entry -> if (entry.expires > now) return entry.addresses }
+        val addresses = try {
+            Dns.SYSTEM.lookup(hostname)
+        } catch (error: Throwable) {
+            emptyList()
+        }
+        if (addresses.isEmpty()) {
+            remember(hostname, emptyList(), now + NEGATIVE_TTL_MS, "failed")
+        } else {
+            remember(hostname, addresses, now + TTL_MS, "system")
+        }
+        return addresses
+    }
 
     /** Every method, one host, printed. Used by the media probe. */
     fun diagnose(hostname: String): String {

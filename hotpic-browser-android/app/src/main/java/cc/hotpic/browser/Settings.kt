@@ -19,6 +19,7 @@ object Settings {
     private const val KEY_PRELOAD = "preload_albums"
     private const val KEY_OFFLINE_FAVOURITES = "offline_favourites"
     private const val KEY_SEARCH_TEMPLATE = "search_template"
+    private const val KEY_LIVE_CDN = "live_cdn"
     private const val KEY_APP_LOCK = "app_lock"
     private const val KEY_PARALLEL_FETCH = "parallel_fetch"
     private const val KEY_AUTO_UPDATE = "auto_update"
@@ -90,6 +91,15 @@ object Settings {
      * Discovered on the device the first time a search URL answers with albums, then
      * kept, so later searches cost exactly one request.
      */
+    /** The numbered CDN that answered last time, so a restart need not probe again. */
+    var liveCdn: String?
+        get() = prefs()?.getString(KEY_LIVE_CDN, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            val editor = prefs()?.edit() ?: return
+            if (value.isNullOrBlank()) editor.remove(KEY_LIVE_CDN) else editor.putString(KEY_LIVE_CDN, value)
+            editor.apply()
+        }
+
     var searchTemplate: String?
         get() = prefs()?.getString(KEY_SEARCH_TEMPLATE, null)
         set(value) {

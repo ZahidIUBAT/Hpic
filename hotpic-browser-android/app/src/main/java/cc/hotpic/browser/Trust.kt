@@ -137,6 +137,11 @@ object Trust {
 
     private val liveCdn = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
+    private val probing = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** The CDN name the site has used most recently, used only as a last guess. */
+    const val DEFAULT_CDN = "cdn5.kiwi99.space"
+
     /**
      * The CDN host that actually answers, chosen once per session.
      *
@@ -148,24 +153,55 @@ object Trust {
      */
     fun liveCdnHost(): String? {
         liveCdn.get()?.let { return it }
-        for (name in cdnNames) {
-            val answers = try {
-                HostResolver.systemOnly(name)
-            } catch (error: Throwable) {
-                emptyList()
-            }
-            if (answers.isEmpty()) continue
-            if (liveCdn.compareAndSet(null, name)) {
-                extraMediaHosts.add(name)
-            }
-            return liveCdn.get()
-        }
-        return null
+        // Read on demand, not at class load: Trust can be touched before the app's
+        // preferences exist, and a value read too early is a value lost for the session.
+        val stored = Settings.liveCdn ?: return null
+        liveCdn.compareAndSet(null, stored)
+        return liveCdn.get()
     }
 
-    /** Forget the chosen CDN host, so the next request looks again. */
+    /**
+     * Looks up which numbered CDN answers, off the calling thread, at most once at a time.
+     *
+     * This used to resolve six names *inline*, and it is called from
+     * [Media.playableUrl] and [Thumbs.variants] - which run on the main thread while a
+     * grid binds. One slow or failing lookup therefore stalled the list under the user's
+     * finger: the "scrolling sticks" report. The answer is also written to Settings, so a
+     * restart does not have to ask again.
+     */
+    fun refreshCdnHost() {
+        if (liveCdn.get() != null) return
+        if (!probing.compareAndSet(false, true)) return
+        val thread = Thread {
+            try {
+                for (name in cdnNames) {
+                    val answers = try {
+                        HostResolver.systemOnly(name)
+                    } catch (error: Throwable) {
+                        emptyList()
+                    }
+                    if (answers.isEmpty()) continue
+                    liveCdn.set(name)
+                    Settings.liveCdn = name
+                    extraMediaHosts.add(name)
+                    return@Thread
+                }
+                // Nothing answered. Keep the last known name (or the default) and let the
+                // next app start ask again rather than hammering DNS on this one.
+            } finally {
+                probing.set(false)
+            }
+        }
+        thread.isDaemon = true
+        thread.name = "cdn-probe"
+        thread.start()
+    }
+
+    /** Forget the chosen CDN host, and look again in the background. */
     fun resetCdnHost() {
         liveCdn.set(null)
+        Settings.liveCdn = null
+        refreshCdnHost()
     }
 
     /**
@@ -179,6 +215,8 @@ object Trust {
         val uri = parse(raw) ?: return raw
         val host = uri.host?.lowercase() ?: return raw
         if (!cdnHost.matches(host)) return raw
+        // Only a *known* live name is worth rewriting to: guessing here would replace a
+        // working address with a dead one.
         val live = liveCdnHost() ?: return raw
         if (live.equals(host, ignoreCase = true)) return raw
         return try {
@@ -218,7 +256,7 @@ object Trust {
             if (!isSiteHost(host)) return null
             val path = uri.path ?: return null
             if (!path.startsWith("/uploads/")) return null
-            val target = liveCdnHost() ?: "cdn5.kiwi99.space"
+            val target = liveCdnHost() ?: DEFAULT_CDN
             uri.buildUpon().authority(target).build().toString()
         } catch (error: Exception) {
             null

@@ -161,6 +161,12 @@ object Thumbs {
                 if (attempts.size > 4000) attempts.clear()
                 if (permanent.size > 6000) permanent.clear()
                 attempts[key] = tries
+                if (tries == MAX_ATTEMPTS && Trust.liveCdnHost() == null) {
+                    // Every candidate failed and the CDN name is still the built-in guess:
+                    // ask which numbered CDN answers, for the next attempt and the next
+                    // screen. It runs in the background; nothing waits for it.
+                    Trust.refreshCdnHost()
+                }
                 if (!hopeless && tries < MAX_ATTEMPTS) {
                     main.postDelayed({
                         val stillWanted = onBitmap != null || view.tag == null || view.tag == key
@@ -248,6 +254,14 @@ object Thumbs {
             } catch (error: Throwable) {
                 CrashGuard.note("offline-read-failed")
             }
+        }
+        // A tile whose page has not been read yet is addressed by its *page*
+        // (`/i/<id>`): that is not a file, and asking for it only ever answers HTML.
+        // It is not a permanent failure either - the address changes as soon as the page
+        // is read - so it is skipped without latching anything.
+        if (Trust.isItemUrl(url)) {
+            ImageLog.skip("item page, not a file")
+            return null
         }
         if (!Trust.isMediaUrl(url)) {
             // Keep the host in the log: "which host was refused" is the one fact that

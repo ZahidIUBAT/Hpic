@@ -35,6 +35,15 @@ class BrowserActivity : Activity() {
     private lateinit var address: EditText
     private lateinit var progress: ProgressBar
 
+    /** The site's one search script, shared with the hidden engine. */
+    private val searchScript: String by lazy {
+        try {
+            assets.open("hotpic-search.js").bufferedReader().use { it.readText() }
+        } catch (error: Exception) {
+            ""
+        }
+    }
+
     /** Set when this view was opened to run a search on the site itself. */
     private var searchQuery: String? = null
     private var searchSubmitted = false
@@ -215,10 +224,14 @@ class BrowserActivity : Activity() {
             "\"" + query.replace("\"", "") + "\""
         }
         try {
-            view.evaluateJavascript(SEARCH_SCRIPT.replace("__QUERY__", literal)) { result ->
+            val script = searchScript + "\n;window.__hotpicSearch(" + literal + ");"
+            view.evaluateJavascript(script) { result ->
                 val outcome = result?.trim()?.trim('"').orEmpty()
                 if (outcome == "submit" || outcome == "navigate") {
                     searchSubmitted = true
+                } else if (outcome == "skip") {
+                    // An upload/edit form is not a search page: nothing was typed.
+                    toast("This page has no search box — open the home page first")
                 } else {
                     toast("No search box found on this page")
                 }
@@ -299,47 +312,5 @@ class BrowserActivity : Activity() {
         const val EXTRA_URL = "browser_url"
         const val EXTRA_SEARCH = "browser_search"
 
-        /**
-         * Finds the search box, fills it, and submits it. A box without a form is
-         * handled too: the site's header search is exactly that shape, and it answers by
-         * navigating, which is all this view needs.
-         */
-        private val SEARCH_SCRIPT = """
-            (function(q){
-              try {
-                var inputs = Array.prototype.slice.call(
-                  document.querySelectorAll('input[type=search], input[type=text], input[name]'));
-                var input = null;
-                for (var i = 0; i < inputs.length; i++) {
-                  var el = inputs[i];
-                  var type = (el.type || 'text').toLowerCase();
-                  if (type === 'hidden' || type === 'checkbox' || type === 'radio' || type === 'submit') continue;
-                  if (el.offsetParent === null) continue;
-                  input = el;
-                  break;
-                }
-                if (!input) return 'none';
-                input.focus();
-                input.value = q;
-                input.dispatchEvent(new Event('input', {bubbles: true}));
-                input.dispatchEvent(new Event('change', {bubbles: true}));
-                var form = input.form;
-                if (form) {
-                  try { form.requestSubmit ? form.requestSubmit() : form.submit(); return 'submit'; }
-                  catch (e) { }
-                }
-                var keys = ['keydown', 'keypress', 'keyup'];
-                for (var k = 0; k < keys.length; k++) {
-                  input.dispatchEvent(new KeyboardEvent(keys[k], {
-                    key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
-                  }));
-                }
-                var scope = input.closest('form, header, nav, .search, [class*=search]') || document.body;
-                var button = scope.querySelector('button[type=submit], button.search, [class*=search] button, button');
-                if (button) { button.click(); return 'navigate'; }
-                return 'navigate';
-              } catch (e) { return 'none'; }
-            })(__QUERY__)
-        """.trimIndent()
     }
 }
