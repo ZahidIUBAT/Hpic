@@ -141,6 +141,17 @@ class DownloadsActivity : Activity() {
         private val items = ArrayList<DownloadStore.Entry>()
 
         fun submit(entries: List<DownloadStore.Entry>) {
+            // Progress arrives several times a second. Rebinding every row made the whole
+            // list redraw (and its progress bars restart) while one file was downloading;
+            // only rows that actually changed are touched.
+            if (entries.size == items.size && items.indices.all { items[it].id == entries[it].id }) {
+                val changed = items.indices.filter { items[it] != entries[it] }
+                if (changed.isEmpty()) return
+                items.clear()
+                items.addAll(entries)
+                for (index in changed) notifyItemChanged(index)
+                return
+            }
             items.clear()
             items.addAll(entries)
             notifyDataSetChanged()

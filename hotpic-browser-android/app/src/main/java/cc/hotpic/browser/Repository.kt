@@ -29,6 +29,8 @@ object Repository {
 
     private const val FEED_SCROLL_LIMIT = 8
     /** How long one "load more" may spend guessing addresses before giving up. */
+    /** How long the paging lock may be held before it is treated as lost. */
+    private const val PAGING_LEASE_MS = 25_000L
     private const val PAGE_BUDGET_MS = 12_000L
     /** The whole site-search sweep gets this long before it reports what it tried. */
     private const val SEARCH_BUDGET_MS = 15_000L
@@ -108,6 +110,26 @@ object Repository {
     /** The same, per section: which page each open section is showing. */
     private val sectionPages = HashMap<String, Int>()
     private var feedLoading = false
+    private var pagingSince = 0L
+
+    /**
+     * Takes the "a page is loading" lock, and breaks it when it has been held too long.
+     *
+     * Every paging call answers `false, null` while `feedLoading` is set, so a single
+     * callback that never arrives - a thread that died, an engine job dropped during a
+     * rotation - locked paging for the rest of the session: the grid simply stopped
+     * growing and nothing on screen said why. A lease expires; a lock does not.
+     */
+    private fun beginPaging(): Boolean {
+        val now = System.currentTimeMillis()
+        if (feedLoading) {
+            if (now - pagingSince < PAGING_LEASE_MS) return false
+            CrashGuard.note("paging-lease-expired")
+        }
+        feedLoading = true
+        pagingSince = now
+        return true
+    }
     private var feedError: String? = null
 
     private class Section(
@@ -393,11 +415,10 @@ object Repository {
             callback(false, "Engine not ready")
             return
         }
-        if (feedLoading) {
+        if (!beginPaging()) {
             callback(false, null)
             return
         }
-        feedLoading = true
         if (refresh || feed.isEmpty()) {
             feedScrolls = 0
             // A list page is server-rendered: read the HTML instead of paying for a
@@ -565,11 +586,10 @@ object Repository {
             callback(false, "No more results.")
             return
         }
-        if (feedLoading) {
+        if (!beginPaging()) {
             callback(false, null)
             return
         }
-        feedLoading = true
         val number = searchPages + 1
         val candidates = LinkedHashSet<String>()
         searchNext?.let { candidates.add(it) }
@@ -618,15 +638,17 @@ object Repository {
         }
         val warmed = pendingPages.removeFirstOrNull()
         if (warmed != null && !feedLoading) {
-            feedLoading = true
+            if (!beginPaging()) {
+                callback(false, null)
+                return
+            }
             applyFeedPage(warmed, callback)
             return
         }
-        if (feedLoading) {
+        if (!beginPaging()) {
             callback(false, null)
             return
         }
-        feedLoading = true
         val candidates = LinkedHashSet<String>()
         nextPageUrl?.let { candidates.add(it) }
         val from = pageNumber + 1
@@ -1368,15 +1390,14 @@ object Repository {
             callback(false, "That is not a HotPic link.")
             return
         }
-        if (feedLoading) {
-            callback(false, null)
-            return
-        }
         val section = sections[url] ?: run {
             callback(false, "Open the section again to page it.")
             return
         }
-        feedLoading = true
+        if (!beginPaging()) {
+            callback(false, null)
+            return
+        }
         CrashGuard.note("section-more")
         val number = (sectionPages[url] ?: 1) + 1
         val base = url.trimEnd('/')

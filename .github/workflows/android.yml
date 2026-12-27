@@ -54,6 +54,7 @@ jobs:
           npm install --no-audit --no-fund
           node run.js
           node search.js
+          node perf.js
 
   build:
     name: Assemble debug + release
@@ -69,6 +70,14 @@ jobs:
       - name: Check layout parameters
         shell: bash
         run: python3 tools/check-layouts.py
+
+      - name: Check every screen and resource exists
+        shell: bash
+        run: python3 tools/check-resources.py
+
+      - name: Audit main-thread work
+        shell: bash
+        run: python3 tools/audit-main-thread.py
 
       - name: Resolve version
         id: version

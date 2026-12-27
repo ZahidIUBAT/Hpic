@@ -16,6 +16,11 @@ import java.util.Locale
  */
 object VideoLog {
 
+    /** One formatter per thread: the log is written on the player and network threads. */
+    private val stampFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue() = SimpleDateFormat("HH:mm:ss", Locale.US)
+    }
+
     private const val MAX = 14
     private val entries = Collections.synchronizedList(ArrayList<String>())
 
@@ -34,7 +39,7 @@ object VideoLog {
 
     private fun record(text: String) {
         if (entries.size >= MAX) entries.removeAt(0)
-        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val stamp = stampFormat.get()?.format(Date()) ?: ""
         entries.add("$stamp $text")
     }
 
