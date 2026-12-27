@@ -27,6 +27,25 @@ val signedAlias = if (customKeystore != null) customAlias else "hotpic"
 val signedKeyPassword = if (customKeystore != null) customKeyPassword else "hotpicci"
 val hasSigningKey = signedKeystore.exists()
 
+// One source of truth for the version: BUILD_VERSION.txt in the project root, holding
+// the version name on line 1 and the version code on line 2. CI and local builds may still
+// override both with -PappVersionName / -PappVersionCode, but a build that forgets to pass
+// them used to fall back to 1.0.0 / code 1 - an APK that cannot install over any earlier
+// release ("App not installed", no explanation) and that reported the wrong version in
+// every crash report. A missing or malformed file is now a build error instead.
+val versionFile = rootProject.file("BUILD_VERSION.txt")
+val versionLines = if (versionFile.isFile) {
+    versionFile.readLines().map { it.trim().removePrefix("\uFEFF") }.filter { it.isNotEmpty() }
+} else {
+    emptyList()
+}
+val fileVersionName = versionLines.getOrNull(0).orEmpty()
+val fileVersionCode = versionLines.getOrNull(1).orEmpty()
+require(fileVersionName.isNotEmpty() && (fileVersionCode.toIntOrNull() ?: 0) > 0) {
+    "BUILD_VERSION.txt must hold the version name on line 1 and the version code (> 0) on line 2; " +
+        "found name='$fileVersionName' code='$fileVersionCode' in ${versionFile.absolutePath}"
+}
+
 android {
     namespace = "cc.hotpic.browser"
     compileSdk = 35
@@ -35,8 +54,8 @@ android {
         applicationId = "cc.hotpic.browser"
         minSdk = 26
         targetSdk = 34
-        versionCode = providers.gradleProperty("appVersionCode").orElse("1").get().toInt()
-        versionName = providers.gradleProperty("appVersionName").orElse("1.0.0").get()
+        versionCode = providers.gradleProperty("appVersionCode").orElse(fileVersionCode).get().toInt()
+        versionName = providers.gradleProperty("appVersionName").orElse(fileVersionName).get()
     }
 
     signingConfigs {

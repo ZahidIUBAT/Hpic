@@ -39,7 +39,7 @@ class HotPicApp : Application() {
         try {
             registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
                 override fun onActivityStarted(activity: android.app.Activity) {
-                    AppLock.noteVisible()
+                    AppLock.noteVisible(activity)
                     // Every window is private while the lock is on, and any screen other
                     // than home is replaced by home when an unlock is owed.
                     AppLock.secure(activity)
@@ -47,14 +47,18 @@ class HotPicApp : Application() {
                 }
 
                 override fun onActivityStopped(activity: android.app.Activity) {
-                    AppLock.noteHidden()
+                    AppLock.noteHidden(activity)
                 }
 
                 override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) = Unit
                 override fun onActivityResumed(activity: android.app.Activity) = Unit
                 override fun onActivityPaused(activity: android.app.Activity) = Unit
                 override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
-                override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+                override fun onActivityDestroyed(activity: android.app.Activity) {
+                    // A screen that finished inside onCreate never started; removing it is a
+                    // no-op, and a screen destroyed without a stop cannot pin the set open.
+                    AppLock.noteHidden(activity)
+                }
             })
         } catch (error: Throwable) {
             CrashGuard.note("app-lock-callbacks-failed")

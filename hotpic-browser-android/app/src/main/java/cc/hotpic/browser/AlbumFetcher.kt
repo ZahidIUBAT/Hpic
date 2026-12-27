@@ -77,13 +77,18 @@ object AlbumFetcher {
         )
         for (selector in selectors) {
             for (anchor in document.select(selector)) {
-                val url = anchor.absUrl("href").ifEmpty { anchor.attr("href") }
-                if (!Trust.isSiteUrl(url)) continue
-                if (!PROFILE_PATH.containsMatchIn(url)) continue
+                val raw = anchor.absUrl("href").ifEmpty { anchor.attr("href") }
+                if (raw.isBlank() || !Trust.isSiteUrl(raw)) continue
+                // The path identifies the profile; a query or fragment after it (`?tab=albums`,
+                // `#uploads`) is not part of the username. Matching the raw address meant the
+                // byline - and with it the uploader row - vanished from every album whose
+                // profile link carried one.
+                val clean = raw.substringBefore('#').substringBefore('?').trimEnd('/')
+                if (!PROFILE_PATH.containsMatchIn(clean)) continue
                 val name = anchor.text().trim().ifEmpty { anchor.attr("title").trim() }
                 if (name.isEmpty() || name.length > 48) continue
                 if (name.equals("Uploader", true) || name.equals("Profile", true)) continue
-                return Author(name = name, url = url.substringBefore('#').trimEnd('/'))
+                return Author(name = name, url = clean)
             }
         }
         return null
@@ -128,7 +133,10 @@ object AlbumFetcher {
         val text = heading?.text()?.trim().orEmpty()
         if (text.isNotEmpty()) return text
         val raw = document.title().trim()
-        return if (raw.isEmpty()) "HotPic album" else raw.split(" - ", " | ").first().trim()
+        if (raw.isEmpty()) return "HotPic album"
+        // Only the site's own suffix is dropped. Splitting on every separator turned
+        // "Tokyo - Night" into "Tokyo" and "My album - Part 1 - HotPic" into "My album".
+        return raw.replace(SITE_TITLE_SUFFIX, "").trim().ifEmpty { "HotPic album" }
     }
 
     /**
@@ -159,7 +167,11 @@ object AlbumFetcher {
             val kind = if (VIDEO_ROUTE.containsMatchIn(page) || looksLikeVideo(anchor)) KIND_VIDEO else KIND_IMAGE
             val title = image?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
             out.add(AlbumLink(page = page, thumb = thumb, kind = kind, title = title))
-            if (out.size >= MAX_LINKS) break
+            if (out.size >= MAX_LINKS) {
+                // A cap must be visible in the diagnostic report, not silent.
+                CrashGuard.note("album-links-capped")
+                break
+            }
         }
         return out
     }
@@ -211,15 +223,24 @@ object AlbumFetcher {
             val text = script.data()
             if (text.isBlank()) continue
             for (match in CONTENT_URL.findAll(text)) {
-                val canonical = canonicalMediaUrl(unescape(match.groupValues[1])) ?: continue
+                val key = match.groupValues[1].lowercase(Locale.US)
+                val canonical = canonicalMediaUrl(unescape(match.groupValues[2])) ?: continue
                 if (!Trust.isMediaUrl(canonical)) continue
+                // Only contentUrl/contentURL are declared to be the file. A bare "url" is any
+                // address in the block - the page, the profile, the publisher's logo - and
+                // a logo ending in .png passed every other filter and was collected as one of
+                // the album's pictures.
+                if (key == "url" && BRANDING_PATH.containsMatchIn(canonical)) continue
                 val path = canonical.lowercase(Locale.US)
                 if (path.contains("/thumb/") || path.contains("/thumbnail/")) continue
                 if (!EXTENSION.containsMatchIn(path)) continue
                 if (!seen.add(canonical)) continue
                 val kind = detectMediaKind(canonical) ?: continue
                 out.add(MediaItem(url = canonical, kind = kind))
-                if (out.size >= MAX_MEDIA) return out
+                if (out.size >= MAX_MEDIA) {
+                    CrashGuard.note("album-media-capped")
+                    return out
+                }
             }
         }
         return out
@@ -248,7 +269,17 @@ object AlbumFetcher {
     )
     private val VIDEO_ROUTE = Regex("""^https?://[^/]+/(?:v|video|videos|watch)/""", RegexOption.IGNORE_CASE)
     private val CONTENT_URL = Regex(
-        "\"(?:contentUrl|contentURL|url)\"\\s*:\\s*\"([^\"]+)\"",
+        "\"(contentUrl|contentURL|url)\"\\s*:\\s*\"([^\"]+)\"",
+        RegexOption.IGNORE_CASE
+    )
+    /** Branding, not album content: og-image, logo, avatar, banner, favicon, sprite. */
+    private val BRANDING_PATH = Regex(
+        "(?:^|/)(?:og[-_]?image|logo|logos|avatar|avatars|banner|banners|icon|icons|favicon|sprite|sprites)(?:[-_.][^/?#]*)?(?:[?#]|$)",
+        RegexOption.IGNORE_CASE
+    )
+    /** " - HotPic", " | HotPic.cc", " — HotPic Album": the site's own suffix. */
+    private val SITE_TITLE_SUFFIX = Regex(
+        """\s*[-–—|·:]\s*HotPic(?:\.cc|\s+Album)?\s*$""",
         RegexOption.IGNORE_CASE
     )
     private val EXTENSION = Regex(

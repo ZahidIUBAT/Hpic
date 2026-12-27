@@ -47,8 +47,25 @@ object AlbumCache {
         }
     }
 
-    private fun key(url: String): String = "album:$url"
+    /**
+     * The address a stored copy is filed under.
+     *
+     * Keyed by the album's *path*, not by the address that was typed or returned: the site
+     * answers `hotpic.cc/album/x` with `www.hotpic.cc/album/x/`, so keying writes by the
+     * served address and reads by the requested one meant the cache never hit on exactly
+     * the albums that had been through a redirect - the "instant paint" it exists for never
+     * happened. One album now has one key, whichever spelling reached it.
+     */
+    private fun key(url: String): String = "album:" + pathOf(url)
 
-    private fun samePage(a: String, b: String): Boolean =
-        a.trimEnd('/').equals(b.trimEnd('/'), ignoreCase = true)
+    /** Host, scheme, query, fragment and trailing slash all removed. */
+    private fun pathOf(url: String): String {
+        val bare = url.trim().substringBefore('#').substringBefore('?')
+        val withoutScheme = bare.substringAfter("://", bare)
+        val path = withoutScheme.substringAfter('/', "").trim('/')
+        // No path at all (a bare host) keeps something stable rather than colliding on "".
+        return path.ifEmpty { withoutScheme.trim('/').lowercase() }
+    }
+
+    private fun samePage(a: String, b: String): Boolean = pathOf(a) == pathOf(b)
 }

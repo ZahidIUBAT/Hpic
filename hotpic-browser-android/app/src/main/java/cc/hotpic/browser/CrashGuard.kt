@@ -42,13 +42,18 @@ object CrashGuard {
         private set
 
     fun note(value: String) {
-        if (value == stage) return
-        stage = value
-        val context = appContext ?: return
-        try {
-            File(context.filesDir, STAGE_NAME).writeText(value)
-        } catch (ignored: Throwable) {
-            // Diagnostics only.
+        // Compare-and-write under one lock: two threads noting different stages could
+        // otherwise leave the file describing a stage the app had already left, which is
+        // exactly the line a crash report is read for.
+        synchronized(this) {
+            if (value == stage) return
+            stage = value
+            val context = appContext ?: return
+            try {
+                File(context.filesDir, STAGE_NAME).writeText(value)
+            } catch (ignored: Throwable) {
+                // Diagnostics only.
+            }
         }
     }
 

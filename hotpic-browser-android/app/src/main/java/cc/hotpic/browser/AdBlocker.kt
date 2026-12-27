@@ -77,11 +77,15 @@ object AdBlocker {
 
     fun isBlockedHost(host: String?): Boolean {
         if (host.isNullOrBlank()) return false
-        val normalized = host.lowercase()
-        for (entry in blockedHosts) {
-            if (normalized == entry || normalized.endsWith(".$entry")) return true
+        // Walk the labels instead of scanning the whole list: this runs for every subresource
+        // of every page, and the old loop was ~200 string comparisons per request.
+        var candidate = host.lowercase().trimEnd('.')
+        while (true) {
+            if (blockedHosts.contains(candidate)) return true
+            val dot = candidate.indexOf('.')
+            if (dot < 0) return false
+            candidate = candidate.substring(dot + 1)
         }
-        return false
     }
 
     fun isBlocked(uri: Uri?): Boolean {
