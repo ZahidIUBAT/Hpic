@@ -79,11 +79,31 @@ object Repository {
     private var warmingPage = false
 
     /**
-     * True while the grid shows a *view* — search results or bookmarks — rather than the
-     * site's own list. A view has no next page: paging it would append the front page's
-     * albums under a search.
+     * True while the grid shows a *view* — bookmarks, a page read in the site view —
+     * rather than one of the site's own paged lists.
      */
     private var feedIsView = false
+
+    /**
+     * What the list on screen is, and therefore what "more" means.
+     *
+     * Every caller of [loadMoreFeed] (the home grid, the album pager) used to get the
+     * home list's next page, whatever was actually on screen: after a search, scrolling
+     * to the bottom appended the front page's albums under the results. The source is
+     * recorded when the list is installed, and the paging follows it.
+     */
+    enum class Source { HOME, SECTION, SEARCH, VIEW }
+
+    private var feedSource = Source.HOME
+
+    /** What the list on screen is, for screens that need to know how it pages. */
+    val source: Source get() = feedSource
+
+    /** The search address that answered, and where it continues. */
+    private var searchBase: String? = null
+    private var searchNext: String? = null
+    private var searchPages = 0
+    private var searchQuery: String = ""
 
     /** The same, per section: which page each open section is showing. */
     private val sectionPages = HashMap<String, Int>()
@@ -268,6 +288,9 @@ object Repository {
             engine = SiteEngine(WebView(context))
             initError = null
             hydrate()
+            // Learn the site's search form now, off the main thread, so the first search
+            // is one request instead of a sweep of twelve guessed addresses.
+            resolver.execute { rememberSearchTemplate() }
         } catch (error: Throwable) {
             engine = null
             initError = "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
@@ -443,16 +466,20 @@ object Repository {
     fun warmNextPage() {
         if (warmingPage || pendingPages.size >= 2) return
         if (feed.isEmpty() || feedIsView) return
+        // Only the home list is warmed: a section or a search has its own next page, and
+        // warming the front pages there is exactly how the wrong albums got appended.
+        if (feedSource != Source.HOME) return
         val listUrl = feedUrl.ifBlank { Trust.HOME_URL }
         if (!samePage(listUrl, Trust.HOME_URL)) return
         warmingPage = true
         val candidates = LinkedHashSet<String>()
         nextPageUrl?.let { candidates.add(it) }
         val from = pageNumber + 1
+        val base = listUrl.trimEnd('/')
         for (number in from..(from + 2)) {
-            candidates.add("${Trust.HOME_URL}?page=$number")
-            candidates.add("${Trust.HOME_URL}page/$number")
-            candidates.add("${Trust.HOME_URL}page/$number/")
+            candidates.addAll(pagedVariants(base, number))
+            candidates.add("$base/page/$number")
+            candidates.add("$base/page/$number/")
         }
         val referer = listUrl
         resolver.execute {
@@ -487,7 +514,101 @@ object Repository {
         }
     }
 
+    /**
+     * The addresses a list could continue at, for one page number.
+     *
+     * An address that already carries a query string needs `&page=`, not `?page=` — the
+     * old builder produced `/search?q=x?page=2`, which is a search for the literal text
+     * "x?page=2". Both spellings and both `/page/N` shapes are offered, because the site
+     * has used each of them at some point.
+     */
+    private fun pagedVariants(url: String, number: Int): List<String> {
+        if (url.isBlank()) return emptyList()
+        val out = LinkedHashSet<String>()
+        val trimmed = url.trimEnd('/')
+        if (url.contains('?')) {
+            out.add("$url&page=$number")
+            out.add("$url&p=$number")
+            out.add("$trimmed/page/$number")
+            out.add("$trimmed/page/$number/")
+        } else {
+            out.add("$url?page=$number")
+            out.add("$url?p=$number")
+            out.add("$trimmed/page/$number")
+            out.add("$trimmed/page/$number/")
+            out.add("$trimmed/?page=$number")
+        }
+        return out.toList()
+    }
+
+    /** What "more" means depends on the list that is on screen. */
     fun loadMoreFeed(callback: (Boolean, String?) -> Unit) {
+        when (feedSource) {
+            Source.SEARCH -> loadMoreSearch(callback)
+            Source.SECTION -> {
+                val section = feedUrl.ifBlank { Trust.HOME_URL }
+                if (sections.containsKey(section)) loadMoreSection(section, callback)
+                else pageWithEngine(section, callback)
+            }
+            Source.VIEW -> pageWithEngine(feedUrl.ifBlank { Trust.HOME_URL }, callback)
+            Source.HOME -> loadMoreHome(callback)
+        }
+    }
+
+    /** The next page of the search results on screen. */
+    private fun loadMoreSearch(callback: (Boolean, String?) -> Unit) {
+        val base = searchBase
+        if (base == null || !Trust.isSiteUrl(base)) {
+            callback(false, "No more results.")
+            return
+        }
+        if (feedLoading) {
+            callback(false, null)
+            return
+        }
+        feedLoading = true
+        val number = searchPages + 1
+        val candidates = LinkedHashSet<String>()
+        searchNext?.let { candidates.add(it) }
+        candidates.addAll(pagedVariants(base, number))
+        CrashGuard.note("search-more")
+        resolver.execute {
+            var found: FeedFetcher.Page? = null
+            val deadline = System.currentTimeMillis() + PAGE_BUDGET_MS
+            for (url in candidates) {
+                if (System.currentTimeMillis() > deadline) break
+                if (!Trust.isSiteUrl(url)) continue
+                val page = try {
+                    FeedFetcher.fetch(url, Trust.HOME_URL)
+                } catch (error: Throwable) {
+                    null
+                }
+                if (page == null || page.cards.isEmpty()) continue
+                found = page
+                break
+            }
+            val result = found
+            handler.post {
+                feedLoading = false
+                if (result == null) {
+                    callback(false, "No more results.")
+                    return@post
+                }
+                searchPages = number
+                searchNext = result.next
+                if (result.url.isNotBlank()) searchBase = result.url
+                val added = merge(result.cards)
+                if (added > 0) {
+                    prefetchNewAlbums()
+                    prefetchCovers()
+                }
+                lastSearchReport += "\nmore: ${result.url.substringAfter("hotpic.cc")} -> ${result.cards.size}"
+                callback(added > 0, if (added == 0) "No more results." else null)
+            }
+        }
+    }
+
+    private fun loadMoreHome(callback: (Boolean, String?) -> Unit) {
         if (feedIsView) {
             callback(false, "No more albums.")
             return
@@ -506,10 +627,11 @@ object Repository {
         val candidates = LinkedHashSet<String>()
         nextPageUrl?.let { candidates.add(it) }
         val from = pageNumber + 1
+        val base = feedUrl.ifBlank { Trust.HOME_URL }.trimEnd('/')
         for (number in from..(from + 2)) {
-            candidates.add("${Trust.HOME_URL}?page=$number")
-            candidates.add("${Trust.HOME_URL}page/$number")
-            candidates.add("${Trust.HOME_URL}page/$number/")
+            candidates.addAll(pagedVariants(base, number))
+            candidates.add("$base/page/$number")
+            candidates.add("$base/page/$number/")
         }
         val referer = feedUrl.ifBlank { Trust.HOME_URL }
         resolver.execute {
@@ -681,11 +803,13 @@ object Repository {
         links: Map<String, String>,
         tags: List<TagLink> = emptyList(),
         /** Search results are a view, not a new home feed: never overwrite the snapshot. */
-        persist: Boolean = true
+        persist: Boolean = true,
+        source: Source = Source.HOME
     ) {
         // Warmed pages belong to the list they were fetched for.
         pendingPages.clear()
-        feedIsView = !persist
+        feedSource = source
+        feedIsView = source == Source.VIEW || !persist
         feed.clear()
         merge(cards)
         prefetchCovers()
@@ -717,7 +841,7 @@ object Repository {
      */
     fun showCards(cards: List<AlbumCard>, title: String) {
         if (cards.isEmpty()) return
-        install(cards, title, "", nav, persist = false)
+        install(cards, title, "", nav, persist = false, source = Source.VIEW)
     }
 
     /** Fetches the first few albums in the background: opening them then costs nothing. */
@@ -783,6 +907,11 @@ object Repository {
             return
         }
         CrashGuard.note("search")
+        // A new query starts its own paging: the previous search's next page belongs to
+        // the previous search.
+        searchBase = null
+        searchNext = null
+        searchPages = 0
         resolver.execute {
             val trace = ArrayList<String>()
             val found = LinkedHashMap<String, AlbumCard>()
@@ -800,6 +929,13 @@ object Repository {
                 val page = FeedFetcher.fetch(tag.url, Trust.HOME_URL)
                 val cards = page?.cards.orEmpty()
                 trace.add("tag ${tag.label}: ${cards.size} albums")
+                if (cards.isNotEmpty()) {
+                    // A tag page is a paged list like any other: remember it so "more"
+                    // can continue the results instead of appending the front page.
+                    searchBase = page?.url?.takeIf { it.isNotBlank() } ?: tag.url
+                    searchNext = page?.next
+                    searchPages = 1
+                }
                 for (card in cards) found.putIfAbsent(card.url, card)
             }
 
@@ -817,6 +953,9 @@ object Repository {
                     trace.add("${url.substringAfter("hotpic.cc").ifBlank { url }} -> ${cards.size}")
                     if (cards.isNotEmpty()) {
                         rememberSearchTemplate(url, trimmed)
+                        searchBase = page?.url?.takeIf { it.isNotBlank() } ?: url
+                        searchNext = page?.next
+                        searchPages = 1
                         for (card in cards) found.putIfAbsent(card.url, card)
                         break
                     }
@@ -836,8 +975,13 @@ object Repository {
 
             if (found.isNotEmpty()) {
                 val cards = found.values.toList()
+                searchQuery = trimmed
+                if (searchPages == 0) searchPages = 1
                 handler.post {
-                    install(cards, "Search: $trimmed", "", nav, persist = false)
+                    install(
+                        cards, "Search: $trimmed", "", nav,
+                        persist = false, source = Source.SEARCH
+                    )
                     callback(true, null)
                 }
                 return@execute
@@ -921,7 +1065,10 @@ object Repository {
         engine.search(query) { page ->
             val albums = page?.albums.orEmpty()
             if (albums.isNotEmpty()) {
-                install(albums, "Search: $query", page?.url ?: "", page?.nav.orEmpty())
+                searchBase = page?.url?.takeIf { it.isNotBlank() } ?: searchBase
+                searchPages = 1
+                install(albums, "Search: $query", page?.url ?: "", page?.nav.orEmpty(),
+                    persist = false, source = Source.SEARCH)
                 callback(true, null)
                 return@search
             }
@@ -939,7 +1086,9 @@ object Repository {
             // One stray thumbnail is not a result; two links that share the query page
             // are worth showing.
             if (items.size >= 2) {
-                install(items, "Search: $query", page?.url ?: "", page?.nav.orEmpty())
+                searchPages = 1
+                install(items, "Search: $query", page?.url ?: "", page?.nav.orEmpty(),
+                    persist = false, source = Source.SEARCH)
                 callback(true, null)
                 return@search
             }
@@ -972,7 +1121,8 @@ object Repository {
             // grid, and it costs no data.
             val local = localMatches(query)
             if (local.isNotEmpty()) {
-                install(local, "Search: $query (from loaded albums)", feedUrl, nav)
+                install(local, "Search: $query (from loaded albums)", feedUrl, nav,
+                    source = Source.VIEW)
                 callback(true, null)
                 return
             }
@@ -988,7 +1138,10 @@ object Repository {
         tried.add(url)
         engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
             if (page != null && page.albums.isNotEmpty()) {
-                install(page.albums, "Search: $query", page.url, page.nav)
+                searchBase = page.url
+                searchPages = 1
+                install(page.albums, "Search: $query", page.url, page.nav,
+                    persist = false, source = Source.SEARCH)
                 callback(true, null)
             } else {
                 trySearch(engine, candidates, query, index + 1, tried, callback)
@@ -1094,7 +1247,7 @@ object Repository {
             if (page == null) {
                 callback(false, "Can't load that page.")
             } else {
-                install(page.albums, page.title, page.url, page.nav)
+                install(page.albums, page.title, page.url, page.nav, source = Source.VIEW)
                 callback(feed.isNotEmpty(), if (feed.isEmpty()) "No albums on that page." else null)
             }
         }
@@ -1115,7 +1268,7 @@ object Repository {
         val cached = sections[url]
         if (cached != null) {
             val startedAt = System.currentTimeMillis()
-            install(cached.cards, cached.title, url, cached.nav)
+            install(cached.cards, cached.title, url, cached.nav, source = Source.SECTION)
             Perf.record("section-cache", System.currentTimeMillis() - startedAt)
             callback(true, null, url)
             // A five-minute-old copy is good enough to show; refresh it quietly.
@@ -1129,7 +1282,7 @@ object Repository {
         }
         if (stored != null && stored.cards.isNotEmpty()) {
             sections[url] = Section(stored.title, stored.cards, stored.nav, stored.at)
-            install(stored.cards, stored.title, url, stored.nav, stored.tags)
+            install(stored.cards, stored.title, url, stored.nav, stored.tags, source = Source.SECTION)
             Perf.record("section-disk", 0L)
             callback(true, null, url)
             // Older than half an hour: show it now, replace it quietly.
@@ -1170,9 +1323,7 @@ object Repository {
         val base = url.trimEnd('/')
         val candidates = LinkedHashSet<String>()
         section.next?.let { candidates.add(it) }
-        candidates.add("$base?page=$number")
-        candidates.add("$base/page/$number")
-        candidates.add("$base/page/$number/")
+        candidates.addAll(pagedVariants(base, number))
         val referer = if (Trust.isSiteUrl(feedUrl)) feedUrl else Trust.HOME_URL
         resolver.execute {
             var found: FeedFetcher.Page? = null
@@ -1210,6 +1361,7 @@ object Repository {
                     System.currentTimeMillis(),
                     result.next
                 )
+                if (sectionPages.size > 60) sectionPages.clear()
                 val added = merge(result.cards)
                 if (added > 0) prefetchNewAlbums()
                 val page = result
@@ -1244,7 +1396,7 @@ object Repository {
             handler.post {
                 if (fast != null && fast.cards.size >= 2) {
                     val title = fast.title.ifBlank { url.substringAfterLast('/') }
-                    install(fast.cards, title, url, fast.nav, fast.tags)
+                    install(fast.cards, title, url, fast.nav, fast.tags, source = Source.SECTION)
                     remember(original, url, fast.cards, fast.nav, fast.next)
                     Perf.record("section-http", System.currentTimeMillis() - startedAt)
                     callback(true, null, url)
@@ -1252,7 +1404,8 @@ object Repository {
                     engine.request(url, 0, SiteEngine.PRIORITY_HIGH) { page ->
                         if (page != null && page.albums.isNotEmpty()) {
                             val title = page.title.ifBlank { url.substringAfterLast('/') }
-                            install(page.albums, title, page.url.ifBlank { url }, page.nav, page.tags)
+                            install(page.albums, title, page.url.ifBlank { url }, page.nav, page.tags,
+                                source = Source.SECTION)
                             remember(original, url, page.albums, page.nav)
                             Perf.record("section-engine", System.currentTimeMillis() - startedAt)
                             callback(true, null, url)
