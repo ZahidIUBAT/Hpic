@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | branch | `arena/967e3916-hpic` |
-| commit | `52b1326` |
-| version | 1.37.0 (build 55) |
-| contents | 146 text files · 23,713 lines · 953 KB |
+| commit | `fb7c46c` |
+| version | 1.38.0 (build 56) |
+| contents | 146 text files · 24,052 lines · 973 KB |
 
 Every text file in the repository, complete and verbatim — build files, manifest, all Kotlin sources, layouts, drawables, values, the three in-WebView scripts, the test harnesses, the tools, CI and the documentation. Nothing is elided or abbreviated. Binary files are listed at the end rather than pasted.
 
@@ -17,7 +17,7 @@ Every text file in the repository, complete and verbatim — build files, manife
 - `hotpic-browser-android/settings.gradle.kts` — 18 lines
 - `hotpic-browser-android/build.gradle.kts` — 4 lines
 - `hotpic-browser-android/gradle.properties` — 6 lines
-- `hotpic-browser-android/app/build.gradle.kts` — 94 lines
+- `hotpic-browser-android/app/build.gradle.kts` — 113 lines
 - `hotpic-browser-android/app/proguard-rules.pro` — 17 lines
 - `hotpic-browser-android/.gitignore` — 12 lines
 - `.gitignore` — 17 lines
@@ -28,19 +28,19 @@ Every text file in the repository, complete and verbatim — build files, manife
 
 **3. Kotlin sources** — 52 files
 
-- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AdBlocker.kt` — 142 lines
-- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AlbumCache.kt` — 54 lines
-- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AlbumCardAdapter.kt` — 108 lines
-- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AlbumFetcher.kt` — 261 lines
-- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AlbumPagerActivity.kt` — 948 lines
+- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AdBlocker.kt` — 146 lines
+- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AlbumCache.kt` — 71 lines
+- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AlbumCardAdapter.kt` — 114 lines
+- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AlbumFetcher.kt` — 292 lines
+- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AlbumPagerActivity.kt` — 1,045 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AlbumProbe.kt` — 140 lines
-- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AppLock.kt` — 215 lines
-- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/Bookmarks.kt` — 152 lines
+- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/AppLock.kt` — 225 lines
+- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/Bookmarks.kt` — 159 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/BrowseActivity.kt` — 127 lines
-- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/BrowserActivity.kt` — 316 lines
+- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/BrowserActivity.kt` — 339 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/Clips.kt` — 136 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/CrashActivity.kt` — 45 lines
-- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/CrashGuard.kt` — 176 lines
+- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/CrashGuard.kt` — 181 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/DiskCache.kt` — 189 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/DownloadFlow.kt` — 127 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/DownloadService.kt` — 936 lines
@@ -52,7 +52,7 @@ Every text file in the repository, complete and verbatim — build files, manife
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/GestureOverlay.kt` — 139 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/HomeActivity.kt` — 1,541 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/HostResolver.kt` — 433 lines
-- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/HotPicApp.kt` — 87 lines
+- `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/HotPicApp.kt` — 91 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/Http.kt` — 171 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/ItemResolver.kt` — 206 lines
 - `hotpic-browser-android/app/src/main/java/cc/hotpic/browser/LoginActivity.kt` — 143 lines
@@ -186,7 +186,7 @@ Every text file in the repository, complete and verbatim — build files, manife
 
 **11. Project documentation** — 3 files
 
-- `AUDIT.md` — 1,394 lines
+- `AUDIT.md` — 1,510 lines
 - `README.md` — 1 lines
 - `hotpic-browser-android/README.md` — 118 lines
 
@@ -197,8 +197,8 @@ Every text file in the repository, complete and verbatim — build files, manife
 ### `hotpic-browser-android/BUILD_VERSION.txt`
 
 ```text
-1.37.0
-55
+1.38.0
+56
 ```
 
 ### `hotpic-browser-android/settings.gradle.kts`
@@ -276,6 +276,25 @@ val signedAlias = if (customKeystore != null) customAlias else "hotpic"
 val signedKeyPassword = if (customKeystore != null) customKeyPassword else "hotpicci"
 val hasSigningKey = signedKeystore.exists()
 
+// One source of truth for the version: BUILD_VERSION.txt in the project root, holding
+// the version name on line 1 and the version code on line 2. CI and local builds may still
+// override both with -PappVersionName / -PappVersionCode, but a build that forgets to pass
+// them used to fall back to 1.0.0 / code 1 - an APK that cannot install over any earlier
+// release ("App not installed", no explanation) and that reported the wrong version in
+// every crash report. A missing or malformed file is now a build error instead.
+val versionFile = rootProject.file("BUILD_VERSION.txt")
+val versionLines = if (versionFile.isFile) {
+    versionFile.readLines().map { it.trim().removePrefix("\uFEFF") }.filter { it.isNotEmpty() }
+} else {
+    emptyList()
+}
+val fileVersionName = versionLines.getOrNull(0).orEmpty()
+val fileVersionCode = versionLines.getOrNull(1).orEmpty()
+require(fileVersionName.isNotEmpty() && (fileVersionCode.toIntOrNull() ?: 0) > 0) {
+    "BUILD_VERSION.txt must hold the version name on line 1 and the version code (> 0) on line 2; " +
+        "found name='$fileVersionName' code='$fileVersionCode' in ${versionFile.absolutePath}"
+}
+
 android {
     namespace = "cc.hotpic.browser"
     compileSdk = 35
@@ -284,8 +303,8 @@ android {
         applicationId = "cc.hotpic.browser"
         minSdk = 26
         targetSdk = 34
-        versionCode = providers.gradleProperty("appVersionCode").orElse("1").get().toInt()
-        versionName = providers.gradleProperty("appVersionName").orElse("1.0.0").get()
+        versionCode = providers.gradleProperty("appVersionCode").orElse(fileVersionCode).get().toInt()
+        versionName = providers.gradleProperty("appVersionName").orElse(fileVersionName).get()
     }
 
     signingConfigs {
@@ -624,11 +643,15 @@ object AdBlocker {
 
     fun isBlockedHost(host: String?): Boolean {
         if (host.isNullOrBlank()) return false
-        val normalized = host.lowercase()
-        for (entry in blockedHosts) {
-            if (normalized == entry || normalized.endsWith(".$entry")) return true
+        // Walk the labels instead of scanning the whole list: this runs for every subresource
+        // of every page, and the old loop was ~200 string comparisons per request.
+        var candidate = host.lowercase().trimEnd('.')
+        while (true) {
+            if (blockedHosts.contains(candidate)) return true
+            val dot = candidate.indexOf('.')
+            if (dot < 0) return false
+            candidate = candidate.substring(dot + 1)
         }
-        return false
     }
 
     fun isBlocked(uri: Uri?): Boolean {
@@ -741,10 +764,27 @@ object AlbumCache {
         }
     }
 
-    private fun key(url: String): String = "album:$url"
+    /**
+     * The address a stored copy is filed under.
+     *
+     * Keyed by the album's *path*, not by the address that was typed or returned: the site
+     * answers `hotpic.cc/album/x` with `www.hotpic.cc/album/x/`, so keying writes by the
+     * served address and reads by the requested one meant the cache never hit on exactly
+     * the albums that had been through a redirect - the "instant paint" it exists for never
+     * happened. One album now has one key, whichever spelling reached it.
+     */
+    private fun key(url: String): String = "album:" + pathOf(url)
 
-    private fun samePage(a: String, b: String): Boolean =
-        a.trimEnd('/').equals(b.trimEnd('/'), ignoreCase = true)
+    /** Host, scheme, query, fragment and trailing slash all removed. */
+    private fun pathOf(url: String): String {
+        val bare = url.trim().substringBefore('#').substringBefore('?')
+        val withoutScheme = bare.substringAfter("://", bare)
+        val path = withoutScheme.substringAfter('/', "").trim('/')
+        // No path at all (a bare host) keeps something stable rather than colliding on "".
+        return path.ifEmpty { withoutScheme.trim('/').lowercase() }
+    }
+
+    private fun samePage(a: String, b: String): Boolean = pathOf(a) == pathOf(b)
 }
 ```
 
@@ -808,8 +848,14 @@ class AlbumCardAdapter(
         notifyDataSetChanged()
     }
 
-    override fun getItemId(position: Int): Long =
-        items.getOrNull(position)?.url?.hashCode()?.toLong() ?: RecyclerView.NO_ID
+    override fun getItemId(position: Int): Long {
+        val url = items.getOrNull(position)?.url ?: return RecyclerView.NO_ID
+        // 32-bit String.hashCode() collides, and setHasStableIds(true) promises unique ids:
+        // a collision animates two different albums as the same row.
+        var hash = 1125899906842597L
+        for (character in url) hash = 31 * hash + character.code
+        return hash
+    }
 
     fun append(cards: List<AlbumCard>): Int {
         if (cards.isEmpty()) return 0
@@ -943,13 +989,18 @@ object AlbumFetcher {
         )
         for (selector in selectors) {
             for (anchor in document.select(selector)) {
-                val url = anchor.absUrl("href").ifEmpty { anchor.attr("href") }
-                if (!Trust.isSiteUrl(url)) continue
-                if (!PROFILE_PATH.containsMatchIn(url)) continue
+                val raw = anchor.absUrl("href").ifEmpty { anchor.attr("href") }
+                if (raw.isBlank() || !Trust.isSiteUrl(raw)) continue
+                // The path identifies the profile; a query or fragment after it (`?tab=albums`,
+                // `#uploads`) is not part of the username. Matching the raw address meant the
+                // byline - and with it the uploader row - vanished from every album whose
+                // profile link carried one.
+                val clean = raw.substringBefore('#').substringBefore('?').trimEnd('/')
+                if (!PROFILE_PATH.containsMatchIn(clean)) continue
                 val name = anchor.text().trim().ifEmpty { anchor.attr("title").trim() }
                 if (name.isEmpty() || name.length > 48) continue
                 if (name.equals("Uploader", true) || name.equals("Profile", true)) continue
-                return Author(name = name, url = url.substringBefore('#').trimEnd('/'))
+                return Author(name = name, url = clean)
             }
         }
         return null
@@ -994,7 +1045,10 @@ object AlbumFetcher {
         val text = heading?.text()?.trim().orEmpty()
         if (text.isNotEmpty()) return text
         val raw = document.title().trim()
-        return if (raw.isEmpty()) "HotPic album" else raw.split(" - ", " | ").first().trim()
+        if (raw.isEmpty()) return "HotPic album"
+        // Only the site's own suffix is dropped. Splitting on every separator turned
+        // "Tokyo - Night" into "Tokyo" and "My album - Part 1 - HotPic" into "My album".
+        return raw.replace(SITE_TITLE_SUFFIX, "").trim().ifEmpty { "HotPic album" }
     }
 
     /**
@@ -1025,7 +1079,11 @@ object AlbumFetcher {
             val kind = if (VIDEO_ROUTE.containsMatchIn(page) || looksLikeVideo(anchor)) KIND_VIDEO else KIND_IMAGE
             val title = image?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
             out.add(AlbumLink(page = page, thumb = thumb, kind = kind, title = title))
-            if (out.size >= MAX_LINKS) break
+            if (out.size >= MAX_LINKS) {
+                // A cap must be visible in the diagnostic report, not silent.
+                CrashGuard.note("album-links-capped")
+                break
+            }
         }
         return out
     }
@@ -1077,15 +1135,24 @@ object AlbumFetcher {
             val text = script.data()
             if (text.isBlank()) continue
             for (match in CONTENT_URL.findAll(text)) {
-                val canonical = canonicalMediaUrl(unescape(match.groupValues[1])) ?: continue
+                val key = match.groupValues[1].lowercase(Locale.US)
+                val canonical = canonicalMediaUrl(unescape(match.groupValues[2])) ?: continue
                 if (!Trust.isMediaUrl(canonical)) continue
+                // Only contentUrl/contentURL are declared to be the file. A bare "url" is any
+                // address in the block - the page, the profile, the publisher's logo - and
+                // a logo ending in .png passed every other filter and was collected as one of
+                // the album's pictures.
+                if (key == "url" && BRANDING_PATH.containsMatchIn(canonical)) continue
                 val path = canonical.lowercase(Locale.US)
                 if (path.contains("/thumb/") || path.contains("/thumbnail/")) continue
                 if (!EXTENSION.containsMatchIn(path)) continue
                 if (!seen.add(canonical)) continue
                 val kind = detectMediaKind(canonical) ?: continue
                 out.add(MediaItem(url = canonical, kind = kind))
-                if (out.size >= MAX_MEDIA) return out
+                if (out.size >= MAX_MEDIA) {
+                    CrashGuard.note("album-media-capped")
+                    return out
+                }
             }
         }
         return out
@@ -1114,7 +1181,17 @@ object AlbumFetcher {
     )
     private val VIDEO_ROUTE = Regex("""^https?://[^/]+/(?:v|video|videos|watch)/""", RegexOption.IGNORE_CASE)
     private val CONTENT_URL = Regex(
-        "\"(?:contentUrl|contentURL|url)\"\\s*:\\s*\"([^\"]+)\"",
+        "\"(contentUrl|contentURL|url)\"\\s*:\\s*\"([^\"]+)\"",
+        RegexOption.IGNORE_CASE
+    )
+    /** Branding, not album content: og-image, logo, avatar, banner, favicon, sprite. */
+    private val BRANDING_PATH = Regex(
+        "(?:^|/)(?:og[-_]?image|logo|logos|avatar|avatars|banner|banners|icon|icons|favicon|sprite|sprites)(?:[-_.][^/?#]*)?(?:[?#]|$)",
+        RegexOption.IGNORE_CASE
+    )
+    /** " - HotPic", " | HotPic.cc", " — HotPic Album": the site's own suffix. */
+    private val SITE_TITLE_SUFFIX = Regex(
+        """\s*[-–—|·:]\s*HotPic(?:\.cc|\s+Album)?\s*$""",
         RegexOption.IGNORE_CASE
     )
     private val EXTENSION = Regex(
@@ -1197,6 +1274,11 @@ class AlbumPagerActivity : Activity() {
     /** Download progress is drawn on the tiles themselves. */
     private val downloadWatcher = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            // onCreate finishes this screen when the feed is empty, but finish() does not
+            // stop the rest of the lifecycle: onStart still runs, and it calls this
+            // receiver directly. Touching `adapter` before it exists crashed the app with
+            // UninitializedPropertyAccessException on any cold start that had no feed.
+            if (!::adapter.isInitialized) return
             val states = DownloadStore.snapshot().associateBy { it.id }
             adapter.onDownloadsChanged(states)
         }
@@ -1274,6 +1356,9 @@ class AlbumPagerActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        // Nothing to show: onCreate already asked to finish. Registering the download
+        // receiver would only touch an adapter that does not exist.
+        if (isFinishing || !::adapter.isInitialized) return
         val filter = IntentFilter().apply {
             addAction(DownloadStore.ACTION_CHANGED)
             addAction(DownloadStore.ACTION_FINISHED)
@@ -1298,6 +1383,9 @@ class AlbumPagerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        // The "loading more" watchdog ran 25 s after the screen was gone, holding the
+        // activity and calling updateHeader on detached views.
+        handler.removeCallbacksAndMessages(null)
         Repository.removeAlbumListener(albumUpdated)
         Repository.detach(findViewById(R.id.engineHost))
         super.onDestroy()
@@ -1369,6 +1457,12 @@ class AlbumPagerActivity : Activity() {
     private fun toggleBookmark() {
         val card = feed.getOrNull(current) ?: return
         val saved = Bookmarks.toggle(card)
+        if (saved == null) {
+            // Not a HotPic album address: saying "removed" for this was a lie, and it also
+            // deleted the offline copy of an album that was never bookmarked.
+            toast("That is not a HotPic album address")
+            return
+        }
         paintBookmark(card)
         if (saved) {
             // A favourite that is not with you offline is only half a favourite.
@@ -1458,12 +1552,12 @@ class AlbumPagerActivity : Activity() {
      */
     private fun showMenu() {
         val card = feed.getOrNull(current) ?: return
-        val holder = adapter.holderAt(current)
+        val holder = adapter.holderAt(current) ?: adapter.holderFor(card.url)
         val actions = ArrayList<Pair<String, () -> Unit>>(8)
         actions.add(
             (if (Bookmarks.has(card.url)) "Remove bookmark" else "Bookmark this album") to { toggleBookmark() }
         )
-        actions.add("Download this album…" to { holder?.startDownload(FILTER_ALL) })
+        actions.add("Download this album…" to { withHolder(holder) { it.startDownload(FILTER_ALL) } })
         actions.add(
             (if (Offline.isSaved(card.url)) "Remove the offline copy" else "Save for offline") to {
                 if (Offline.isSaved(card.url)) {
@@ -1481,7 +1575,7 @@ class AlbumPagerActivity : Activity() {
         actions.add("Tags" to { showTags() })
         actions.add("Album details" to { showDetails(card) })
         actions.add("Copy album link" to { copy(card.url) })
-        actions.add("Reload album" to { holder?.reload() })
+        actions.add("Reload album" to { withHolder(holder) { it.reload() } })
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setTitle(card.title)
             .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
@@ -1489,6 +1583,21 @@ class AlbumPagerActivity : Activity() {
             }
             .setNegativeButton(R.string.close, null)
             .show()
+    }
+
+    /**
+     * Runs an action that needs the page itself.
+     *
+     * These used to be `holder?.…` with no else branch: when the page was not bound (still
+     * loading, or recycled during a fast swipe) the menu item was listed and did nothing at
+     * all when tapped.
+     */
+    private fun withHolder(holder: PageHolder?, action: (PageHolder) -> Unit) {
+        if (holder == null) {
+            toast("This page is still loading")
+            return
+        }
+        action(holder)
     }
 
     /**
@@ -1500,7 +1609,7 @@ class AlbumPagerActivity : Activity() {
      */
     private fun showUploader() {
         val card = feed.getOrNull(current) ?: return
-        val holder = adapter.holderAt(current)
+        val holder = adapter.holderAt(current) ?: adapter.holderFor(card.url)
         val author = holder?.author() ?: Repository.cached(card.url)?.author
         if (author == null) {
             toast("This album doesn't name its uploader")
@@ -1616,6 +1725,11 @@ class AlbumPagerActivity : Activity() {
         override fun getItemCount(): Int = feed.size
 
         override fun onBindViewHolder(holder: PageHolder, position: Int) {
+            // A holder can be rebound at another position without being recycled first, and
+            // the old position -> holder entry then outlived its bind. holderAt() answered
+            // for a page that was showing a different album, so the menu's download/reload
+            // acted on the wrong one.
+            holders.entries.removeAll { it.value === holder && it.key != position }
             holders[position] = holder
             holder.bind(feed[position], position)
         }
@@ -1632,9 +1746,16 @@ class AlbumPagerActivity : Activity() {
             // past, which is what made a long browsing session heavy. Remove by identity.
             val stale = holders.entries.filter { it.value === holder }.map { it.key }
             for (key in stale) holders.remove(key)
+            // A recycled page must stop retrying: its 12 s watchdog used to fire on a page
+            // nobody was looking at and re-fetch the album.
+            holder.onRecycled()
         }
 
         fun holderAt(position: Int): PageHolder? = holders[position]
+
+        /** The page showing [url], if that page is still bound and on screen. */
+        fun holderFor(url: String): PageHolder? =
+            holders.values.firstOrNull { it.boundUrl() == url }
 
         fun onDownloadsChanged(states: Map<String, DownloadStore.Entry>) {
             for (holder in holders.values) {
@@ -1843,6 +1964,9 @@ class AlbumPagerActivity : Activity() {
          */
         private fun retryQuietly(entry: AlbumCard) {
             autoRetries++
+            // A retry belongs to the bind that scheduled it: if the page moved on, its
+            // answer must not be applied over whatever the page shows now.
+            val minted = token
             statePanel.visibility = View.VISIBLE
             pageProgress.visibility = View.VISIBLE
             btnRetry.visibility = View.GONE
@@ -1850,7 +1974,7 @@ class AlbumPagerActivity : Activity() {
             newChipsEnabled(false)
             CrashGuard.note("album-auto-retry")
             clock.postDelayed({
-                if (card?.url != entry.url) return@postDelayed
+                if (card?.url != entry.url || minted != token) return@postDelayed
                 Thread {
                     val fresh = try {
                         Repository.refreshAlbumNow(entry.url)
@@ -1858,7 +1982,7 @@ class AlbumPagerActivity : Activity() {
                         null
                     }
                     clock.post {
-                        if (card?.url != entry.url) return@post
+                        if (card?.url != entry.url || minted != token) return@post
                         if (fresh != null && fresh.items.isNotEmpty()) {
                             autoRetries = 0
                             apply(fresh)
@@ -1885,7 +2009,7 @@ class AlbumPagerActivity : Activity() {
             hideState()
             updateSubtitle()
             applyFilter()
-            newChipsEnabled(true)
+            syncChips()
             if (wasEmpty && gridAdapter.count > 0) {
                 // First pictures for this page: fade them in rather than snapping from a
                 // spinner to a full grid, which is the "flicker while swapping" report.
@@ -1893,6 +2017,16 @@ class AlbumPagerActivity : Activity() {
                 grid.alpha = 0f
                 grid.animate().alpha(1f).setDuration(180L).start()
             }
+        }
+
+        /** The album this page is bound to, for identity checks against the feed. */
+        fun boundUrl(): String? = card?.url
+
+        /** Stops the retry timers of a page that has been recycled. */
+        fun onRecycled() {
+            disarmWatchdog()
+            requested = false
+            card = null
         }
 
         /** The uploader this page's album names, when the page named one. */
@@ -1906,11 +2040,17 @@ class AlbumPagerActivity : Activity() {
                 progress != null && progress.second > 0 ->
                     getString(R.string.resolving_files, progress.first, progress.second)
                 total > 0 -> getString(R.string.count_items, total)
-                else -> "Album ${bindingAdapterPosition + 1}"
+                else -> {
+                    // NO_POSITION (-1) during a recycle made this read "Album 0".
+                    val position = bindingAdapterPosition
+                    if (position == RecyclerView.NO_POSITION) "Album" else "Album ${position + 1}"
+                }
             }
             val by = author()?.name
             subtitle.text = if (by != null) "$base · by $by" else base
         }
+
+        private fun visiblePayload(): AlbumPayload? = Repository.cached(card?.url) ?: payload
 
         private fun applyFilter() {
             val items = visibleItems()
@@ -1919,7 +2059,24 @@ class AlbumPagerActivity : Activity() {
             // Rebind only what changed: a full refresh here cancelled every thumbnail
             // request in flight, which is what made scrolling feel unresponsive.
             gridAdapter.update(items)
-            if (items.isEmpty()) {
+            val loaded = visiblePayload()
+            if (items.isEmpty() && loaded == null) {
+                // Nothing has arrived yet: waiting is not the same as "this filter is empty",
+                // and claiming otherwise hid the spinner and made the page look dead.
+                statePanel.visibility = View.VISIBLE
+                pageProgress.visibility = View.VISIBLE
+                message.text = getString(R.string.loading_album)
+            } else if (items.isEmpty() && filter != FILTER_ALL && loaded?.items?.isNotEmpty() == true) {
+                // The remembered filter has nothing to show on this album (photos on a video
+                // album). Show everything instead of a screen that looks broken.
+                filter = FILTER_ALL
+                prefs().edit().putInt(KEY_FILTER, FILTER_ALL).apply()
+                for (index in 0 until chips.childCount) {
+                    chips.getChildAt(index).isSelected = index == FILTER_ALL
+                }
+                applyFilter()
+                return
+            } else if (items.isEmpty()) {
                 statePanel.visibility = View.VISIBLE
                 pageProgress.visibility = View.GONE
                 message.text = getString(R.string.empty_filter)
@@ -1965,6 +2122,23 @@ class AlbumPagerActivity : Activity() {
                     else -> true
                 }
                 chips.addView(chip)
+            }
+        }
+
+        /**
+         * Enables only the filters this album can answer.
+         *
+         * `newChipsEnabled(true)` after a load turned the Videos chip on for photo albums,
+         * where tapping it can only ever produce "nothing matches".
+         */
+        private fun syncChips() {
+            val items = payload?.items.orEmpty()
+            for (index in 0 until chips.childCount) {
+                chips.getChildAt(index).isEnabled = when (index) {
+                    FILTER_PHOTOS -> items.any { !it.isVideo }
+                    FILTER_VIDEOS -> items.any { it.isVideo }
+                    else -> true
+                }
             }
         }
 
@@ -2047,7 +2221,7 @@ class AlbumPagerActivity : Activity() {
                 "Open item page"
             )
             AlertDialog.Builder(this@AlbumPagerActivity, R.style.HotPicDialog)
-                .setTitle(item.title ?: if (item.isVideo) "Video" else "Photo")
+                .setTitle((item.title?.takeIf { it.isNotBlank() }) ?: if (item.isVideo) "Video" else "Photo")
                 .setItems(options) { _, which ->
                     when (which) {
                         0 -> openReader(items, index, albumTitle(), albumUrl())
@@ -2265,26 +2439,36 @@ import androidx.fragment.app.FragmentActivity
  */
 object AppLock {
 
-    /** How many of this app's screens are visible right now. */
-    private var visible = 0
+    /**
+     * The screens of this app that are visible right now, by identity.
+     *
+     * This was a plain counter, which assumed every start was answered by exactly one stop.
+     * One missing stop left it stuck above zero and the lock silently stopped arming; one
+     * extra stop zeroed it while the app was still on screen and locked the user out
+     * mid-task. A set cannot drift: a start is an idempotent add, a stop an idempotent
+     * remove.
+     */
+    private val visible = HashSet<Activity>()
 
     /** When true the app must ask before it may be used again. */
+    @Volatile
     private var pending = false
 
     /** Set the first time the app is created so a cold start also asks. */
     private var initialised = false
 
-    fun noteVisible() {
-        visible++
+    fun noteVisible(activity: Activity?) {
+        if (activity != null) synchronized(visible) { visible.add(activity) }
         if (!initialised) {
             initialised = true
             if (Settings.appLock) pending = true
         }
     }
 
-    fun noteHidden() {
-        visible = (visible - 1).coerceAtLeast(0)
-        if (visible == 0 && Settings.appLock) pending = true
+    fun noteHidden(activity: Activity?) {
+        if (activity != null) synchronized(visible) { visible.remove(activity) }
+        val anyVisible = synchronized(visible) { visible.isNotEmpty() }
+        if (!anyVisible && Settings.appLock) pending = true
     }
 
     /**
@@ -2490,9 +2674,16 @@ object Bookmarks {
         load().any { canonicalUrl(it.url) == wanted }
     }
 
-    /** @return true when the album is now saved, false when it was removed. */
-    fun toggle(card: AlbumCard): Boolean {
-        if (!Trust.isSiteUrl(card.url)) return false
+    /**
+     * @return true when the album is now saved, false when it was removed, null when the
+     *     address was refused (not a HotPic album), so the caller can say what happened.
+     *
+     * The old signature used `false` for both "removed" and "refused", and the album screen
+     * reported "Removed from bookmarks" for an address it had never saved - and removed the
+     * offline copy of an album it had never stored.
+     */
+    fun toggle(card: AlbumCard): Boolean? {
+        if (!Trust.isSiteUrl(card.url)) return null
         synchronized(lock) {
             val list = load()
             val wanted = canonicalUrl(card.url)
@@ -2774,13 +2965,20 @@ class BrowserActivity : Activity() {
     private lateinit var address: EditText
     private lateinit var progress: ProgressBar
 
+    /**
+     * The ad guard, read from the APK once.
+     *
+     * It used to be read on the main thread in onPageStarted, i.e. on every page load.
+     */
+    private val guardScript: String by lazy { readAsset("hotpic-guard.js") }
+
     /** The site's one search script, shared with the hidden engine. */
-    private val searchScript: String by lazy {
-        try {
-            assets.open("hotpic-search.js").bufferedReader().use { it.readText() }
-        } catch (error: Exception) {
-            ""
-        }
+    private val searchScript: String by lazy { readAsset("hotpic-search.js") }
+
+    private fun readAsset(name: String): String = try {
+        assets.open(name).bufferedReader().use { it.readText() }
+    } catch (error: Exception) {
+        ""
     }
 
     /** Set when this view was opened to run a search on the site itself. */
@@ -2796,6 +2994,14 @@ class BrowserActivity : Activity() {
         progress = findViewById(R.id.progress)
 
         configure()
+        // The two scripts live in the APK: read them once, off the main thread, instead of
+        // opening an asset on the UI thread at every page start.
+        Thread {
+            runCatching {
+                guardScript.length
+                searchScript.length
+            }
+        }.start()
 
         findViewById<ImageView>(R.id.btnBack).setOnClickListener { goBack() }
         findViewById<ImageView>(R.id.btnReload).setOnClickListener { web.reload() }
@@ -2870,7 +3076,14 @@ class BrowserActivity : Activity() {
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return true
-                if (!request.isForMainFrame) return true
+                if (!request.isForMainFrame) {
+                    // Cancelling every sub-frame also cancelled the site's own player and
+                    // embeds. A frame that stays on HotPic is kept; anything off-site is an
+                    // ad frame and never loads.
+                    if (Trust.isSiteUrl(url)) return false
+                    AdBlocker.recordBlock(Trust.parse(url)?.host)
+                    return true
+                }
                 if (!Trust.isSiteUrl(url)) {
                     // Never leave HotPic inside this view: those are the tab-grabbing ads.
                     AdBlocker.recordPopup()
@@ -2986,7 +3199,8 @@ class BrowserActivity : Activity() {
     private fun injectGuard(view: WebView?) {
         if (view == null) return
         try {
-            val script = assets.open("hotpic-guard.js").bufferedReader().use { it.readText() }
+            val script = guardScript
+            if (script.isEmpty()) return
             view.evaluateJavascript(script, null)
         } catch (error: Exception) {
             // Guard is a nicety; the WebViewClient already blocks most of it.
@@ -3293,13 +3507,18 @@ object CrashGuard {
         private set
 
     fun note(value: String) {
-        if (value == stage) return
-        stage = value
-        val context = appContext ?: return
-        try {
-            File(context.filesDir, STAGE_NAME).writeText(value)
-        } catch (ignored: Throwable) {
-            // Diagnostics only.
+        // Compare-and-write under one lock: two threads noting different stages could
+        // otherwise leave the file describing a stage the app had already left, which is
+        // exactly the line a crash report is read for.
+        synchronized(this) {
+            if (value == stage) return
+            stage = value
+            val context = appContext ?: return
+            try {
+                File(context.filesDir, STAGE_NAME).writeText(value)
+            } catch (ignored: Throwable) {
+                // Diagnostics only.
+            }
         }
     }
 
@@ -8061,7 +8280,7 @@ class HotPicApp : Application() {
         try {
             registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
                 override fun onActivityStarted(activity: android.app.Activity) {
-                    AppLock.noteVisible()
+                    AppLock.noteVisible(activity)
                     // Every window is private while the lock is on, and any screen other
                     // than home is replaced by home when an unlock is owed.
                     AppLock.secure(activity)
@@ -8069,14 +8288,18 @@ class HotPicApp : Application() {
                 }
 
                 override fun onActivityStopped(activity: android.app.Activity) {
-                    AppLock.noteHidden()
+                    AppLock.noteHidden(activity)
                 }
 
                 override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) = Unit
                 override fun onActivityResumed(activity: android.app.Activity) = Unit
                 override fun onActivityPaused(activity: android.app.Activity) = Unit
                 override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
-                override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+                override fun onActivityDestroyed(activity: android.app.Activity) {
+                    // A screen that finished inside onCreate never started; removing it is a
+                    // no-op, and a screen destroyed without a stop cannot pin the set open.
+                    AppLock.noteHidden(activity)
+                }
             })
         } catch (error: Throwable) {
             CrashGuard.note("app-lock-callbacks-failed")
@@ -23152,6 +23375,122 @@ jobs:
 ### `AUDIT.md`
 
 ````markdown
+# 1.38.0 — an outside review, checked finding by finding
+
+A static review of this source arrived as a report: 5 critical, 5 high, 10 medium, 10 low.
+The reviewer had a truncated copy — `CrashGuard.kt` cut off, and `Repository.kt`,
+`HomeActivity.kt`, `ReaderActivity.kt`, `HotPicApp.kt` and the rest of the big files absent —
+and said so. So every finding was opened against the tree before a line changed. Nine were
+real, one was the app's deliberate design, and the rest were already handled or depended on
+code the reviewer never saw. What follows is what the code actually did.
+
+## The one that was a crash (C4)
+
+`AlbumPagerActivity.onCreate` calls `finish(); return` when the feed is empty. `finish()`
+does not end the lifecycle — `onStart` still runs, and `onStart` registers the download
+receiver and calls `onReceive` directly, which touches `adapter`. `onResume` had the
+`::adapter.isInitialized` guard; `onStart` did not. A cold start with nothing to show (or a
+deep link that outran the feed) therefore died with
+`UninitializedPropertyAccessException`. Both the receiver and `onStart` are guarded now.
+
+## The menu that acted on the wrong album (C5)
+
+`PageAdapter.holders` is keyed by bind position. `onViewRecycled` removed entries by
+identity (a 1.37.0 fix), but a holder can be **rebound at a new position without being
+recycled** — the old position kept pointing at it. `holderAt(current)` then answered with a
+page showing a different album, and "Download this album…" saved whatever that page had.
+A bind now clears every other entry for that holder, `holderFor(url)` matches by the album
+the page is actually bound to, and the menu asks for a holder that shows *this* card.
+
+## The album cache that never hit (C3)
+
+`AlbumCache.read` keyed on the address asked for; `write` keyed on the address served. The
+site answers `hotpic.cc/album/x` with `www.hotpic.cc/album/x/`, so exactly the albums that
+went through a redirect were stored under one key and looked up under another. Keys are the
+album's path now (scheme, host, query, fragment and trailing slash removed), and the
+"is this really this album" guard compares paths too — it compared full strings, which
+rejected `www.` before the key ever mattered. The instant first paint now happens for
+redirected albums as well.
+
+## The version that could be "1" (C2)
+
+`versionCode` fell back to `1` and `versionName` to `1.0.0` when the `-P` flags were absent.
+Releases passed them, so no shipped APK was wrong — but a fork, a local build, or a CI step
+that forgot a flag produced an APK that cannot install over any earlier release ("App not
+installed", with no explanation) and that reported the wrong version in every crash report.
+`app/build.gradle.kts` now reads `BUILD_VERSION.txt` (name on line 1, code on line 2) as the
+default, and a missing or malformed file fails configuration instead of quietly inventing a
+version.
+
+## The small ones that were real
+
+* **Uploader lost to a query string (H3).** `PROFILE_PATH` is anchored at the end of the
+  address, so `/u/alice?tab=albums` and `/u/alice#uploads` never matched, and the byline —
+  and the uploader row — disappeared on those albums. Query and fragment are stripped
+  before matching and storing.
+* **"Removed from bookmarks" for an album never saved (H4).** `Bookmarks.toggle` returned
+  `false` for "removed" *and* for "not a HotPic address", so the caller reported a removal
+  that never happened and also deleted the offline copy. It returns `null` for refused now.
+* **"Album 0" while swiping (M2).** `bindingAdapterPosition` is `NO_POSITION` during a
+  recycle, and `-1 + 1` was printed. It reads "Album" in that window.
+* **Retry timers on recycled pages (M3).** A page swiped away mid-load still had its 12 s
+  watchdog armed, which re-fetched an album nobody was looking at. Recycle disarms it.
+* **The pager's 25 s watchdog outlived the screen (M8).** `onDestroy` drops every callback.
+* **An empty filter while the album was still loading (H5).** The chip handler could reach
+  `applyFilter` before any payload existed, which hid the spinner and said "nothing matches".
+  Waiting is drawn as waiting now. The chips also reflect what the album actually holds:
+  "Videos" is disabled on a photo album instead of offering a filter that can only be empty,
+  and a remembered filter with nothing to show falls back to All rather than a dead screen.
+* **Logos collected as album pictures (M9).** The JSON-LD regex accepted a bare `"url"`,
+  which is any address in the block. Only `contentUrl`/`contentURL` are the file; a bare
+  `url` on a branding path (`og-image`, `logo`, `avatar`, `banner`, `icon`, `sprite`) is
+  skipped. Truncation at the 1,500-link / 400-media caps is now noted in the crash report
+  instead of silently cutting an album short.
+* **`titleOf` cut names in half (L10).** It split on every `" - "` and `" | "`, so
+  "Tokyo - Night" became "Tokyo". Only the site's own suffix is removed now.
+* **A blank item title (L7).** `?:` does not catch `""`; a blank title now falls back to
+  "Video"/"Photo".
+* **Menu items that did nothing (L6).** With no holder bound, "Download this album…" and
+  "Reload album" were listed and silently no-ops. They say "This page is still loading".
+* **Ad-host matching was O(list) per request (M1).** `shouldInterceptRequest` scans every
+  subresource of every page; the block list is now walked by domain label (a.b.c → b.c → c)
+  with a hash lookup at each step, instead of ~200 string comparisons each time.
+* **Every iframe was cancelled (M6).** `shouldOverrideUrlLoading` returned `true` for all
+  sub-frames, which also killed the site's own player and embeds. Same-site frames load;
+  off-site ones are still blocked and counted.
+* **A 32-bit item id (M4).** `setHasStableIds(true)` was fed `String.hashCode()`; a
+  collision animates two albums as one row. 64-bit hash now.
+* **A racy stage file (L2).** `CrashGuard.note` compared and wrote outside a lock, so the
+  report could name a stage the app had already left. One lock, compare-and-write.
+* **Assets read on the main thread per page (M5).** `hotpic-guard.js` was opened and parsed
+  on every `onPageStarted`; both scripts are read once, warmed off the main thread.
+* **A retry that outlived its bind (M10).** `retryQuietly` captures the bind token and drops
+  its answer if the page has moved on since.
+
+## What the review got right about the design
+
+* **The committed signing key (C1).** Deliberate, and unchanged: builds are sideloaded, and
+  every release must have the same certificate or it will not install as an update. The
+  password being in the repository is the price of that, and it is a real one — anyone with
+  the keystore can sign an APK that installs over this app. Rotating the key would break
+  updates for every existing install, so the fix is a distribution decision (a new package
+  with a new key), not a code change. It is written down here rather than quietly ignored.
+
+## Findings that did not survive the check
+
+* **H1 — "the lock is only enforced on the home screen."** `HotPicApp` registers
+  `ActivityLifecycleCallbacks` that call `AppLock.noteVisible/secure/enforce` for *every*
+  activity; `HotPicApp.kt` was not in the text the reviewer had. The recents-restore hole
+  the finding describes was closed in 1.24.0.
+* **H2 — "the visible counter can drift".** Partly fair: it was an `int`. It is a set of
+  activity instances now, so a doubled start or a missing stop cannot move it out of step.
+* **M7 — "the blocker's counters are not persisted".** There is no toggle to persist;
+  the counters are per-run by design, because the shield dialog is about *this* session.
+* **L1, L4, L5, L8, L9** — noted, not changed: `overridePendingTransition` still works on
+  target 34; the clip downloader is the fallback path behind the player; the API 29- lock
+  question needs a PIN pad the app deliberately does not own; and `AlbumBus.feed` has one
+  writer. They are on the list, not on the floor.
+
 # 1.37.0 — a deep pass: what the phone feels, made measurable
 
 "Run each action, test UI and smoothness, then fix what you find" needs something that can
