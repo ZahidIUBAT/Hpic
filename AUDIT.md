@@ -1,3 +1,151 @@
+# 1.38.5 — the 1.38.4 audit: almost every finding was true
+
+A second outside review, this time of 1.38.4 rather than 1.38.0, arrived with 40 findings.
+Unlike the previous report it had the real tree, and it was right about nearly everything it
+said. Nineteen findings are fixed here. The rest are listed at the end with the reason each is
+not a change made today — several are real work, not disagreements.
+
+The one thing it could not do is grade its own severity: it rates eleven findings P1, which on
+a phone app that scrapes one site is not a useful order of work. What follows is ordered by
+what breaks a user's day, not by the label in the report.
+
+## Fixed
+
+**An offline album could say "Offline" with a file missing.** (FUNC-01) The completion test
+was `done >= total`, and `done` counted *attempts*: a refused fetch still counted down the
+latch, so an album with a 404 in it finished as complete and never queued itself for repair.
+A second counter now only goes up when a file is actually on disk and in the index, and
+`complete` requires all of them.
+
+**Clearing the library could be undone by a save that was already running.** (FUNC-02) The
+offline index now carries an epoch. A clear-all bumps it *first*, then stops the service, then
+empties the disk; a worker that started before the bump compares the epoch before it writes a
+file, before it writes an index entry and before it marks the album finished — and drops the
+work instead, deleting the file it had just fetched. A save can no longer resurrect a cleared
+album.
+
+**A damaged index was still read as "no albums".** (FUNC-03) 1.38.4 made writes atomic but the
+reader still took any non-empty file as gospel: a half-written array from an older build, or a
+disk error, parsed to zero albums and the `.bak` was never consulted. `SafeFile.readValidated`
+now parses inside the fallback, so an unreadable primary is retried from the backup and only
+"both unreadable" means empty. Both the offline index and the bookmarks use it.
+
+**The atomic write still had a destructive path.** (FUNC-04) When `renameTo` failed, 1.38.4
+fell back to `writeText` — the exact truncate-then-write the class exists to avoid — and
+returned success without syncing. Now the backup is written and synced through the same
+helper, a failed rename first tries delete-then-rename, and if that fails too the write
+returns `false` and leaves the previous file alone.
+
+**A ZIP archive ignored the publish result.** (FUNC-10) The single-file, parallel and
+copy-from-phone paths all check `publishTarget`; the archive path called it and threw the
+answer away, so an archive that stayed `IS_PENDING` was announced as saved while no gallery
+would ever show it. It is checked now, and a refusal turns the job into a failure.
+
+**The archive's worker pool leaked on failure.** (FUNC-11) `shutdownNow()` sat inside the try
+block, so an exception while writing an entry left its workers holding temp files until the
+process died. It is in the `finally`, next to `zip.close()`.
+
+**Cancelling a download could not interrupt the request that was connecting.** (FUNC-13) The
+single-stream path added its `Call` to `activeCalls` *after* `execute()` returned headers, so
+a cancel during connect or while waiting for headers had nothing to cancel. Both that path and
+the one-byte range probe now register before executing.
+
+**A range download accepted a range it did not ask for.** (FUNC-12) Only the code and a
+minimum length were checked. A proxy answering `bytes 0-1023/900000` when asked for
+`bytes 524288-1048575/900000` produced a file of the right length with the wrong bytes in it —
+corruption that passes every later check. `Content-Range` is now parsed and the start, end and
+total have to match the request (the end may be clamped only on the last range).
+
+**An http link opened a cleartext page.** (SEC-02) `Trust.isSiteUrl` accepted `http`, and the
+network configuration permitted cleartext to hotpic.cc, hotpic3.cc and kiwi99.space — every
+domain the app reads anything from. Site URLs are https only now, the cleartext exception is
+gone, and an http address is *upgraded* by `Trust.secure` rather than refused, so an old link
+still opens. The WebView reloads an http page over https and blocks the plain load.
+
+**A redirect could leave the trusted hosts.** (SEC-03, partly) OkHttp still follows the hops,
+but the *final* address is now checked before a single byte of the body is parsed: https only,
+and the host has to be one the app already trusts for pages or media. A trusted page that
+bounces to `example.com` is refused by name in the log. Full hop-by-hop validation is not
+here — see the end.
+
+**Pages had no size ceiling.** (FUNC-14, partly) `body.bytes()` read whatever arrived.
+`Http.get` now refuses a declared length over 8 MiB and stops at the cap while reading, and
+refuses a non-HTML body where HTML was asked for only by content type — the sniffing stays.
+
+**A page fetch could be UDP-spoofed on the fallback resolver.** (SEC-08, partly) The UDP path
+sent a random transaction id and never looked at it again, so any reply that arrived first was
+believed. Replies are now accepted only from the resolver that was asked, with our id, the
+response bit set, no truncation, `NOERROR`, exactly one question, and that question naming the
+host we asked about. DNS-over-TLS gets the same id check.
+
+**Starring an album fsynced on the UI thread.** (PERF-01) This was the debt 1.38.4 created.
+The list is still updated in memory inside the click, so the star flips immediately; the write
+now goes to a single writer thread, in order, last snapshot wins.
+
+**The thumbnail cache was sized against a heap the app does not have.** (PERF-02) 1.38.4 asked
+`ActivityManager` for `largeMemoryClass` — the size the heap would have if the manifest asked
+for `largeHeap`, which it does not — and could therefore budget 96 MB of a much smaller heap,
+which is how the process gets killed while the grid is still filling. It is now a fifth of
+`Runtime.maxMemory()`, clamped to 24–48 MB.
+
+**Downsampling looked at width only.** (PERF-03) A 400 × 6000 strip has a small width and an
+enormous decoded size; `inSampleSize` is now chosen from the longer edge.
+
+**An APK was validated by two bytes.** (SEC-07) The manifest is now read before the installer
+is offered: the package has to be this app and the version code has to be higher than the one
+installed. Android's signature check remains the authority — this is a preflight with a
+readable message, not a replacement.
+
+**An unfavourited album still downloaded.** (FUNC-07) Queue entries now carry why they exist.
+A job that exists because the album is bookmarked is dropped before it starts if the bookmark
+is gone, so un-starring stops the data spend instead of merely preventing new requests.
+
+**Two build-reproducibility findings.** (BUILD-02, BUILD-03) `package-lock.json` is committed
+and CI uses `npm ci`; every action is pinned to a commit SHA with its tag beside it.
+
+## Not changed, with the reason
+
+* **SEC-01, the signing key.** Unchanged, and the audit agrees it cannot be fixed by deleting
+  a file: existing installs only accept an update signed by the same key. The honest fix is a
+  new package name and a reinstall for everyone — a distribution decision, not a commit.
+* **SEC-04, media hosts trusted by file extension.** Kept, deliberately. The site has moved
+  its CDN from `cdn3` to `cdn5` mid-session; refusing an unknown host whose path is plainly a
+  picture is exactly how every thumbnail went blank in 1.37. The mitigation is the redirect
+  and downgrade checks above plus ad-block host refusal, not a strict host list that would
+  break the app the next time the CDN moves.
+* **SEC-03 hop-by-hop redirects.** The final address is checked, not every hop. Doing it
+  properly means one shared transport that follows redirects by hand with a policy per hop —
+  that is a redesign of `Http`, `DownloadService` and `OfflineService` together, and it will
+  be done as one piece of work rather than three slightly different ones.
+* **SEC-05, third-party subresources in the hidden WebView.** The guard script and the ad
+  blocker cover known hosts; a categorically allow-listed resource policy risks the site's own
+  player frames, which is the failure this app has already had once.
+* **SEC-06, the update token.** Still in app-private preferences. Encrypting it with an
+  Android Keystore key needs a migration for existing values, and the token is optional and
+  read-only.
+* **SEC-08, DNS-over-TLS endpoint identity.** The id check is in; connecting by IP without
+  setting the resolver's name still does not prove the peer beyond the certificate chain.
+  Fixing it needs hostname-based DoT endpoints, which changes the fallback list.
+* **FUNC-05/FUNC-06, the offline state machine and orphan sweep.** Both are real. Neither is
+  a line change: a state machine touches every write in `Offline`, and a sweep can delete a
+  folder a just-started save had created. The epoch above closes the worst of the race; the
+  rest is its own pass.
+* **FUNC-08, duplicate stems.** Pairing is by file name, and two different files can share
+  one. Fixing it needs a fixture that proves the site actually does that.
+* **FUNC-09, media validation of offline fetches.** Videos are still sniffed, images are not
+  checked for being images. `MediaSniff` can do it; the reason it was not switched on today is
+  that a refusal has to retry through the next CDN host, which is a change to the save loop.
+* **PERF-04 to PERF-09, UI-01 to UI-05, LIFE-01 to LIFE-03.** Real, none of them urgent:
+  stale thumbnail requests, the pool count, adapter diffs, startup hydration, throttle state,
+  touch targets, column counts, font scaling, labels, saved state, and the device matrix.
+* **BUILD-01, the Gradle wrapper.** The build environment here has no Gradle, so a wrapper
+  JAR cannot be generated and committed from it. CI installs Gradle 8.9 by version; adding
+  the wrapper is a one-command job on a machine that has Gradle.
+* **TEST-01, Kotlin tests.** Still none, and the honest statement stands: CI compiles, it does
+  not run the app. The two pure-JVM candidates (`Trust`, `SafeFile`) both touch `android.net`
+  and `Context`, so they need Robolectric — worth doing, not worth guessing at in a release
+  whose only compile gate is the CI that would run them.
+
 # 1.38.4 — a second outside audit: what survived, and what did not
 
 A 1,187-line audit of 1.38.0 arrived with 30 findings. Every one was opened against the

@@ -150,7 +150,7 @@ object FavouriteSync {
                     if ((hasCopy || Settings.offlineFavourites) &&
                         (updated || needsCopy || bad > 0)
                     ) {
-                        OfflineService.request(app, card.url, now.title)
+                        OfflineService.request(app, card.url, now.title, favourite = true)
                         queued++
                     }
                 }

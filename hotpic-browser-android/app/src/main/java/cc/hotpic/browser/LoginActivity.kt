@@ -140,7 +140,8 @@ class LoginActivity : Activity() {
         }
 
         val requested = intent?.getStringExtra(EXTRA_URL).orEmpty()
-        startAt = if (Trust.isSiteUrl(requested)) requested else LOGIN_URL
+        val wanted = Trust.secure(requested)
+        startAt = if (wanted != null && Trust.isSiteUrl(wanted)) wanted else LOGIN_URL
         web.loadUrl(startAt)
     }
 

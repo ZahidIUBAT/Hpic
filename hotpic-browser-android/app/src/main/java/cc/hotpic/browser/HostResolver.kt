@@ -258,7 +258,10 @@ object HostResolver : Dns {
 
     // ------------------------------------------------------------------ wire format
 
-    private fun query(hostname: String): ByteArray {
+    /** A question, with the transaction id it was sent under. */
+    private class Question(val bytes: ByteArray, val id: Int)
+
+    private fun query(hostname: String): Question {
         val out = ByteArrayOutputStream(64)
         val id = random.nextInt(65536)
         out.write(id shr 8)
@@ -278,7 +281,7 @@ object HostResolver : Dns {
         out.write(0x00)
         out.write(0x00); out.write(0x01) // A
         out.write(0x00); out.write(0x01) // IN
-        return out.toByteArray()
+        return Question(out.toByteArray(), id)
     }
 
     /**
@@ -332,16 +335,68 @@ object HostResolver : Dns {
 
     // ------------------------------------------------------------------ transports
 
+    /**
+     * A UDP answer is only accepted when it is an answer to the question that was asked.
+     *
+     * Off-path spoofing of a UDP DNS reply is old and cheap: anyone who can guess the
+     * source port can send a forged answer first. The transaction id, the response bit,
+     * the return code and the question's own name are all checked here before a single
+     * address is believed, and the packet has to come from the resolver that was asked.
+     * DNS-over-TLS and DNS-over-HTTPS are still preferred; this is the last fallback.
+     */
     private fun udpQuery(hostname: String, server: String): List<InetAddress> {
         DatagramSocket().use { socket ->
             socket.soTimeout = UDP_TIMEOUT_MS
-            val payload = query(hostname)
-            socket.send(DatagramPacket(payload, payload.size, InetAddress.getByName(server), 53))
+            val question = query(hostname)
+            val payload = question.bytes
+            val resolver = InetAddress.getByName(server)
+            socket.send(DatagramPacket(payload, payload.size, resolver, 53))
             val buffer = ByteArray(2048)
             val packet = DatagramPacket(buffer, buffer.size)
             socket.receive(packet)
-            return parseAnswers(buffer.copyOf(packet.length))
+            if (packet.address != resolver) {
+                CrashGuard.note("dns-udp-foreign-source")
+                return emptyList()
+            }
+            val answer = buffer.copyOf(packet.length)
+            if (!validAnswer(answer, question.id, hostname)) {
+                CrashGuard.note("dns-udp-unrelated-answer")
+                return emptyList()
+            }
+            return parseAnswers(answer)
         }
+    }
+
+    /** True when [packet] answers the question asked under [id] for [hostname]. */
+    private fun validAnswer(packet: ByteArray, id: Int, hostname: String): Boolean {
+        if (packet.size < 12) return false
+        val answeredId = ((packet[0].toInt() and 0xff) shl 8) or (packet[1].toInt() and 0xff)
+        if (answeredId != id) return false
+        val flags = packet[2].toInt() and 0xff
+        if ((flags and 0x80) == 0) return false          // not a response
+        if ((flags and 0x02) != 0) return false          // truncated
+        if ((packet[3].toInt() and 0x0f) != 0) return false // rcode other than NOERROR
+        val questions = ((packet[4].toInt() and 0xff) shl 8) or (packet[5].toInt() and 0xff)
+        if (questions != 1) return false
+        val asked = hostname.trim('.').lowercase()
+        val echoed = readQuestionName(packet, 12) ?: return false
+        return echoed.lowercase() == asked
+    }
+
+    /** The dotted name of the question at [start], or null when it does not fit the packet. */
+    private fun readQuestionName(packet: ByteArray, start: Int): String? {
+        val out = StringBuilder()
+        var pos = start
+        while (pos < packet.size) {
+            val length = packet[pos].toInt() and 0xff
+            if (length == 0) return out.toString()
+            if ((length and 0xC0) != 0) return null // compression in a question: not expected
+            if (pos + 1 + length > packet.size) return null
+            if (out.isNotEmpty()) out.append('.')
+            out.append(String(packet, pos + 1, length, Charsets.US_ASCII))
+            pos += length + 1
+        }
+        return null
     }
 
     private fun tlsQuery(hostname: String, server: String): List<InetAddress> {
@@ -351,7 +406,8 @@ object HostResolver : Dns {
             socket.connect(InetSocketAddress(server, 853), TLS_TIMEOUT_MS)
             socket.soTimeout = TLS_TIMEOUT_MS
             socket.startHandshake()
-            val payload = query(hostname)
+            val question = query(hostname)
+            val payload = question.bytes
             val stream = socket.outputStream
             stream.write((payload.size shr 8) and 0xff)
             stream.write(payload.size and 0xff)
@@ -361,6 +417,9 @@ object HostResolver : Dns {
             val length = input.readUnsignedShort()
             val answer = ByteArray(length)
             input.readFully(answer)
+            // The channel is authenticated, but an answer to a different question is
+            // still not an answer to this one.
+            if (!validAnswer(answer, question.id, hostname)) return emptyList()
             return parseAnswers(answer)
         } finally {
             try {

@@ -49,7 +49,9 @@ object Bookmarks {
      * offline copy of an album it had never stored.
      */
     fun toggle(card: AlbumCard): Boolean? {
-        if (!Trust.isSiteUrl(card.url)) return null
+        // A card can carry an http address from an older build or an outside link; the
+        // album is still this album, so it is upgraded rather than refused.
+        if (!Trust.isSiteUrl(Trust.secure(card.url) ?: card.url)) return null
         synchronized(lock) {
             val list = load()
             val wanted = canonicalUrl(card.url)
@@ -121,21 +123,33 @@ object Bookmarks {
 
     private fun load(): MutableList<AlbumCard> {
         cache?.let { return it }
-        val out = ArrayList<AlbumCard>()
-        // The saved list, or its last good copy if the previous write was interrupted.
-        val raw = SafeFile.read(file())
-        if (!raw.isNullOrBlank()) {
-            try {
-                val array = JSONArray(raw)
-                for (index in 0 until array.length()) {
-                    AlbumCard.fromJson(array.optJSONObject(index))?.let { out.add(it) }
-                }
-            } catch (error: Throwable) {
-                CrashGuard.note("bookmarks-unreadable")
+        // The saved list, or its last good copy when the live one cannot be parsed at all.
+        // A non-empty file that is not the array it should be used to read as "no
+        // bookmarks", which is how a damaged file deleted every saved album from view.
+        val parsed = SafeFile.readValidated(file()) { raw ->
+            val array = JSONArray(raw)
+            val out = ArrayList<AlbumCard>()
+            for (index in 0 until array.length()) {
+                AlbumCard.fromJson(array.optJSONObject(index))?.let { out.add(it) }
             }
+            out
         }
+        if (parsed == null) CrashGuard.note("bookmarks-unreadable")
+        val out = parsed ?: ArrayList<AlbumCard>()
         cache = out
         return out
+    }
+
+    /**
+     * One write at a time, off the caller's thread.
+     *
+     * Starring an album is a click, and this used to write the file (with an fsync) on the
+     * main thread inside that click. The list is still updated in memory before the write
+     * is queued, so the star flips immediately; what moves is the disk work. A single
+     * thread means the last snapshot queued is the last one written, in order.
+     */
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bookmarks-write").apply { isDaemon = true }
     }
 
     private fun store(list: List<AlbumCard>) {
@@ -147,8 +161,18 @@ object Bookmarks {
                 // Skip the entry, keep the rest.
             }
         }
-        if (!SafeFile.write(file(), array.toString())) {
-            CrashGuard.note("bookmarks-write-failed")
+        val text = array.toString()
+        val target = file()
+        try {
+            writer.execute {
+                if (!SafeFile.write(target, text)) {
+                    CrashGuard.note("bookmarks-write-failed")
+                }
+            }
+        } catch (error: Throwable) {
+            // An executor that refuses work (a dying process) must not lose the change
+            // silently: fall back to writing here.
+            if (!SafeFile.write(target, text)) CrashGuard.note("bookmarks-write-failed")
         }
     }
 }

@@ -132,6 +132,17 @@ object Offline {
         return root
     }
 
+    /**
+     * A counter bumped by a clear-all.
+     *
+     * A save that started before the bump is working for a library that no longer exists:
+     * it must not write files, index entries or a "complete" flag into the new one. The
+     * service captures the value when it starts and checks it before every commit.
+     */
+    private val epochValue = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun epoch(): Int = epochValue.get()
+
     fun indexFile(): File? {
         val root = root() ?: return null
         return File(root, INDEX)
@@ -507,6 +518,11 @@ object Offline {
     }
 
     fun removeAll(): Int {
+        // Order matters. The epoch goes up first, so anything already running will refuse
+        // to commit; then the service is stopped, so the fetches stop being spent; only
+        // then is the disk emptied.
+        epochValue.incrementAndGet()
+        OfflineService.stop(HotPicApp.instance)
         val count = synchronized(lock) { load().size }
         root()?.listFiles()?.forEach { file -> if (file.name != INDEX) file.deleteRecursively() }
         synchronized(lock) {
@@ -565,7 +581,7 @@ object Offline {
                 emptyList()
             }
             for (card in missing) {
-                OfflineService.request(app, card.url, card.title)
+                OfflineService.request(app, card.url, card.title, favourite = true)
             }
         }.start()
     }
@@ -573,8 +589,9 @@ object Offline {
     /** Kicks off saving for a newly favourited album. */
     fun enqueue(context: Context, albumUrl: String, title: String) {
         if (!Settings.offlineFavourites) return
-        if (!Trust.isSiteUrl(albumUrl)) return
-        OfflineService.request(context, albumUrl, title)
+        val safe = Trust.secure(albumUrl) ?: albumUrl
+        if (!Trust.isSiteUrl(safe)) return
+        OfflineService.request(context, safe, title, favourite = true)
     }
 
     fun isBusy(): Boolean = OfflineService.isRunning()
@@ -584,19 +601,22 @@ object Offline {
 
     private fun load(): MutableList<OfflineAlbum> {
         cached?.let { return it }
-        val list = ArrayList<OfflineAlbum>()
-        // Reads the live index, or its last good copy when a previous write was cut short.
-        val raw = SafeFile.read(indexFile())
-        if (!raw.isNullOrBlank()) {
-            try {
-                val array = JSONArray(raw)
-                for (index in 0 until array.length()) {
-                    OfflineAlbum.fromJson(array.optJSONObject(index))?.let { list.add(it) }
-                }
-            } catch (error: Throwable) {
-                CrashGuard.note("offline-index-unreadable")
+        // The live index, or its last good copy when the live one is unreadable.
+        //
+        // "Unreadable" includes a file that is present and non-empty but is not the array
+        // it should be: a half-written index from before SafeFile existed, a disk error.
+        // Reading that as "no offline albums" is the data loss this whole path exists to
+        // prevent, so the parse happens inside SafeFile, which can then reach for the .bak.
+        val parsed = SafeFile.readValidated(indexFile()) { raw ->
+            val array = JSONArray(raw)
+            val out = ArrayList<OfflineAlbum>()
+            for (index in 0 until array.length()) {
+                OfflineAlbum.fromJson(array.optJSONObject(index))?.let { out.add(it) }
             }
+            out
         }
+        if (parsed == null) CrashGuard.note("offline-index-unreadable")
+        val list = parsed ?: ArrayList<OfflineAlbum>()
         cached = list
         rebuildFiles(list)
         return list

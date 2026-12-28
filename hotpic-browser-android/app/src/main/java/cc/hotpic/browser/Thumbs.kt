@@ -88,20 +88,21 @@ object Thumbs {
     private val main = Handler(Looper.getMainLooper())
 
     /**
-     * A fifth of what this app may use, between 24 and 96 MB.
+     * A fifth of the heap this process can actually get, between 24 and 48 MB.
      *
-     * A fixed 96 MB cache is generous on a flagship and a lie on a 1 GB phone, where the
-     * process is killed long before the cache is full.
+     * The first version asked ActivityManager for `largeMemoryClass` — the size the heap
+     * *would* have if the manifest asked for `largeHeap`, which it does not. On a phone
+     * whose large class is 512 MB that promised a 96 MB cache out of a heap of about half
+     * that, and the process was killed while the grid was still filling. `maxMemory()` is
+     * the number the runtime will really let this process have.
      */
     private val cacheLimitBytes: Int by lazy {
-        val memoryClassMb = try {
-            val manager = HotPicApp.instance?.getSystemService(android.content.Context.ACTIVITY_SERVICE)
-                as? android.app.ActivityManager
-            manager?.largeMemoryClass ?: 192
+        val heap = try {
+            Runtime.getRuntime().maxMemory()
         } catch (error: Throwable) {
-            192
+            128L * 1024 * 1024
         }
-        (memoryClassMb * 1024 * 1024 / 5).coerceIn(24 * 1024 * 1024, 96 * 1024 * 1024)
+        (heap / 5).coerceIn(24L * 1024 * 1024, 48L * 1024 * 1024).toInt()
     }
 
     private val cache = object : LruCache<String, Bitmap>(cacheLimitBytes) {
@@ -456,10 +457,13 @@ object Thumbs {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
             // Never decode a full camera-sized image for a screen that cannot show it.
+            // Both axes count: a 400 × 6000 strip is small in width and enormous decoded,
+            // which is why a width-only rule decoded it whole.
             val target = if (sizePx > 0) sizePx else 2048
-            while (bounds.outWidth / (sample * 2) >= target) sample *= 2
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            var sample = 1
+            while (longest / (sample * 2) >= target) sample *= 2
             val options = BitmapFactory.Options().apply {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.RGB_565

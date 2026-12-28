@@ -229,8 +229,9 @@ object Updater {
                 }
                 failure = problem ?: failure
                 if (failure == null) {
-                    if (!looksLikeApk(part)) {
-                        failure = "that download wasn't an APK"
+                    val verdict = apkProblem(app, part)
+                    if (verdict != null) {
+                        failure = verdict
                     } else {
                         if (target.exists()) target.delete()
                         if (!part.renameTo(target)) {
@@ -342,6 +343,54 @@ object Updater {
             current = location
             auth = false
             hops++
+        }
+    }
+
+    /**
+     * What is wrong with this file as an update, or null when it looks like one.
+     *
+     * Two bytes of ZIP magic say "this is an archive", which an error page saved as .apk
+     * also is. The manifest is read instead: the package has to be this app, and the
+     * version code has to be higher than the one installed — an update that Android would
+     * refuse is worth refusing here, with a sentence, rather than at the installer.
+     *
+     * It is a preflight, not a seal: Android still checks the signature, and that check is
+     * the one that matters.
+     */
+    @Suppress("DEPRECATION")
+    private fun apkProblem(context: Context, file: File): String? {
+        if (!looksLikeApk(file)) return "that download wasn't an APK"
+        return try {
+            val manager = context.packageManager
+            val archive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                manager.getPackageArchiveInfo(
+                    file.absolutePath,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                manager.getPackageArchiveInfo(file.absolutePath, 0)
+            } ?: return "that download wasn't an APK"
+            if (archive.packageName != context.packageName) {
+                return "that APK is for another app (${archive.packageName})"
+            }
+            val installed = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    manager.getPackageInfo(context.packageName, 0).longVersionCode
+                } else {
+                    manager.getPackageInfo(context.packageName, 0).versionCode.toLong()
+                }
+            } catch (error: Throwable) {
+                0L
+            }
+            val offered = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archive.longVersionCode
+            } else {
+                archive.versionCode.toLong()
+            }
+            if (offered <= installed) "that APK (version $offered) is not newer than this one ($installed)"
+            else null
+        } catch (error: Throwable) {
+            "could not read that APK"
         }
     }
 
