@@ -105,6 +105,10 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private var triedProbe = false
     /** Set once the clip has been handed to the phone's own player. */
     private var triedHandoff = false
+    /** True while picture-in-picture has been asked for but the mode flag is not set yet. */
+    private var pipRequested = false
+    /** True when the user paused this clip themselves; coming back to the screen keeps it. */
+    private var pausedByUser = false
     /** A mime the server stated, used for the next prepare. */
     private var probedMime: String? = null
     /** How many watchdog rounds a clip has spent buffering without a first frame. */
@@ -186,12 +190,39 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     override fun onResume() {
         super.onResume()
-        if (isVideoAt(index)) player?.playWhenReady = true
+        // Coming back to the screen used to start the clip again even when it had been
+        // paused on purpose. Only a clip that was playing when the app was left resumes.
+        if (isVideoAt(index) && !pausedByUser && !isInPictureInPictureMode) {
+            player?.playWhenReady = true
+        }
+        attachPlayer(index)
     }
 
     override fun onPause() {
-        if (!isInPictureInPictureMode) player?.pause()
+        // Entering picture-in-picture is not leaving the video. The mode flag is still
+        // false while onPause runs on several Android versions, so asking it alone paused
+        // the clip on its way into the little window and the window opened on one frozen
+        // frame with the sound stopped.
+        if (!pipRequested && !isInPictureInPictureMode) player?.pause()
         super.onPause()
+    }
+
+    /**
+     * Home, from a clip, keeps it playing in the corner (Android 8+).
+     *
+     * Only for a clip that is actually playing: leaving the app from a photo, a paused clip
+     * or a broken one must not open a picture-in-picture window on top of whatever the user
+     * went to do.
+     */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 12+ opens the window by itself (setAutoEnterEnabled); asking again here
+        // makes the transition stutter.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
+        if (!isVideoAt(index) || isFinishing) return
+        val built = player ?: return
+        if (!built.isPlaying || isInPictureInPictureMode) return
+        enterPip()
     }
 
     override fun onDestroy() {
@@ -211,13 +242,19 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipRequested = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
             chromeTop.visibility = View.GONE
             chromeBottom.visibility = View.GONE
             hud.visibility = View.GONE
+            // The window is small and the surface is re-created: point it at the player
+            // again, or the little window shows the frame it had when it opened.
+            attachPlayer(index)
+            pager.post { attachPlayer(index) }
         } else {
             chromeTop.visibility = View.VISIBLE
             applyChrome()
+            attachPlayer(index)
         }
     }
 
@@ -266,16 +303,29 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         // OkHttp source. Without this wrapper the player pushed a `file://` URI through an
         // HTTP client, which threw IllegalArgumentException — reported to the user as the
         // very unhelpful "UnexpectedLoaderException".
+        val defaults = androidx.media3.datasource.DefaultDataSource.Factory(this, http)
         val sources = if (cacheDisabled) {
-            DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, http))
+            DefaultMediaSourceFactory(defaults)
         } else {
+            // A file on the phone is already local: caching it again doubled the storage a
+            // saved album took and put the cache between the player and a file that cannot
+            // fail to arrive. Only http(s) goes through the cache now.
             DefaultMediaSourceFactory(
-                MediaCache.wrap(androidx.media3.datasource.DefaultDataSource.Factory(this, http))
+                LocalAwareDataSource.Factory(defaults, MediaCache.wrap(defaults))
             )
         }
+        // A clip is media: it asks the phone for audio focus (so the music app stops) and
+        // pauses when headphones are unplugged instead of playing out of the speaker. The
+        // player had neither, which is how two audio streams ended up on top of each other.
+        val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
         val built = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(sources)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
             .build()
         built.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -285,6 +335,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePlayUi()
+                // The automatic picture-in-picture window is only right while the clip is
+                // running (and only for a clip at all).
+                updatePipParams()
                 if (isPlaying) scheduleHide() else handler.removeCallbacks(hideChrome)
             }
 
@@ -417,6 +470,13 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun isVideoAt(position: Int): Boolean = items.getOrNull(position)?.isVideo == true
 
+    /** The player surface of the page on screen, when it is a clip. */
+    private fun surfaceView(): PlayerView? {
+        val recycler = pager.getChildAt(0) as? RecyclerView ?: return null
+        val holder = recycler.findViewHolderForAdapterPosition(index) as? VideoHolder ?: return null
+        return holder.surface()
+    }
+
     /**
      * Fetches the pictures either side of this one at full size, because that is what a
      * swipe draws next. Without it the neighbour starts its request only after the swipe,
@@ -441,9 +501,10 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         val recycler = pager.getChildAt(0) as? androidx.recyclerview.widget.RecyclerView
         val holder = recycler?.findViewHolderForAdapterPosition(position) as? VideoHolder
         if (holder == null) {
-            // The page may still be laying out; without a surface the audio plays
-            // while the picture has nowhere to go, so keep asking briefly.
-            if (attempt < 4) handler.postDelayed({ attachPlayer(position, attempt + 1) }, 120L)
+            // The page may still be laying out; without a surface the audio plays while the
+            // picture has nowhere to go. Half a second was not enough after a rotation or a
+            // slow first layout, and giving up left exactly that: sound and no picture.
+            if (attempt < 12) handler.postDelayed({ attachPlayer(position, attempt + 1) }, 120L)
             return
         }
         holder.attach(built)
@@ -460,6 +521,10 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         if (item.isVideo) {
             attachPlayer(position)
             pager.post { attachPlayer(position) }
+            pausedByUser = false
+            // Android 12+ opens the little window by itself when the user goes home; the
+            // flag is only right while a clip is on screen.
+            updatePipParams()
             softwareRetried = false
             prepare(item)
             chromeBottom.visibility = if (controlsVisible) View.VISIBLE else View.GONE
@@ -624,6 +689,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private fun startPlayback(item: MediaItem, startAt: Long = 0L) {
         val built = player ?: return
         bufferingWaits = 0
+        pausedByUser = false
         // An album kept offline plays from the phone; no CDN, no referer, no network.
         // The file is looked up by its address and by the item page it belongs to, so an
         // item that was never resolved still finds its own file.
@@ -989,8 +1055,13 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private fun launchClip(file: java.io.File, item: MediaItem) {
         handler.post {
             try {
+                // The saved file knows what it is (it was named from the address); the item
+                // may only carry a page address, whose "mime" is no help to another app.
+                val mime = MediaTypes.byExtension(file.name.substringAfterLast('.', ""))
+                    ?: MediaTypes.of(item.url)
+                    ?: item.mimeType()
                 val intent = Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(Clips.uri(this, file), MediaTypes.of(item.url) ?: item.mimeType())
+                    .setDataAndType(Clips.uri(this, file), mime)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 startActivity(intent)
                 hideIssue()
@@ -1057,7 +1128,11 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun togglePlay() {
         val built = player ?: return
-        if (built.isPlaying) built.pause() else {
+        if (built.isPlaying) {
+            pausedByUser = true
+            built.pause()
+        } else {
+            pausedByUser = false
             if (built.playbackState == Player.STATE_IDLE || built.playbackState == Player.STATE_ENDED) {
                 val item = items.getOrNull(index)
                 if (item != null) prepare(item)
@@ -1082,20 +1157,49 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun enterPip() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val aspect = videoAspect ?: Rational(16, 9)
-        val params = PictureInPictureParams.Builder()
-            .setAspectRatio(aspect)
-            .build()
+        pipRequested = true
         try {
-            enterPictureInPictureMode(params)
+            // The return value is the only honest answer when a device refuses: leaving the
+            // flag set after a refusal silently disabled the pause on leaving the app.
+            if (!enterPictureInPictureMode(pipParams(autoEnter = true))) pipRequested = false
         } catch (error: Exception) {
+            pipRequested = false
             toast("Picture in picture isn't available")
+        }
+    }
+
+    /** The window's own shape, and (on 12+) "go home and it opens by itself". */
+    private fun pipParams(autoEnter: Boolean): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(videoAspect ?: Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    /**
+     * Keeps the automatic window in step with what is on screen.
+     *
+     * Without this the auto-enter flag set for a clip would still be set on the next photo,
+     * and going home from a photo would open a picture-in-picture window nobody asked for.
+     */
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val auto = isVideoAt(index) && player?.isPlaying == true
+            setPictureInPictureParams(pipParams(auto))
+        } catch (error: Throwable) {
+            // Not every device accepts it while the activity is not resumed.
         }
     }
 
     private fun updatePlayUi() {
         val built = player
         val playing = built?.isPlaying == true
+        // A clip is not a photo: the screen must not time out in the middle of one.
+        surfaceView()?.keepScreenOn = playing
         btnPlay.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
         val holder = (pager.getChildAt(0) as? RecyclerView)?.findViewHolderForAdapterPosition(index)
         if (holder is VideoHolder) holder.setPlaying(playing)
@@ -1192,7 +1296,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         }
         DownloadFlow.start(
             this,
-            "${AlbumBus.readerTitle} – file",
+            AlbumBus.readerTitle.ifBlank { "HotPic" } + " – file",
             AlbumBus.readerPageUrl,
             listOf(item)
         )
@@ -1391,9 +1495,32 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             setPlaying(player?.isPlaying == true)
         }
 
+        /** True once this holder has re-pointed the player at its surface after a miss. */
+        private var reattached = false
+
         fun attach(p: androidx.media3.exoplayer.ExoPlayer?) {
-            if (playerView.player !== p) playerView.player = p
+            if (p == null) {
+                playerView.player = null
+                return
+            }
+            if (playerView.player !== p) {
+                playerView.player = p
+                reattached = false
+                return
+            }
+            // Same player, still no picture: the surface may have come into existence after
+            // the first frame, and setting the same instance again is a no-op. Detaching
+            // and re-attaching it is what makes the decoder draw into the new surface.
+            // Once per page - repeated detaches would be the flicker it is meant to fix.
+            if (!renderedFirstFrame && !reattached) {
+                reattached = true
+                playerView.player = null
+                playerView.player = p
+            }
         }
+
+        /** The surface this page draws into, for the screen-on flag. */
+        fun surface(): PlayerView = playerView
 
         fun showIssue(text: String) {
             issueText.text = text

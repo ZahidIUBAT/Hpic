@@ -1,3 +1,63 @@
+# 1.38.3 — the video player, looked at properly
+
+The player had the obvious things (decoder fallback, a no-picture watchdog, a handoff to the
+phone's own player, PiP, offline playback). What it did not have was the boring half: audio
+focus, a surface that survives, and a picture-in-picture window that keeps playing. Those
+are the five below.
+
+## Two soundtracks at once
+
+`ExoPlayer.Builder` was built without `setAudioAttributes(..., handleAudioFocus = true)` and
+without `setHandleAudioBecomingNoisy(true)`. So a clip played *over* whatever music was
+already running — the music app was never told to stop, and never resumed when the clip
+ended — and unplugging headphones played the clip's audio out of the phone's speaker in a
+quiet room. Both are one line each, and they are the difference between a video player and a
+VideoView.
+
+## Picture-in-picture opened on a frozen frame
+
+`onPause()` paused the player unless `isInPictureInPictureMode` was already true. While
+*entering* PiP, `onPause` runs **before** the mode flag flips on several Android versions,
+so the flag was false, the player paused, and the little window opened on one still frame
+with the sound stopped: PiP looked broken. The request is now remembered across that gap
+(`pipRequested`), cleared when the transition is refused, and the mode callback re-points the
+surface at the player — a PiP window gets a new surface, and without that it keeps showing
+its opening frame.
+
+It also *opens by itself* now, the way a video app should: `onUserLeaveHint` on Android 8–11,
+`setAutoEnterEnabled(true)` on 12+, both only while a clip is actually playing — leaving from
+a photo, a paused clip or a broken one opens nothing. The flag follows the screen
+(`updatePipParams` on every play/pause and page change) so a photo never inherits it.
+
+## Playing a saved clip copied it a second time
+
+Every address went through the video cache, including `file://` from a saved album. Playing
+an album offline therefore wrote a second copy of every clip into `MediaCache` — a 400 MB
+album cost 800 MB after one viewing — and put the cache between the player and a file that
+cannot fail to arrive. `LocalAwareDataSource` sends `file://` and `content://` straight to
+the platform source and keeps http(s) on the cache, where it earns its keep.
+
+## A surface that arrives late, and a pause that does not survive
+
+The surface attach retried for half a second (4 × 120 ms) and then gave up — enough for a
+warm layout, not after a rotation or a slow first frame, and the failure looks exactly like
+"sound, no picture". It retries for ~1.5 s now, and if the player is already attached but no
+frame has ever been drawn, the surface is re-pointed once (setting the same player again is a
+no-op; detaching and attaching is what makes the decoder draw into the new surface).
+
+`onResume` set `playWhenReady = true` unconditionally, so pausing a clip and switching apps
+for a second started it again on return. A pause the user made is remembered
+(`pausedByUser`) and survives the trip.
+
+## Smaller, same pass
+
+* The screen no longer times out in the middle of a clip (`keepScreenOn` follows playback).
+* The handoff to another player states the mime of the file it is actually handing over (from
+  the saved file's name), not the mime guessed from an item page that has no extension — a
+  player that refuses `application/octet-stream` now opens the clip.
+* "Save this file" from the reader no longer produces a file called ` – file.mp4` when the
+  album title is blank.
+
 # 1.38.2 — the three that were still there
 
 Three reports, three different mechanisms. Each was reproduced in the code before anything
