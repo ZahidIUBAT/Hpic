@@ -109,6 +109,10 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private var probedMime: String? = null
     /** How many watchdog rounds a clip has spent buffering without a first frame. */
     private var bufferingWaits = 0
+    /** How many rounds the picture check has waited for a clip to actually run. */
+    private var frameWaits = 0
+    /** The position at the previous picture check, to tell "running" from "stuck". */
+    private var lastFramePosition = -1L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -831,6 +835,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
      */
     private fun armWatchdog() {
         handler.removeCallbacks(frameWatchdog)
+        frameWaits = 0
+        lastFramePosition = -1L
         handler.postDelayed(frameWatchdog, 3200L)
     }
 
@@ -839,21 +845,36 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private fun checkPicture() {
         val built = player ?: return
         if (!isVideoAt(index) || renderedFirstFrame) return
-        if (!built.isPlaying) return
-        if (built.playbackState != Player.STATE_READY) return
-        // Only judge a clip that is really running; a slow start is not a failure.
-        if (built.currentPosition < 900) {
-            handler.postDelayed(frameWatchdog, 1400L)
+        val position = built.currentPosition
+        val advanced = position > lastFramePosition
+        lastFramePosition = position
+        val ready = built.playbackState == Player.STATE_READY
+        val running = built.isPlaying || advanced
+        if (!ready || !running || position < 900) {
+            if (!built.playWhenReady) {
+                // Paused by the user: no frame is expected. Stay armed, but do not count
+                // this as a clip that refuses to draw.
+                handler.postDelayed(frameWatchdog, 2000L)
+                return
+            }
+            // Not a picture problem *yet*: buffering, preparing, a paused start, or the
+            // first second of a clip. This used to `return` without re-arming, and a slow
+            // start is far more common than a slow picture — so the one check that can see
+            // "sound playing, frame black" disarmed itself at exactly the moment it was
+            // needed. That is how a clip ended up stuck on a black frame with the audio
+            // running on and nothing ever saying so.
+            waitForFrame()
             return
         }
-        // Nothing to draw is a decode problem, not a missing surface: retry once with
-        // the platform decoders, then say so instead of staying black and silent.
+        // Ready, running and a second in with no frame: a decode problem, not a missing
+        // surface. Retry once with the platform decoders, then say so instead of staying
+        // black and silent.
         if (!softwareRetried) {
             softwareRetried = true
             switchToSoftware()
             return
         }
-        VideoLog.failure("playing with no picture after 3s (software=$softwareOnly)")
+        VideoLog.failure("playing with no picture (software=$softwareOnly, waits=$frameWaits)")
         if (!sawVideoTrack) {
             showIssue("This file has no picture track — the site served it without video.")
         } else {
@@ -862,6 +883,21 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                     "Sound plays, the frame stays black. Try another app from here."
             )
         }
+    }
+
+    /**
+     * One more round of waiting, bounded.
+     *
+     * The bound is what keeps a clip that never really starts from being checked forever;
+     * the stall watchdog has already reported that case by the time this runs out.
+     */
+    private fun waitForFrame() {
+        frameWaits++
+        if (frameWaits > FRAME_WAIT_ROUNDS) {
+            VideoLog.failure("no picture and no progress after $FRAME_WAIT_ROUNDS waits")
+            return
+        }
+        handler.postDelayed(frameWatchdog, 1400L)
     }
 
     private fun switchToSoftware() {
@@ -1393,6 +1429,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     companion object {
         /** Watchdog rounds (3 s each) a clip may spend buffering before it is a stall. */
         private const val BUFFERING_ROUNDS = 6
+        /** Picture-check rounds (1.4 s each) a clip may spend not-really-playing yet. */
+        private const val FRAME_WAIT_ROUNDS = 40
 
         private const val TYPE_PHOTO = 0
         private const val TYPE_VIDEO = 1

@@ -594,9 +594,14 @@ object Repository {
         val candidates = LinkedHashSet<String>()
         searchNext?.let { candidates.add(it) }
         candidates.addAll(pagedVariants(base, number))
+        // The albums already on screen, read on this thread: "the same page again" is the
+        // failure a guessed page parameter produces, and it has to be told apart from
+        // "there is no next page".
+        val known = feed.mapTo(HashSet(feed.size * 2)) { it.url }
         CrashGuard.note("search-more")
         resolver.execute {
             var found: FeedFetcher.Page? = null
+            var answered: FeedFetcher.Page? = null
             val deadline = System.currentTimeMillis() + PAGE_BUDGET_MS
             for (url in candidates) {
                 if (System.currentTimeMillis() > deadline) break
@@ -607,13 +612,23 @@ object Repository {
                     null
                 }
                 if (page == null || page.cards.isEmpty()) continue
-                found = page
-                break
+                answered = page
+                // A guessed `?page=N` that the site ignored answers with page one again.
+                // Taking that as the next page is why a search looked like it had one page:
+                // the merge added nothing and the grid said "no more results".
+                if (page.cards.any { it.url !in known }) {
+                    found = page
+                    break
+                }
             }
             val result = found
+            val seen = answered
             handler.post {
                 feedLoading = false
                 if (result == null) {
+                    // Keep whatever next link the site did publish: it may page in a way the
+                    // guessed addresses do not cover.
+                    searchNext = seen?.next ?: searchNext
                     callback(false, "No more results.")
                     return@post
                 }
@@ -960,9 +975,11 @@ object Repository {
                 val page = FeedFetcher.fetch(tag.url, Trust.HOME_URL)
                 val cards = page?.cards.orEmpty()
                 trace.add("tag ${tag.label}: ${cards.size} albums")
-                if (cards.isNotEmpty()) {
+                if (cards.isNotEmpty() && searchBase == null) {
                     // A tag page is a paged list like any other: remember it so "more"
-                    // can continue the results instead of appending the front page.
+                    // can continue the results instead of appending the front page. The
+                    // *first* page that answered is the base; a later tag page would
+                    // restart the results from a different list.
                     searchBase = page?.url?.takeIf { it.isNotBlank() } ?: tag.url
                     searchNext = page?.next
                     searchPages = 1
