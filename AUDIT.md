@@ -1,3 +1,33 @@
+# 1.38.1 — saving an album that is already on the phone
+
+A bookmarked album is kept for offline use, and it plays with no signal — so every one of
+its files is already on the phone. Saving it again ("Download this album", "Save as one
+ZIP") fetched every byte a second time. That is the report, and it was true for both paths:
+`DownloadService` never asked the offline library anything.
+
+## What changed
+
+Both jobs look the file up in `Offline` before they look at the network:
+
+* `Offline.localFor(url)` answers with the saved file, keyed by path rather than host, and
+  the offline index already answers to both the media address and the item page an
+  unresolved tile carries. So a tile that only knows its page still finds its file.
+* The plain album save copies it straight into `Download/HotPic/<album>/`, with the same
+  MediaStore entry, the same name-uniqueness rule and the same "is this really a video"
+  check the network path uses. A copy that fails (a damaged file) falls back to the
+  network, so the save still ends with a real file.
+* The ZIP save copies it into the temporary entry it would have downloaded into, so the
+  archive is byte-identical and the loop that writes entries does not change.
+* Both finish with what actually happened: "N files saved to … · M already on this phone".
+  A zip that is entirely local now finishes at disk speed, with no data used.
+
+## The other half of the report
+
+"Still some issues, like previous issues" — the shapes that survived 1.38.0 are being
+worked through one at a time; the fixes land as they are proven, not in a batch that is
+hard to attribute. The next two on the list are the reader's video handoff and the grid's
+flicker while a page is being replaced.
+
 # 1.38.0 — an outside review, checked finding by finding
 
 A static review of this source arrived as a report: 5 critical, 5 high, 10 medium, 10 low.

@@ -59,6 +59,9 @@ class DownloadService : Service() {
     private var savedBytes = 0L
     private var totalBytes = 0L
 
+    /** How many of this job's files came out of the offline library, not the network. */
+    private val reusedFromPhone = AtomicInteger(0)
+
     private val client: OkHttpClient get() = Http.downloadClient
 
     override fun onCreate() {
@@ -166,6 +169,7 @@ class DownloadService : Service() {
         cancelled.set(false)
         savedBytes = 0
         totalBytes = 0
+        reusedFromPhone.set(0)
         DownloadStore.begin(album, items)
         val folder = sanitizeFileName(album).ifBlank { "HotPic album" }.take(60)
 
@@ -203,7 +207,7 @@ class DownloadService : Service() {
             val failedCount = failed.get()
             DownloadStore.finish(album, savedCount, failedCount, folderLabel)
             running.set(false)
-            notifyFinished(album, savedCount, failedCount, folderLabel)
+            notifyFinished(album, savedCount, failedCount, folderLabel, reusedFromPhone.get())
             stopSelf()
         }.start()
     }
@@ -221,6 +225,7 @@ class DownloadService : Service() {
         cancelled.set(false)
         savedBytes = 0
         totalBytes = 0
+        reusedFromPhone.set(0)
         DownloadStore.begin(album, items)
         val base = sanitizeFileName(album).ifBlank { "HotPic album" }.take(60)
         val archive = uniqueArchiveName("$base.zip")
@@ -230,6 +235,7 @@ class DownloadService : Service() {
             var target: Uri? = null
             var saved = 0
             var failed = 0
+            var fromPhone = 0
             try {
                 val file = createTargetFor("application/zip", "", archive)
                 target = file
@@ -265,6 +271,7 @@ class DownloadService : Service() {
                                 }
                                 zip.closeEntry()
                                 saved++
+                                if (piece.fromPhone) fromPhone++
                                 DownloadStore.done(item.url)
                             } catch (io: Exception) {
                                 failed++
@@ -303,7 +310,7 @@ class DownloadService : Service() {
             val where = "Download/HotPic/$archive"
             DownloadStore.finish(album, saved, failed, where)
             running.set(false)
-            notifyFinished(album, saved, failed, where)
+            notifyFinished(album, saved, failed, where, fromPhone)
             stopSelf()
         }.start()
     }
@@ -312,7 +319,9 @@ class DownloadService : Service() {
     private class ZipPiece(
         val source: MediaItem,
         val temp: File,
-        val error: String?
+        val error: String?,
+        /** Copied out of the offline library instead of the network. */
+        val fromPhone: Boolean = false
     )
 
     /** Resolves and fetches one entry to a temporary file (runs on a pool thread). */
@@ -324,11 +333,15 @@ class DownloadService : Service() {
                 source = item.copy(url = resolved.url, kind = resolved.kind, provisional = false)
             }
         }
+        val temp = File(tempDir, "entry-$index.tmp")
+        // An album kept for offline use already holds this file: copying it in is instant
+        // and costs no data. Saving such an album as a ZIP used to fetch every byte again.
+        val local = localCopyFor(source.url, item.url)
+        if (local != null && copyInto(local, temp)) return ZipPiece(source, temp, null, fromPhone = true)
         val attempts = LinkedHashSet<String>()
         attempts.add(source.url)
         Trust.originalVariant(source.url)?.let { attempts.add(it) }
         Trust.cdnVariant(source.url)?.let { attempts.add(it) }
-        val temp = File(tempDir, "entry-$index.tmp")
         var error: String? = "Download failed"
         for (url in attempts) {
             if (cancelled.get()) break
@@ -429,6 +442,68 @@ class DownloadService : Service() {
         return candidate
     }
 
+    /**
+     * A copy of this file that is already on the phone.
+     *
+     * A bookmarked album is kept for offline use, so its pictures and clips are in the
+     * app's own store — the same files the player streams when there is no signal. Saving
+     * that album again ("Download this album", "Save as one ZIP") re-fetched every byte
+     * over the network. Both addresses are tried because the offline index is keyed by
+     * path (host-independent): the unresolved tile and the resolved file are the same file.
+     */
+    private fun localCopyFor(vararg urls: String?): File? {
+        for (url in urls) {
+            val file = Offline.localFor(url)
+            if (file != null && file.isFile && file.length() > 0) return file
+        }
+        return null
+    }
+
+    /** Copies a saved file into a temporary file; false when that failed. */
+    private fun copyInto(source: File, temp: File): Boolean = try {
+        source.inputStream().buffered(COPY_BUFFER).use { input ->
+            temp.outputStream().buffered(COPY_BUFFER).use { output -> input.copyTo(output, COPY_BUFFER) }
+        }
+        temp.length() > 0
+    } catch (error: Exception) {
+        try {
+            temp.delete()
+        } catch (ignored: Exception) {
+            // Cache folder.
+        }
+        false
+    }
+
+    /**
+     * Copies a saved file into the album's download folder.
+     *
+     * @return null on success, else the reason the copy was refused (the caller then falls
+     *     back to the network, so a damaged offline copy still ends in a saved file).
+     */
+    private fun copyLocal(source: File, item: MediaItem, folder: String): String? {
+        val name = uniqueName(item, folder)
+        var target: Uri? = null
+        return try {
+            target = createTarget(item, folder, name)
+            openTarget(target).use { output ->
+                source.inputStream().buffered(COPY_BUFFER).use { input ->
+                    input.copyTo(output, COPY_BUFFER)
+                }
+            }
+            if (item.kind == KIND_VIDEO && looksLikePicture(target)) {
+                discardTarget(target)
+                "the saved copy is a picture, not the video"
+            } else {
+                publishTarget(target)
+                DownloadStore.done(item.url)
+                null
+            }
+        } catch (error: Exception) {
+            discardTarget(target)
+            error.message ?: "Could not copy the saved file"
+        }
+    }
+
     private fun download(item: MediaItem, folder: String, referer: String): Boolean {
         if (item.isStreamManifest()) {
             DownloadStore.failed(item.url, "Streaming playlist — play it instead")
@@ -444,6 +519,19 @@ class DownloadService : Service() {
         }
         DownloadStore.activate(item.url)
 
+        // Already on the phone (the album was bookmarked with offline copies): copy it into
+        // the download folder rather than asking the network for the same bytes again.
+        val local = localCopyFor(source.url, item.url)
+        var lastError = "Download failed"
+        if (local != null) {
+            val copied = copyLocal(local, source, folder)
+            if (copied == null) {
+                reusedFromPhone.incrementAndGet()
+                return true
+            }
+            lastError = copied
+        }
+
         // The site lists media on its own host but serves it from a CDN (and the other
         // way round for older albums). If one host refuses, the same path on the other
         // is tried before giving up: a blocked CDN must not lose the file.
@@ -452,7 +540,6 @@ class DownloadService : Service() {
         Trust.originalVariant(source.url)?.let { attempts.add(it) }
         Trust.cdnVariant(source.url)?.let { attempts.add(it) }
 
-        var lastError = "Download failed"
         for (url in attempts) {
             if (cancelled.get()) break
             val attempt = source.copy(url = url)
@@ -856,7 +943,7 @@ class DownloadService : Service() {
         manager?.notify(NOTIFICATION_ID, buildNotification(album, completed, total, progress))
     }
 
-    private fun notifyFinished(album: String, saved: Int, failed: Int, folder: String) {
+    private fun notifyFinished(album: String, saved: Int, failed: Int, folder: String, fromPhone: Int = 0) {
         val done = Intent(this, DownloadsActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val pending = PendingIntent.getActivity(
@@ -865,10 +952,11 @@ class DownloadService : Service() {
             done,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val reuse = if (fromPhone > 0) " · $fromPhone already on this phone" else ""
         val text = when {
             saved == 0 -> "Nothing was saved"
-            failed == 0 -> "$saved file${if (saved == 1) "" else "s"} saved to $folder"
-            else -> "$saved saved · $failed failed"
+            failed == 0 -> "$saved file${if (saved == 1) "" else "s"} saved to $folder$reuse"
+            else -> "$saved saved · $failed failed$reuse"
         }
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
