@@ -284,8 +284,15 @@ class DownloadService : Service() {
                         piece?.temp?.delete()
                         publishProgress(album, position + 1, items.size)
                     }
-                    pool.shutdownNow()
                 } finally {
+                    // Shut the pool down whichever way the loop left: an exception while
+                    // writing an entry used to leave its workers running until the process
+                    // died, and they hold the temp files open.
+                    try {
+                        pool.shutdownNow()
+                    } catch (error: Exception) {
+                        // Already down.
+                    }
                     try {
                         zip.close()
                     } catch (error: Exception) {
@@ -294,8 +301,13 @@ class DownloadService : Service() {
                 }
                 if (saved == 0 || cancelled.get()) {
                     discardTarget(target)
-                } else {
-                    publishTarget(target)
+                } else if (!publishTarget(target)) {
+                    // The archive exists only as a pending, invisible entry: the phone
+                    // refused to file it. Saying "saved" here is the lie this whole path
+                    // was fixed to stop telling.
+                    discardTarget(target)
+                    failed += saved
+                    saved = 0
                 }
             } catch (error: Throwable) {
                 discardTarget(target)
@@ -607,6 +619,9 @@ class DownloadService : Service() {
                 .header("Range", "bytes=0-0")
                 .build()
         )
+        // Registered before the connect, not after the headers: a cancel pressed while
+        // this request is still waiting for an answer has to find it in the set.
+        activeCalls.add(call)
         return try {
             val response = call.execute()
             response.use { res ->
@@ -620,6 +635,8 @@ class DownloadService : Service() {
             }
         } catch (error: Throwable) {
             null
+        } finally {
+            activeCalls.remove(call)
         }
     }
 
@@ -661,7 +678,7 @@ class DownloadService : Service() {
                 for ((start, end) in parts) {
                     pool.execute {
                         try {
-                            fetchRange(source.url, referer, start, end, channel)
+                            fetchRange(source.url, referer, start, end, total, channel)
                         } catch (error: Throwable) {
                             errors.add(error.message ?: "range failed")
                         } finally {
@@ -713,12 +730,36 @@ class DownloadService : Service() {
         }
     }
 
+    /**
+     * Verifies a `Content-Range: bytes start-end/total` answer against what was asked for.
+     *
+     * The end is allowed to be short only on the last range, which some servers clamp to
+     * the real file size; anything else is a different file, not a shorter one.
+     */
+    private fun checkRange(header: String?, start: Long, end: Long, total: Long) {
+        if (header.isNullOrBlank()) throw IllegalStateException("range not declared")
+        val match = Regex("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)").find(header)
+            ?: throw IllegalStateException("range unreadable")
+        val from = match.groupValues[1].toLongOrNull() ?: throw IllegalStateException("range start")
+        val to = match.groupValues[2].toLongOrNull() ?: throw IllegalStateException("range end")
+        val size = match.groupValues[3]
+        if (from != start) throw IllegalStateException("range starts at $from, asked $start")
+        if (size != "*" && size.toLongOrNull() != total) {
+            throw IllegalStateException("file is $size bytes, expected $total")
+        }
+        if (to < start || to >= total) throw IllegalStateException("range end $to outside file")
+        if (to != end && end != total - 1) {
+            throw IllegalStateException("range ends at $to, asked $end")
+        }
+    }
+
     /** One range of one file, written at its own offset. */
     private fun fetchRange(
         url: String,
         referer: String,
         start: Long,
         end: Long,
+        total: Long,
         channel: FileChannel
     ) {
         val call = client.newCall(
@@ -736,6 +777,11 @@ class DownloadService : Service() {
             val response = call.execute()
             response.use { res ->
                 if (res.code != 206) throw IllegalStateException("HTTP ${res.code}")
+                // The answer must be the range that was asked for. A proxy that returns a
+                // different span still produces a plausible-looking file — with bytes at
+                // the wrong offsets — which is a corrupt download that passes every later
+                // check, because its length is right.
+                checkRange(res.header("Content-Range"), start, end, total)
                 val body = res.body ?: throw IllegalStateException("empty answer")
                 body.byteStream().use { input ->
                     val buffer = ByteArray(COPY_BUFFER)
@@ -777,6 +823,9 @@ class DownloadService : Service() {
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .build()
         )
+        // Before execute(), so a cancel during connect or while waiting for headers has
+        // something to interrupt. The range path always did this; this one did not.
+        activeCalls.add(call)
         try {
             target = createTarget(source, folder, name)
             val response = call.execute()
@@ -791,7 +840,6 @@ class DownloadService : Service() {
                     return@use
                 }
                 val length = body.contentLength().coerceAtLeast(0)
-                activeCalls.add(call)
                 output = openTarget(target)
                 var written = 0L
                 body.byteStream().use { input ->

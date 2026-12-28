@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Everything is HTTPS-only, except the HotPic origins themselves in case a
-         mirror still serves plain HTTP for a legacy asset. -->
+    <!-- HTTPS only, with no exceptions.
+         This used to permit cleartext for hotpic.cc, hotpic3.cc and kiwi99.space "in case
+         a mirror still served plain HTTP for a legacy asset". A whole-domain exception
+         buys that one hypothetical asset at the price of letting an on-path attacker
+         rewrite an album page: the app reads titles, album links and media addresses out
+         of that HTML, so a rewritten page is a rewritten library. An http link still
+         works — `Trust.secure` upgrades it to https before anything is requested. -->
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">hotpic.cc</domain>
-        <domain includeSubdomains="true">hotpic3.cc</domain>
-        <domain includeSubdomains="true">kiwi99.space</domain>
-    </domain-config>
 </network-security-config>

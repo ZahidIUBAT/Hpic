@@ -109,6 +109,25 @@ object Http {
         return builder.build()
     }
 
+    /** Reads at most [limit] bytes; null when the body is longer than that. */
+    private fun readCapped(input: java.io.InputStream, limit: Int): ByteArray? {
+        return try {
+            input.use { stream ->
+                val out = java.io.ByteArrayOutputStream(minOf(limit, 64 * 1024))
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                    if (out.size() > limit) return null
+                }
+                out.toByteArray()
+            }
+        } catch (error: Throwable) {
+            null
+        }
+    }
+
     val downloadClient: OkHttpClient by lazy {
         tuned()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -116,11 +135,17 @@ object Http {
             .build()
     }
 
+    /** The largest page this app will hold in memory. Real album pages are ~100 KB. */
+    private const val MAX_PAGE_BYTES = 8 * 1024 * 1024
+
     /** GET a page as text. Returns null on a transport or HTTP failure. */
     fun get(url: String, referer: String, accept: String = HTML): Result? {
-        if (!Trust.isSiteUrl(url) && !Trust.isMediaUrl(url)) return null
+        // An http address for a HotPic host is upgraded, not refused: refusing it turned
+        // an old link into "nothing here", and the upgrade cannot move it to another host.
+        val target = Trust.secure(url) ?: url
+        if (!Trust.isSiteUrl(target) && !Trust.isMediaUrl(target)) return null
         val request = Request.Builder()
-            .url(url)
+            .url(target)
             .header("Referer", referer)
             .header("User-Agent", SiteEngine.USER_AGENT)
             .header("Accept", accept)
@@ -133,7 +158,24 @@ object Http {
             try {
                 client.newCall(request).execute().use { response ->
                     val body = response.body ?: return null
-                    val bytes = body.bytes()
+                    // Redirects are followed by the client, so the address that actually
+                    // answered is checked here: a trusted page that bounces to another host
+                    // is not a trusted page, and neither is one that bounces to http.
+                    val served = response.request.url
+                    if (served.scheme != "https") {
+                        CrashGuard.note("http-downgrade-refused")
+                        return null
+                    }
+                    val servedHost = served.host
+                    if (!Trust.isSiteHost(servedHost) && !Trust.isMediaHost(servedHost)) {
+                        CrashGuard.note("off-host-redirect-refused")
+                        return null
+                    }
+                    if (body.contentLength() > MAX_PAGE_BYTES) {
+                        CrashGuard.note("page-too-large")
+                        return null
+                    }
+                    val bytes = readCapped(body.byteStream(), MAX_PAGE_BYTES) ?: return null
                     if (response.code >= 500 && attempt == 0) {
                         // Server hiccup: worth one more try.
                     } else {

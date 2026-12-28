@@ -28,40 +28,54 @@ object SafeFile {
             return false
         }
         val temp = File(directory, file.name + ".tmp")
+        val backup = File(directory, file.name + ".bak")
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        // The new contents, flushed to the device rather than to the OS: the whole point
+        // is a power loss, which a userspace flush does not survive.
+        if (!writeSynced(temp, bytes)) {
+            CrashGuard.note("safe-file-write-failed")
+            delete(temp)
+            return false
+        }
+        // One known-good copy of what is about to be replaced, written the same way. A
+        // rename is atomic, but it does not help if the copy it replaces is itself the
+        // only copy of a good file and the next read is what fails.
+        if (file.isFile) {
+            try {
+                if (!writeSynced(backup, file.readBytes())) CrashGuard.note("safe-file-backup-failed")
+            } catch (error: Throwable) {
+                CrashGuard.note("safe-file-backup-failed")
+            }
+        }
+        if (temp.renameTo(file)) return true
+        // Some filesystems refuse a rename onto an existing name. Removing the old file
+        // first keeps the replace a rename; if even that fails, say so and leave the
+        // previous file (and its .bak) alone rather than truncating it in place.
+        if (file.delete() && temp.renameTo(file)) return true
+        CrashGuard.note("safe-file-rename-failed")
+        delete(temp)
+        return false
+    }
+
+    /** Writes [bytes] to [file] and drives them to the platter. */
+    private fun writeSynced(file: File, bytes: ByteArray): Boolean {
         return try {
-            FileOutputStream(temp).use { stream ->
-                stream.write(text.toByteArray(Charsets.UTF_8))
+            FileOutputStream(file).use { stream ->
+                stream.write(bytes)
                 stream.flush()
-                // Flushed to the device, not just to the OS: the point of the exercise is a
-                // power loss, which is exactly what a userspace flush does not survive.
                 stream.fd.sync()
             }
-            // One known-good copy of what is about to be replaced. A rename is atomic, but a
-            // storage error on the next read is not.
-            if (file.isFile) {
-                try {
-                    file.copyTo(File(directory, file.name + ".bak"), overwrite = true)
-                } catch (error: Throwable) {
-                    CrashGuard.note("safe-file-backup-failed")
-                }
-            }
-            if (temp.renameTo(file)) {
-                true
-            } else {
-                // Some filesystems refuse the replace; writing straight through is still
-                // better than losing the data, and the temp copy is removed either way.
-                file.writeText(text)
-                temp.delete()
-                true
-            }
+            true
         } catch (error: Throwable) {
-            CrashGuard.note("safe-file-write-failed")
-            try {
-                temp.delete()
-            } catch (ignored: Throwable) {
-                // Nothing to do.
-            }
             false
+        }
+    }
+
+    private fun delete(file: File) {
+        try {
+            file.delete()
+        } catch (ignored: Throwable) {
+            // Nothing to do.
         }
     }
 
@@ -74,6 +88,44 @@ object SafeFile {
         if (file == null) return null
         readOne(file)?.let { return it }
         return readOne(File(file.parentFile, file.name + ".bak"))
+    }
+
+    /**
+     * The result of [decode] on [file], or on its last good copy when the live file cannot
+     * be decoded at all.
+     *
+     * A file can be non-empty and still be rubbish — a half-written array from a device
+     * that died before this class existed, a disk error, an editor. Handing that to a
+     * parser that answers "empty list" is the same data loss as a truncated file, so the
+     * caller passes its parser in and the fallback happens here, where the backup is known.
+     *
+     * @param decode returns null when the text is not usable.
+     */
+    fun <T : Any> readValidated(file: File?, decode: (String) -> T?): T? {
+        if (file == null) return null
+        val primary = readOne(file)
+        if (primary != null) {
+            val decoded = try {
+                decode(primary)
+            } catch (error: Throwable) {
+                null
+            }
+            if (decoded != null) return decoded
+            CrashGuard.note("safe-file-primary-unreadable")
+        }
+        val backup = readOne(File(file.parentFile, file.name + ".bak"))
+        if (backup != null) {
+            val decoded = try {
+                decode(backup)
+            } catch (error: Throwable) {
+                null
+            }
+            if (decoded != null) {
+                CrashGuard.note("safe-file-recovered-from-backup")
+                return decoded
+            }
+        }
+        return null
     }
 
     private fun readOne(file: File?): String? {

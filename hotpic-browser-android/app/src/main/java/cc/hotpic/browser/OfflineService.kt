@@ -64,12 +64,13 @@ class OfflineService : Service() {
             ACTION_START -> {
                 val url = intent.getStringExtra(EXTRA_URL)
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "HotPic album"
+                val favourite = intent.getBooleanExtra(EXTRA_FAVOURITE, false)
                 if (url.isNullOrBlank() || !Trust.isSiteUrl(url)) {
                     // A malformed intent is not a reason to stop: other albums may be
                     // queued behind it, and stopping here left them queued forever.
                     CrashGuard.note("offline-bad-intent")
                 } else {
-                    enqueue(url, title)
+                    enqueue(url, title, favourite)
                 }
             }
         }
@@ -99,7 +100,16 @@ class OfflineService : Service() {
             try {
                 while (!cancelled.get()) {
                     val job = queue.pollFirst() ?: break
-                    save(job.first, job.second)
+                    // The album was bookmarked when this was queued and is not now: the
+                    // user asked for it to be dropped, so it is dropped before any bytes
+                    // are spent on it.
+                    if (job.favourite && !Bookmarks.has(job.url)) {
+                        CrashGuard.note("offline-job-unfavourited")
+                        finished(job.url)
+                        notifyText("${job.title} is no longer saved")
+                        continue
+                    }
+                    save(job.url, job.title)
                 }
             } catch (error: Throwable) {
                 CrashGuard.report(this, error)
@@ -146,9 +156,13 @@ class OfflineService : Service() {
 
         val total = media.size
         val done = AtomicInteger(0)
+        /** Files that ended up on disk and in the index — what "complete" must count. */
+        val kept = AtomicInteger(0)
         val bytes = AtomicLong(0)
         val latch = CountDownLatch(total)
         val workers = Executors.newFixedThreadPool(WORKERS)
+        // A clear-all while this album is being saved invalidates everything below it.
+        val epoch = Offline.epoch()
 
         for ((index, entry) in media.withIndex()) {
             workers.execute {
@@ -172,6 +186,14 @@ class OfflineService : Service() {
                     if (size > 0 && !keep) {
                         target.delete()
                         CrashGuard.note("offline-poster-for-video")
+                    }
+                    if (keep && (cancelled.get() || Offline.epoch() != epoch)) {
+                        // The library was cleared while this file was in flight. Dropping
+                        // the file is the whole point: a worker that writes after a
+                        // clear-all is how saved albums came back from the dead.
+                        target.delete()
+                        CrashGuard.note("offline-cleared-mid-save")
+                        return@execute
                     }
                     if (keep) {
                         // The cover as well: without it a saved album's grid needs the
@@ -198,6 +220,7 @@ class OfflineService : Service() {
                             )
                         )
                         bytes.addAndGet(size + coverSize)
+                        kept.incrementAndGet()
                     }
                 } catch (error: Throwable) {
                     CrashGuard.note("offline-file-failed")
@@ -225,7 +248,15 @@ class OfflineService : Service() {
         // The index is written in batches while files land; make sure the last batch is on
         // disk before the entry is marked finished.
         Offline.flush()
-        val complete = !cancelled.get() && done.get() >= total
+        if (Offline.epoch() != epoch) {
+            // Cleared while we were saving: do not re-add the album to the empty library.
+            CrashGuard.note("offline-cleared-before-finish")
+            finished(albumUrl)
+            return
+        }
+        // Every file, not every attempt: a refused fetch still counts down the latch, and
+        // counting attempts is how an album with a missing file came to say "Offline".
+        val complete = !cancelled.get() && kept.get() == total
         if (complete && collected.complete) {
             // A full re-read: drop whatever the album no longer has, so a sync really
             // updates the copy instead of only ever adding to it.
@@ -477,8 +508,9 @@ class OfflineService : Service() {
         const val ACTION_CANCEL = "cc.hotpic.browser.OFFLINE_CANCEL"
         const val EXTRA_URL = "album_url"
         const val EXTRA_TITLE = "album_title"
+        const val EXTRA_FAVOURITE = "album_favourite"
 
-        private val queue = LinkedBlockingDeque<Pair<String, String>>()
+        private val queue = LinkedBlockingDeque<Job>()
         private val known = java.util.Collections.synchronizedSet(HashSet<String>())
 
         @Volatile
@@ -488,8 +520,14 @@ class OfflineService : Service() {
 
         fun isQueued(albumUrl: String): Boolean = known.contains(albumUrl)
 
-        /** Queues an album and makes sure the service is up. Safe to call repeatedly. */
-        fun request(context: Context, albumUrl: String, title: String) {
+        /**
+         * Queues an album and makes sure the service is up. Safe to call repeatedly.
+         *
+         * @param favourite true when the job exists because the album is bookmarked, which
+         *     is what lets the worker drop the job if the bookmark goes away before it
+         *     starts.
+         */
+        fun request(context: Context, albumUrl: String, title: String, favourite: Boolean = false) {
             if (!Trust.isSiteUrl(albumUrl)) return
             // De-duplicate only while a worker is actually running. The old check trusted
             // `known` on its own, so one cancelled or killed run left every album it had
@@ -497,12 +535,13 @@ class OfflineService : Service() {
             // then did nothing at all, which is what "auto save doesn't work" looked like.
             if (alive && known.contains(albumUrl)) return
             known.add(albumUrl)
-            queue.addLast(albumUrl to title.ifBlank { "HotPic album" })
+            queue.addLast(Job(albumUrl, title.ifBlank { "HotPic album" }, favourite))
             try {
                 val intent = Intent(context, OfflineService::class.java)
                     .setAction(ACTION_START)
                     .putExtra(EXTRA_URL, albumUrl)
                     .putExtra(EXTRA_TITLE, title)
+                    .putExtra(EXTRA_FAVOURITE, favourite)
                 ContextCompat.startForegroundService(context, intent)
             } catch (error: Throwable) {
                 known.remove(albumUrl)
@@ -514,11 +553,30 @@ class OfflineService : Service() {
         fun finished(albumUrl: String) {
             known.remove(albumUrl)
         }
+
+        /** One album waiting to be saved. */
+        class Job(val url: String, val title: String, val favourite: Boolean)
+
+        /**
+         * Stops whatever is running, for a clear-all.
+         *
+         * The worker is told to stop before the library is emptied, so it cannot write a
+         * file or an index entry back into a library the user has just cleared.
+         */
+        fun stop(context: Context?) {
+            if (context == null) return
+            try {
+                val intent = Intent(context, OfflineService::class.java).setAction(ACTION_CANCEL)
+                context.startService(intent)
+            } catch (error: Throwable) {
+                CrashGuard.note("offline-stop-failed")
+            }
+        }
     }
 
-    private fun enqueue(url: String, title: String) {
+    private fun enqueue(url: String, title: String, favourite: Boolean) {
         // onStartCommand carries the job itself; the queue is filled by request().
-        if (known.add(url)) queue.addLast(url to title.ifBlank { "HotPic album" })
+        if (known.add(url)) queue.addLast(Job(url, title.ifBlank { "HotPic album" }, favourite))
         alive = true
     }
 }

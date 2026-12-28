@@ -218,7 +218,16 @@ class SiteEngine(val webView: WebView) {
                     AdBlocker.recordBlock(Trust.parse(url)?.host)
                     return true
                 }
-                return !Trust.isSiteUrl(url)
+                if (Trust.isSiteUrl(url)) return false
+                // An http address for a HotPic page is reloaded over https rather than
+                // refused: the user followed a link, and the only thing wrong with it is
+                // the scheme.
+                val upgraded = Trust.secure(url)
+                if (upgraded != null && upgraded != url && Trust.isSiteUrl(upgraded)) {
+                    view?.loadUrl(upgraded)
+                    return true
+                }
+                return true
             }
 
             override fun shouldInterceptRequest(
