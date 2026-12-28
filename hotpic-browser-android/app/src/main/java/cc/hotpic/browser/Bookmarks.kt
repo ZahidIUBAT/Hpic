@@ -49,7 +49,9 @@ object Bookmarks {
      * offline copy of an album it had never stored.
      */
     fun toggle(card: AlbumCard): Boolean? {
-        if (!Trust.isSiteUrl(card.url)) return null
+        // A card can carry an http address from an older build or an outside link; the
+        // album is still this album, so it is upgraded rather than refused.
+        if (!Trust.isSiteUrl(Trust.secure(card.url) ?: card.url)) return null
         synchronized(lock) {
             val list = load()
             val wanted = canonicalUrl(card.url)

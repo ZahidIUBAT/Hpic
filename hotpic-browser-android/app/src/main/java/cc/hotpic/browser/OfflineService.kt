@@ -528,6 +528,9 @@ class OfflineService : Service() {
          *     starts.
          */
         fun request(context: Context, albumUrl: String, title: String, favourite: Boolean = false) {
+            // An album saved before this build can carry an http address; it is upgraded
+            // rather than dropped, because the album is the same album.
+            val albumUrl = Trust.secure(albumUrl) ?: albumUrl
             if (!Trust.isSiteUrl(albumUrl)) return
             // De-duplicate only while a worker is actually running. The old check trusted
             // `known` on its own, so one cancelled or killed run left every album it had

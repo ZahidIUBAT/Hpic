@@ -589,8 +589,9 @@ object Offline {
     /** Kicks off saving for a newly favourited album. */
     fun enqueue(context: Context, albumUrl: String, title: String) {
         if (!Settings.offlineFavourites) return
-        if (!Trust.isSiteUrl(albumUrl)) return
-        OfflineService.request(context, albumUrl, title, favourite = true)
+        val safe = Trust.secure(albumUrl) ?: albumUrl
+        if (!Trust.isSiteUrl(safe)) return
+        OfflineService.request(context, safe, title, favourite = true)
     }
 
     fun isBusy(): Boolean = OfflineService.isRunning()
