@@ -225,6 +225,30 @@ object Offline {
     fun isLocal(url: String?): Boolean = localFor(url) != null
 
     /**
+     * The saved file for an address inside one album, matched leniently.
+     *
+     * Exact lookups are by path, which is right until an address arrives in a spelling the
+     * index has never seen: a query string, a different CDN, a name that was decoded on the
+     * way in. The album being saved is known here, and its files are named, so the file name
+     * settles it. Restricted to that album, so two albums that both hold `01.jpg` can never
+     * be confused.
+     */
+    fun localIn(albumUrl: String?, mediaUrl: String?): File? {
+        if (albumUrl.isNullOrBlank() || mediaUrl.isNullOrBlank()) return null
+        val album = get(albumUrl) ?: return null
+        if (album.items.isEmpty()) return null
+        val dir = dirFor(album.url) ?: return null
+        val wantedPath = key(mediaUrl)
+        val wantedName = Trust.parse(mediaUrl)?.lastPathSegment?.let { android.net.Uri.decode(it) }
+        val item = album.items.firstOrNull { file ->
+            (wantedPath.isNotBlank() && key(file.url) == wantedPath) ||
+                (wantedName != null && file.name.equals(wantedName, ignoreCase = true))
+        } ?: return null
+        val file = File(dir, item.name)
+        return if (file.isFile && file.length() > 0) file else null
+    }
+
+    /**
      * Forgets a saved file that turned out to be unusable, and reopens its album for repair.
      *
      * The case this exists for: an item page answered with the clip's poster, so the poster

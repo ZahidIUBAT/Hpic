@@ -265,7 +265,7 @@ class DownloadService : Service() {
                         }
                         if (piece != null && piece.error == null && piece.temp.isFile && piece.temp.length() > 0) {
                             try {
-                                zip.putNextEntry(ZipEntry(entryNameFor(piece.source, used)))
+                                zip.putNextEntry(ZipEntry(entryNameFor(piece.source, used, piece.name)))
                                 piece.temp.inputStream().buffered(COPY_BUFFER).use { input ->
                                     input.copyTo(zip, COPY_BUFFER)
                                 }
@@ -321,7 +321,9 @@ class DownloadService : Service() {
         val temp: File,
         val error: String?,
         /** Copied out of the offline library instead of the network. */
-        val fromPhone: Boolean = false
+        val fromPhone: Boolean = false,
+        /** The saved file's own name, which is a better entry name than a page slug. */
+        val name: String? = null
     )
 
     /** Resolves and fetches one entry to a temporary file (runs on a pool thread). */
@@ -336,8 +338,10 @@ class DownloadService : Service() {
         val temp = File(tempDir, "entry-$index.tmp")
         // An album kept for offline use already holds this file: copying it in is instant
         // and costs no data. Saving such an album as a ZIP used to fetch every byte again.
-        val local = localCopyFor(source.url, item.url)
-        if (local != null && copyInto(local, temp)) return ZipPiece(source, temp, null, fromPhone = true)
+        val local = savedCopy(referer, source.url, item.url)
+        if (local != null && copyInto(local, temp)) {
+            return ZipPiece(source, temp, null, fromPhone = true, name = sanitizeFileName(local.name))
+        }
         val attempts = LinkedHashSet<String>()
         attempts.add(source.url)
         Trust.originalVariant(source.url)?.let { attempts.add(it) }
@@ -410,11 +414,12 @@ class DownloadService : Service() {
         return failure
     }
 
-    private fun entryNameFor(item: MediaItem, used: MutableSet<String>): String {
-        val raw = Trust.parse(item.url)?.lastPathSegment
-            ?.let { android.net.Uri.decode(it) }
-            ?.let { sanitizeFileName(it) }
-            ?.takeIf { it.isNotBlank() }
+    private fun entryNameFor(item: MediaItem, used: MutableSet<String>, preferred: String? = null): String {
+        val raw = preferred?.takeIf { it.isNotBlank() }
+            ?: Trust.parse(item.url)?.lastPathSegment
+                ?.let { android.net.Uri.decode(it) }
+                ?.let { sanitizeFileName(it) }
+                ?.takeIf { it.isNotBlank() }
             ?: item.suggestedName(0)
         var name = raw
         var counter = 2
@@ -459,6 +464,26 @@ class DownloadService : Service() {
         return null
     }
 
+    /**
+     * The saved copy of one item, falling back to the album's own files by name.
+     *
+     * The exact lookup is by path and covers every normal case; the by-name lookup inside
+     * the same album covers the addresses that arrive in another spelling (a query string,
+     * another CDN, an encoded name). Without it those files were fetched again even though
+     * the album was on the phone.
+     */
+    private fun savedCopy(albumPage: String?, vararg urls: String?): File? {
+        localCopyFor(*urls)?.let { return it }
+        for (url in urls) {
+            val file = Offline.localIn(albumPage, url)
+            if (file != null) {
+                CrashGuard.note("save-used-saved-copy-by-name")
+                return file
+            }
+        }
+        return null
+    }
+
     /** Copies a saved file into a temporary file; false when that failed. */
     private fun copyInto(source: File, temp: File): Boolean = try {
         source.inputStream().buffered(COPY_BUFFER).use { input ->
@@ -481,10 +506,13 @@ class DownloadService : Service() {
      *     back to the network, so a damaged offline copy still ends in a saved file).
      */
     private fun copyLocal(source: File, item: MediaItem, folder: String): String? {
-        val name = uniqueName(item, folder)
+        // The saved file knows its own name and extension; an item that only carries its
+        // page address does not, and used to be written out without one.
+        val name = uniqueCopyName(source, item, folder)
         var target: Uri? = null
         return try {
-            target = createTarget(item, folder, name)
+            val mime = MediaTypes.byExtension(name.substringAfterLast('.', "")) ?: item.mimeType()
+            target = createTargetFor(mime, folder, name)
             openTarget(target).use { output ->
                 source.inputStream().buffered(COPY_BUFFER).use { input ->
                     input.copyTo(output, COPY_BUFFER)
@@ -521,7 +549,7 @@ class DownloadService : Service() {
 
         // Already on the phone (the album was bookmarked with offline copies): copy it into
         // the download folder rather than asking the network for the same bytes again.
-        val local = localCopyFor(source.url, item.url)
+        val local = savedCopy(referer, source.url, item.url)
         var lastError = "Download failed"
         if (local != null) {
             val copied = copyLocal(local, source, folder)
@@ -813,6 +841,21 @@ class DownloadService : Service() {
         } catch (error: Throwable) {
             false
         }
+    }
+
+    /** A name for a copy: the saved file's own name, made unique in the folder. */
+    private fun uniqueCopyName(source: File, item: MediaItem, folder: String): String {
+        val raw = sanitizeFileName(source.name).takeIf { it.isNotBlank() } ?: item.suggestedName(0)
+        val base = if (raw.contains('.')) raw else "$raw.${item.extension()}"
+        val stem = base.substringBeforeLast('.', base)
+        val extension = base.substringAfterLast('.', item.extension())
+        var candidate = base
+        var counter = 2
+        while (exists(folder, candidate)) {
+            candidate = "$stem (${counter++}).$extension"
+            if (counter > 99) break
+        }
+        return candidate
     }
 
     private fun uniqueName(item: MediaItem, folder: String): String {

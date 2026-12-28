@@ -1,3 +1,66 @@
+# 1.38.2 — the three that were still there
+
+Three reports, three different mechanisms. Each was reproduced in the code before anything
+was changed, and each fix is one mechanism, not a workaround.
+
+## Video: the sound runs, the picture never arrives
+
+`ReaderActivity.checkPicture()` is the only thing that can see "playing, but the frame is
+black". It ran at 3.2 s and gave up — literally `return` — if the clip was not `isPlaying`
+yet, or not `STATE_READY`. A slow start is *exactly* that: on a phone link the player is
+still buffering at three seconds. So the check disarmed itself, the audio began a moment
+later, and nothing ever looked again. That is the report: stuck frame, sound continuing.
+
+The check now waits through buffering (`waitForFrame()`, bounded at 40 rounds so a dead
+clip is not checked forever), and decides on the clip that is *actually running* — ready,
+and either playing or with the position advancing past 900 ms. A clip paused by the user
+is left alone without counting against it. The retry ladder (platform decoders, then the
+message) is unchanged; it just gets to run now.
+
+## The blink when swiping into the next album
+
+`PageHolder.bind()` used to empty the grid **first** and look for the album afterwards:
+
+```kotlin
+if (!sameAlbum) gridAdapter.data = emptyList()   // blank, now
+val cached = Repository.cached(entry.url)        // ...and only then look
+```
+
+so every incoming page went blank for a frame, and if the album was bookmarked it went
+blank even though every one of its covers was already on disk. On top of that `apply()`
+faded the grid in from `alpha = 0f` on every bind, and a rebind could catch a page
+halfway through that fade. Swiping therefore produced: blank → spinner → fade, per album.
+
+Now the cached copy is read **before** anything is cleared, a bookmarked album is drawn
+from its saved files immediately (`seedFromOffline`, which `Thumbs` already answers from
+disk), `showLoading` never clears a grid that has pictures, and the fade happens once per
+page, only for the page the user is looking at. The seeded list also feeds filtering and
+"Download this album", so a saved album can be re-saved without waiting for its page.
+
+## Search with exactly one page
+
+`loadMoreSearch` guessed continuation addresses (`?page=2`, `/page/2`, …). When the site
+ignored the guess it served page one again; the merge added nothing and the grid concluded
+"no more results" — a search that works, but never grows. The first tag page is also now
+pinned as the base instead of being overwritten by a later tag.
+
+It now compares what a candidate page actually brings: the albums already on screen are
+collected first, and a page that contains no new album is *not* the next page — the next
+candidate is tried, up to the page budget, and only then does the grid say there is
+nothing more. A next link the site did publish is kept even when the guess failed, so the
+following attempt uses the site's own address.
+
+## Saving an album that is on the phone — the by-name case
+
+1.38.1 copies saved files instead of fetching them, looked up by path. That misses the
+address spellings the index has never seen (a query string, an encoded name, a file
+reached through another CDN). `Offline.localIn(album, mediaUrl)` now settles it inside the
+*one* album being saved: by path first, then by the saved file's own name — so two albums
+that both hold `01.jpg` can never be confused. A copy also takes its name and its mime
+from the saved file (an item that only knew its page address used to be written out with
+no extension), and a ZIP entry taken off the phone is named after the file rather than the
+page.
+
 # 1.38.1 — saving an album that is already on the phone
 
 A bookmarked album is kept for offline use, and it plays with no signal — so every one of

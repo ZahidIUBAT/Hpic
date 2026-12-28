@@ -577,6 +577,10 @@ class AlbumPagerActivity : Activity() {
 
         private var card: AlbumCard? = null
         private var payload: AlbumPayload? = null
+        /** Pictures taken from the offline library while the page itself is read. */
+        private var seed: List<MediaItem> = emptyList()
+        /** True once this page has faded its pictures in; a rebind must not fade again. */
+        private var faded = false
         private var filter = FILTER_ALL
         private var requested = false
         private var token = 0
@@ -616,25 +620,66 @@ class AlbumPagerActivity : Activity() {
         fun bind(entry: AlbumCard, position: Int) {
             disarmWatchdog()
             val sameAlbum = card?.url == entry.url
+            // Read before anything is cleared. The order used to be "empty the grid, then
+            // look for the album", so a page that already had its pictures (or had them on
+            // the phone) went blank for a frame and then filled in: the blink while swiping
+            // into the next album.
+            val cached = Repository.cached(entry.url)
+            val samePictures = cached != null && cached.items.isNotEmpty()
             card = entry
             requested = false
             autoRetries = 0
             token++
             filter = prefs().getInt(KEY_FILTER, FILTER_ALL)
-            if (!sameAlbum) gridAdapter.data = emptyList()
-            if (gridAdapter.count > 0) hideState()
+            // A fade that was interrupted by a rebind would leave the page at half alpha.
+            grid.animate().cancel()
+            grid.alpha = 1f
             title.text = entry.title
             title.visibility = View.GONE
             subtitle.text = if (entry.count > 0) getString(R.string.count_items, entry.count) else "Album ${position + 1}"
-            val cached = Repository.cached(entry.url)
             payload = cached
+            if (!sameAlbum) {
+                // A page being handed another album cannot keep the old pictures; a page
+                // that is already saved for offline use draws its saved copies instead.
+                seed = if (samePictures) emptyList() else seedFromOffline(entry.url)
+            }
             buildChips(entry.count)
-            if (cached != null && cached.items.isNotEmpty()) {
+            if (samePictures && cached != null) {
                 apply(cached)
             } else {
                 payload = null
+                if (seed.isNotEmpty()) {
+                    applyFilter()
+                    hideState()
+                } else if (!sameAlbum) {
+                    gridAdapter.data = emptyList()
+                }
                 showLoading(entry)
                 load(entry)
+            }
+        }
+
+        /**
+         * The pictures this phone already has for an album.
+         *
+         * A bookmarked album keeps every file, and [Thumbs] answers those addresses from
+         * disk. Drawing them immediately means the saved album appears in the same frame
+         * it is swiped into, instead of spinner-then-fade every time - and the live page
+         * then only corrects the list.
+         */
+        private fun seedFromOffline(url: String): List<MediaItem> {
+            val album = Offline.get(url) ?: return emptyList()
+            if (album.items.isEmpty()) return emptyList()
+            return album.items.mapNotNull { file ->
+                val media = file.url.takeIf { it.isNotBlank() } ?: file.page ?: return@mapNotNull null
+                MediaItem(
+                    url = media,
+                    kind = file.kind.ifBlank { KIND_IMAGE },
+                    poster = file.poster,
+                    page = file.page,
+                    title = file.title,
+                    provisional = false
+                )
             }
         }
 
@@ -674,8 +719,10 @@ class AlbumPagerActivity : Activity() {
         }
 
         private fun showLoading(entry: AlbumCard) {
-            if (payload != null) {
-                // Thumbnails are already on screen; an overlay would just cover them.
+            if (payload != null || gridAdapter.count > 0) {
+                // Pictures are already on screen (the album is known, or its saved copies
+                // are): an overlay would only cover them, and clearing the grid here is
+                // what made the incoming page flash empty.
                 newChipsEnabled(true)
                 return
             }
@@ -801,12 +848,14 @@ class AlbumPagerActivity : Activity() {
             updateSubtitle()
             applyFilter()
             syncChips()
-            if (wasEmpty && gridAdapter.count > 0) {
-                // First pictures for this page: fade them in rather than snapping from a
-                // spinner to a full grid, which is the "flicker while swapping" report.
+            if (wasEmpty && gridAdapter.count > 0 && !faded && bindingAdapterPosition == current) {
+                // First pictures for the page the user is actually looking at: fade them in
+                // from the spinner. Once per page - and never while the page is being
+                // swiped in, which is where the fade read as a blink.
+                faded = true
                 grid.animate().cancel()
                 grid.alpha = 0f
-                grid.animate().alpha(1f).setDuration(180L).start()
+                grid.animate().alpha(1f).setDuration(160L).start()
             }
         }
 
@@ -818,6 +867,7 @@ class AlbumPagerActivity : Activity() {
             disarmWatchdog()
             requested = false
             card = null
+            seed = emptyList()
         }
 
         /** The uploader this page's album names, when the page named one. */
@@ -825,7 +875,9 @@ class AlbumPagerActivity : Activity() {
 
         private fun updateSubtitle() {
             val entry = card ?: return
-            val total = payload?.items?.size ?: 0
+            // Saved copies count as files: an album drawn from the phone should not read
+            // "Album 2" while its pictures are on screen.
+            val total = payload?.items?.size ?: seed.size
             val progress = Repository.loadProgress(entry.url)
             val base = when {
                 progress != null && progress.second > 0 ->
@@ -851,7 +903,7 @@ class AlbumPagerActivity : Activity() {
             // request in flight, which is what made scrolling feel unresponsive.
             gridAdapter.update(items)
             val loaded = visiblePayload()
-            if (items.isEmpty() && loaded == null) {
+            if (items.isEmpty() && loaded == null && seed.isEmpty()) {
                 // Nothing has arrived yet: waiting is not the same as "this filter is empty",
                 // and claiming otherwise hid the spinner and made the page look dead.
                 statePanel.visibility = View.VISIBLE
@@ -944,12 +996,14 @@ class AlbumPagerActivity : Activity() {
 
         private fun visibleItems(): List<MediaItem> {
             val fresh = Repository.cached(card?.url) ?: payload
-            val items = fresh?.items ?: return emptyList()
-            return when (filter) {
-                FILTER_PHOTOS -> items.filter { !it.isVideo }
-                FILTER_VIDEOS -> items.filter { it.isVideo }
-                else -> items
-            }
+            val items = fresh?.items ?: return filterOf(seed)
+            return filterOf(items)
+        }
+
+        private fun filterOf(items: List<MediaItem>): List<MediaItem> = when (filter) {
+            FILTER_PHOTOS -> items.filter { !it.isVideo }
+            FILTER_VIDEOS -> items.filter { it.isVideo }
+            else -> items
         }
 
         private fun albumTitle(): String =
@@ -959,7 +1013,9 @@ class AlbumPagerActivity : Activity() {
             Repository.cached(card?.url)?.pageUrl ?: payload?.pageUrl ?: card?.url ?: Trust.HOME_URL
 
         fun startDownload(mode: Int) {
-            val items = Repository.cached(card?.url)?.items ?: payload?.items ?: emptyList()
+            // Saved copies count: an album can be saved again from the files already on the
+            // phone, without waiting for the page.
+            val items = Repository.cached(card?.url)?.items ?: payload?.items ?: seed
             val selected = when (mode) {
                 FILTER_PHOTOS -> items.filter { !it.isVideo }
                 FILTER_VIDEOS -> items.filter { it.isVideo }
