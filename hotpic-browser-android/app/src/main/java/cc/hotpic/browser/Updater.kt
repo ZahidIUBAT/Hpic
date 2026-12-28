@@ -229,9 +229,9 @@ object Updater {
                 }
                 failure = problem ?: failure
                 if (failure == null) {
-                    val problem = apkProblem(part)
-                    if (problem != null) {
-                        failure = problem
+                    val verdict = apkProblem(app, part)
+                    if (verdict != null) {
+                        failure = verdict
                     } else {
                         if (target.exists()) target.delete()
                         if (!part.renameTo(target)) {

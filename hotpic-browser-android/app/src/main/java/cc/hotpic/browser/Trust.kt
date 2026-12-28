@@ -28,10 +28,37 @@ object Trust {
         return siteHostPattern.matches(host)
     }
 
+    /**
+     * True for an https address on a HotPic host.
+     *
+     * Plain http used to count as well, and the network configuration permitted cleartext
+     * to every HotPic domain to match. That is the one thing an on-path attacker can
+     * rewrite without leaving a trace — page HTML, album lists, media addresses — so the
+     * answer is https only. Addresses that arrive as http are upgraded by [secure] rather
+     * than refused, so an old link still opens.
+     */
     fun isSiteUrl(raw: String?): Boolean {
         val uri = parse(raw) ?: return false
         val scheme = uri.scheme?.lowercase()
-        return (scheme == "https" || scheme == "http") && isSiteHost(uri.host)
+        return scheme == "https" && isSiteHost(uri.host)
+    }
+
+    /**
+     * The https form of a HotPic address that arrived as http, or [raw] unchanged.
+     *
+     * This is how an http link keeps working after [isSiteUrl] stopped accepting it: the
+     * host is the same one the app already trusts, so the upgrade cannot point anywhere new.
+     */
+    fun secure(raw: String?): String? {
+        if (raw.isNullOrBlank()) return raw
+        val uri = parse(raw) ?: return raw
+        if (uri.scheme?.lowercase() != "http") return raw
+        if (!isSiteHost(uri.host)) return raw
+        return try {
+            uri.buildUpon().scheme("https").build().toString()
+        } catch (error: Throwable) {
+            raw
+        }
     }
 
     fun isMediaHost(host: String?): Boolean {
