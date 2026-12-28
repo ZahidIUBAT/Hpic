@@ -24,8 +24,11 @@ on:
         required: false
         type: string
 
+# Read-only by default. Only the release job publishes, and it asks for `contents: write`
+# on itself; a job that runs a pull request's Gradle/npm code must not hold a token that can
+# write to the repository.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android-${{ github.ref }}

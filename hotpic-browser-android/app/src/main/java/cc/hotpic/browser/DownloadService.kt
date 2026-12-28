@@ -521,8 +521,10 @@ class DownloadService : Service() {
             if (item.kind == KIND_VIDEO && looksLikePicture(target)) {
                 discardTarget(target)
                 "the saved copy is a picture, not the video"
+            } else if (!publishTarget(target)) {
+                discardTarget(target)
+                "the phone refused to file the download"
             } else {
-                publishTarget(target)
                 DownloadStore.done(item.url)
                 null
             }
@@ -690,10 +692,13 @@ class DownloadService : Service() {
                 failure = error.message ?: "could not save the joined file"
             }
             if (ok) {
-                publishTarget(target)
-                DownloadStore.done(item.url)
-                published = true
-                return null
+                if (!publishTarget(target)) {
+                    failure = "the phone refused to file the download"
+                } else {
+                    DownloadStore.done(item.url)
+                    published = true
+                    return null
+                }
             }
             return failure ?: "could not save the joined file"
         } catch (error: Throwable) {
@@ -822,11 +827,14 @@ class DownloadService : Service() {
                 // Nothing left to report.
             }
             if (ok) {
-                publishTarget(target)
-                DownloadStore.done(item.url)
-            } else {
-                discardTarget(target)
+                if (!publishTarget(target)) {
+                    ok = false
+                    failure = "the phone refused to file the download"
+                } else {
+                    DownloadStore.done(item.url)
+                }
             }
+            if (!ok) discardTarget(target)
         }
         return if (ok) null else failure
     }
@@ -936,21 +944,33 @@ class DownloadService : Service() {
         return stream.buffered(COPY_BUFFER)
     }
 
-    private fun publishTarget(uri: Uri?) {
-        if (uri == null) return
+    /**
+     * Makes the finished file visible to the rest of the phone.
+     *
+     * @return false when the phone refused. A MediaStore entry left pending is invisible in
+     *     every gallery and file manager while the app counts the file as saved - the download
+     *     said "done" and there was nothing to open.
+     */
+    private fun publishTarget(uri: Uri?): Boolean {
+        if (uri == null) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
-            try {
-                contentResolver.update(uri, values, null, null)
+            return try {
+                // update() answers 0 when nothing matched, which is a failure as well.
+                contentResolver.update(uri, values, null, null) > 0
             } catch (error: Exception) {
-                // The entry simply stays pending; nothing else to do.
+                CrashGuard.note("download-publish-failed")
+                false
             }
-        } else if (uri.scheme == "file") {
-            val path = uri.path ?: return
-            MediaScannerConnection.scanFile(this, arrayOf(path), null, null)
         }
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return false
+            MediaScannerConnection.scanFile(this, arrayOf(path), null, null)
+            return true
+        }
+        return true
     }
 
     private fun discardTarget(uri: Uri?) {

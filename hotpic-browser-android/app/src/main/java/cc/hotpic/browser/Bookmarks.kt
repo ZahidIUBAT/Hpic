@@ -122,11 +122,8 @@ object Bookmarks {
     private fun load(): MutableList<AlbumCard> {
         cache?.let { return it }
         val out = ArrayList<AlbumCard>()
-        val raw = try {
-            file()?.takeIf { it.isFile }?.readText()
-        } catch (error: Throwable) {
-            null
-        }
+        // The saved list, or its last good copy if the previous write was interrupted.
+        val raw = SafeFile.read(file())
         if (!raw.isNullOrBlank()) {
             try {
                 val array = JSONArray(raw)
@@ -150,9 +147,7 @@ object Bookmarks {
                 // Skip the entry, keep the rest.
             }
         }
-        try {
-            file()?.writeText(array.toString())
-        } catch (error: Throwable) {
+        if (!SafeFile.write(file(), array.toString())) {
             CrashGuard.note("bookmarks-write-failed")
         }
     }

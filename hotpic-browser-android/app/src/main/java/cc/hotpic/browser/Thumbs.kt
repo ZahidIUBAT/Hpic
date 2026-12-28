@@ -80,11 +80,31 @@ object ImageLog {
  */
 object Thumbs {
 
-    // More decoders and a larger bitmap cache: the phone has the memory, and a grid
-    // that waits for six threads is a grid that feels slow while scrolling.
-    private val decoder = Executors.newFixedThreadPool(12)
+    // Decoders scale with the phone, not with an assumption: twelve threads on a 4-core
+    // device contend for the same cores and hold twelve encoded responses at once.
+    private val decoder = Executors.newFixedThreadPool(
+        Runtime.getRuntime().availableProcessors().coerceIn(3, 8)
+    )
     private val main = Handler(Looper.getMainLooper())
-    private val cache = object : LruCache<String, Bitmap>(96 * 1024 * 1024) {
+
+    /**
+     * A fifth of what this app may use, between 24 and 96 MB.
+     *
+     * A fixed 96 MB cache is generous on a flagship and a lie on a 1 GB phone, where the
+     * process is killed long before the cache is full.
+     */
+    private val cacheLimitBytes: Int by lazy {
+        val memoryClassMb = try {
+            val manager = HotPicApp.instance?.getSystemService(android.content.Context.ACTIVITY_SERVICE)
+                as? android.app.ActivityManager
+            manager?.largeMemoryClass ?: 192
+        } catch (error: Throwable) {
+            192
+        }
+        (memoryClassMb * 1024 * 1024 / 5).coerceIn(24 * 1024 * 1024, 96 * 1024 * 1024)
+    }
+
+    private val cache = object : LruCache<String, Bitmap>(cacheLimitBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -251,6 +271,31 @@ object Thumbs {
         return out
     }
 
+    /**
+     * Reads a response into memory, but never more than [limit] bytes.
+     *
+     * Returns null when the answer is larger than a picture of this size could possibly be,
+     * instead of trying anyway.
+     */
+    private fun readCapped(body: okhttp3.ResponseBody, limit: Int): ByteArray? {
+        val declared = body.contentLength()
+        if (declared > limit) return null
+        val out = java.io.ByteArrayOutputStream(if (declared > 0) declared.toInt() else 64 * 1024)
+        val buffer = ByteArray(16 * 1024)
+        body.byteStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                if (out.size() + read > limit) return null
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    /** A thumbnail this large is not a thumbnail. */
+    private const val MAX_THUMB_BYTES = 8 * 1024 * 1024
+
     private fun fetch(rawUrl: String, referer: String, sizePx: Int): Bitmap? {
         // Any address still carrying a retired CDN name is moved to the live one first.
         val url = Trust.repairCdn(rawUrl) ?: rawUrl
@@ -325,10 +370,18 @@ object Thumbs {
             }
             val type = res.header("Content-Type").orEmpty()
             val body = res.body ?: return null
+            // A thumbnail that answers with 30 MB is not a thumbnail: it is a mislabelled
+            // file, a CDN error page, or something worse. `body.bytes()` allocated whatever
+            // arrived, and twelve of those at once is an OOM on a phone that was fine.
             val bytes = try {
-                body.bytes()
+                readCapped(body, MAX_THUMB_BYTES)
             } catch (error: Throwable) {
                 ImageLog.fail(url, "read ${error.javaClass.simpleName}")
+                return null
+            }
+            if (bytes == null) {
+                ImageLog.fail(url, "over ${MAX_THUMB_BYTES / (1024 * 1024)} MB")
+                // Not permanent: the same address may answer properly another time.
                 return null
             }
             if (bytes.isEmpty()) {

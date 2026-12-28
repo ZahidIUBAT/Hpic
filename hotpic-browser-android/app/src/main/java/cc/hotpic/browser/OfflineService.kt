@@ -303,9 +303,23 @@ class OfflineService : Service() {
     private fun addEntries(out: MutableMap<String, Entry>, fetched: AlbumFetcher.Fetched) {
         val files = fetched.media
         val links = fetched.links
-        if (links.isNotEmpty()) {
+        if (links.isNotEmpty() && files.isNotEmpty()) {
+            // The grid lists item *pages* and the structured data lists *files*. They come
+            // from different extractors, so pairing them by position attached one album's
+            // file to another tile's page the moment the two orders disagreed. The file name
+            // is the one identifier both sides carry (the site's thumbnail is derived from
+            // it), so that is what pairs them; position is only trusted when the two lists
+            // are exactly the same length, which is the old behaviour as a last resort.
+            val byName = HashMap<String, MediaItem>(files.size * 2)
+            for (file in files) {
+                val name = nameOf(file.url) ?: continue
+                if (!byName.containsKey(name)) byName[name] = file
+            }
+            val sameLength = files.size == links.size
             for ((index, link) in links.withIndex()) {
-                val file = files.getOrNull(index) ?: continue
+                val matched = nameOf(link.thumb)?.let { byName[it] }
+                val file = matched ?: if (sameLength) files.getOrNull(index) else null
+                if (file == null) continue
                 if (file.isStreamManifest()) continue
                 val media = if (file.kind == link.kind) file else MediaItem(url = file.url, kind = link.kind)
                 out[Offline.key(media.url)] = Entry(media, link.page, link.thumb, link.title)
@@ -317,6 +331,15 @@ class OfflineService : Service() {
             if (out.containsKey(key)) continue
             out[key] = Entry(item, item.page, item.poster, item.title)
         }
+    }
+
+    /** The name a file and its thumbnail share, without folder or extension. */
+    private fun nameOf(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        val segment = Trust.parse(url)?.lastPathSegment ?: return null
+        val decoded = android.net.Uri.decode(segment)
+        val stem = decoded.substringBeforeLast('.', decoded).lowercase()
+        return stem.takeIf { it.isNotBlank() }
     }
 
     /** @return bytes written, or 0 when the answer was not a file. */
