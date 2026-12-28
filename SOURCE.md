@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | branch | `arena/6c2b9fbf-hpic` |
-| commit | `3c072d7` |
+| commit | `6880909` |
 | version | 1.38.5 (build 61) |
 | contents | 150 text files · 25,922 lines · 1072 KB |
 
@@ -11773,10 +11773,10 @@ class OfflineService : Service() {
          *     is what lets the worker drop the job if the bookmark goes away before it
          *     starts.
          */
-        fun request(context: Context, albumUrl: String, title: String, favourite: Boolean = false) {
+        fun request(context: Context, album: String, title: String, favourite: Boolean = false) {
             // An album saved before this build can carry an http address; it is upgraded
             // rather than dropped, because the album is the same album.
-            val albumUrl = Trust.secure(albumUrl) ?: albumUrl
+            val albumUrl = Trust.secure(album) ?: album
             if (!Trust.isSiteUrl(albumUrl)) return
             // De-duplicate only while a worker is actually running. The old check trusted
             // `known` on its own, so one cancelled or killed run left every album it had
