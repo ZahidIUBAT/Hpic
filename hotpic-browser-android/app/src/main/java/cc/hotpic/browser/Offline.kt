@@ -513,7 +513,7 @@ object Offline {
             cached = ArrayList()
             files = HashMap()
             try {
-                indexFile()?.writeText("[]")
+                SafeFile.write(indexFile(), "[]")
             } catch (error: Throwable) {
                 CrashGuard.note("offline-index-write-failed")
             }
@@ -585,11 +585,8 @@ object Offline {
     private fun load(): MutableList<OfflineAlbum> {
         cached?.let { return it }
         val list = ArrayList<OfflineAlbum>()
-        val raw = try {
-            indexFile()?.takeIf { it.isFile }?.readText()
-        } catch (error: Throwable) {
-            null
-        }
+        // Reads the live index, or its last good copy when a previous write was cut short.
+        val raw = SafeFile.read(indexFile())
         if (!raw.isNullOrBlank()) {
             try {
                 val array = JSONArray(raw)
@@ -697,9 +694,9 @@ object Offline {
                 CrashGuard.note("offline-entry-failed")
             }
         }
-        try {
-            indexFile()?.writeText(array.toString())
-        } catch (error: Throwable) {
+        // Temp file, flush, then replace: a kill in the middle leaves the previous index
+        // instead of half an array - which the reader would have taken as "no albums".
+        if (!SafeFile.write(indexFile(), array.toString())) {
             CrashGuard.note("offline-index-write-failed")
         }
         rebuildFiles(list)

@@ -210,9 +210,15 @@ class SiteEngine(val webView: WebView) {
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return true
-                if (!request.isForMainFrame) return true
-                if (!Trust.isSiteUrl(url)) return true
-                return false
+                // A sub-frame that stays on HotPic is the site's own player, preview or
+                // embedded gallery: cancelling every sub-frame (as this did) threw those
+                // away with the ads. Anything off-site never loads, main frame or not.
+                if (!request.isForMainFrame) {
+                    if (Trust.isSiteUrl(url)) return false
+                    AdBlocker.recordBlock(Trust.parse(url)?.host)
+                    return true
+                }
+                return !Trust.isSiteUrl(url)
             }
 
             override fun shouldInterceptRequest(

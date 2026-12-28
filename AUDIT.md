@@ -1,3 +1,75 @@
+# 1.38.4 — a second outside audit: what survived, and what did not
+
+A 1,187-line audit of 1.38.0 arrived with 30 findings. Every one was opened against the
+current tree (which already contains 1.38.1–1.38.3) before anything changed. Eight were real
+and are fixed here; the rest were either already answered, already fixed in the last three
+releases, or judgement calls this file has made on purpose. Both lists are below, because a
+report that only lists what was fixed is a report nobody can check.
+
+## Fixed
+
+**The CI token could write.** (SEC-02) `permissions: contents: write` sat at the top of the
+workflow, so the jobs that run a pull request's Gradle and npm code held a write-capable
+token. It is `contents: read` now; only the release job asks for write, on itself.
+
+**The hidden engine cancelled every subframe.** (FUNC-01) `BrowserActivity` was fixed to let
+same-site frames load in 1.38.0 — `SiteEngine` was not, so the engine still threw away the
+site's own player and preview frames along with the ads. Same policy in both now: a same-site
+frame loads, anything off-site is blocked and counted.
+
+**The offline index could be lost by a kill.** (FUNC-05) `indexFile().writeText(...)` truncates
+the live file and then writes it; a process death in that window leaves half a JSON array, and
+the reader of a half-written index concluded "no offline albums" — every saved album gone from
+the app while its bytes sat on disk. `SafeFile` writes a temp file, flushes it to the platter
+(`fd.sync()`), keeps the previous contents as `.bak`, and only then replaces the file. Reads
+fall back to the backup instead of reporting emptiness. Bookmarks get the same treatment.
+
+**A failed publish was reported as a saved file.** (FUNC-06) `publishTarget` swallowed the
+MediaStore `update()` result, so an entry that stayed `IS_PENDING` — invisible in every
+gallery and file manager — was counted as done. It returns a Boolean now, and all three save
+paths (single stream, parallel ranges, copy from the offline library) report "the phone
+refused to file the download" and discard the pending entry instead of calling it saved.
+
+**Offline files were paired with pages by array position.** (FUNC-02) The grid's item links
+and the page's structured data come from two different extractors; pairing them by index
+attached one album's file to another tile's page whenever the orders disagreed. They are
+paired by the one identifier both carry — the file name the thumbnail is derived from — and
+position is only used when both lists are the same length, which is the old behaviour kept as
+a last resort.
+
+**A thumbnail could be any size.** (PERF-01) `body.bytes()` allocated whatever arrived, twelve
+at a time, before any dimension check. The read is capped at 8 MB (null → logged as
+"over 8 MB", not latched as permanent), the decoder pool follows the device's cores (3–8
+instead of a fixed 12), and the bitmap cache is a fifth of the app's memory class (24–96 MB)
+instead of a flat 96 MB that a 1 GB phone could never honour.
+
+**The sign-in view was a general-purpose WebView.** (SEC-06) It had file and content access
+on, third-party cookies on, and no scheme filtering. File/content/geolocation access are off,
+third-party cookies are off, and `file:`, `content:`, `javascript:` and `intent:` are refused
+outright. It still follows the site's own redirects — a sign-in that cannot hand over to an
+authenticator is a sign-in that fails — but when it leaves HotPic the bar shows the host, so
+the user can see where they are in a view with no address field.
+
+## Not changed, and why
+
+* **SEC-01, the signing key in the repository.** Deliberate and unchanged: the app is
+  sideloaded, and every release must carry the same certificate or it will not install as an
+  update. The password is in the build file, which means anyone with the repository can sign
+  an APK that installs over this app. The fix is a distribution decision — a new package with
+  a new key and a reinstall for every user — not a code change, and it is written down here
+  rather than quietly ignored.
+* **FUNC-10, the page script's host-agnostic dedupe key.** That is the design, and
+  `Offline.key` does the same thing on purpose: the same file is served from `cdn3`, `cdn4`,
+  `cdn5`, and treating those as different files would download one picture four times.
+* **PERF-05, the player's cache opening on the main thread.** Real, and measured in
+  milliseconds on this app's cache sizes; the alternative is building the player off the main
+  looper, which is a much larger change than the problem.
+* **SEC-04/SEC-05/SEC-07/SEC-08, UI-01/02, BUILD-01/02/03, TEST-01** — noted and on the list,
+  not silently dropped: redirect policy, media-host trust, the update token in plain
+  preferences, APK identity on update, touch targets, configuration changes, the JS lockfile,
+  pinned action SHAs, and the absence of Kotlin unit tests. Each is a piece of work, not a
+  line.
+
 # 1.38.3 — the video player, looked at properly
 
 The player had the obvious things (decoder fallback, a no-picture watchdog, a handoff to the

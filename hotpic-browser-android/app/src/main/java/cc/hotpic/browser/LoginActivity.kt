@@ -68,8 +68,14 @@ class LoginActivity : Activity() {
         settings.setSupportMultipleWindows(false)
         settings.mediaPlaybackRequiresUserGesture = true
         settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        // A sign-in page reads forms. It has no business opening local files or content
+        // providers, and third-party cookies here only served the ad frames the blocker
+        // drops anyway.
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.setGeolocationEnabled(false)
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
 
         web.webChromeClient = object : android.webkit.WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -79,6 +85,33 @@ class LoginActivity : Activity() {
         }
 
         web.webViewClient = object : WebViewClient() {
+            /**
+             * Only the web is reachable from here.
+             *
+             * The sign-in view follows the site's own redirects and may hand over to an
+             * authenticator on another host, so it is not restricted to one domain — but
+             * `file://`, `content://`, `javascript:` and `intent://` are refused outright:
+             * none of them is a login page, and each of them is a way out of the sandbox.
+             * When it does leave the site, the bar says which host it is on, because this
+             * view has no address field for the user to check.
+             */
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val uri = request?.url ?: return true
+                val scheme = uri.scheme?.lowercase()
+                if (scheme != "http" && scheme != "https") {
+                    CrashGuard.note("login-blocked-scheme")
+                    return true
+                }
+                if (request.isForMainFrame && !Trust.isSiteUrl(uri.toString())) {
+                    val host = uri.host?.take(28) ?: "Sign in"
+                    web.post { title.text = host }
+                }
+                return false
+            }
+
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?
