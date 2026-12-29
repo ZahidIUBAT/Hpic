@@ -25,9 +25,18 @@ class SafeFileTest {
     @get:Rule
     val folder = TemporaryFolder()
 
-    /** A decoder shaped like the ones the index and the bookmarks pass in. */
+    /**
+     * A decoder shaped like the ones the index and the bookmarks pass in.
+     *
+     * It has to reject damage, not merely notice a prefix: the first version of this
+     * helper accepted anything starting with `[`, which is how a truncated array was
+     * reported as good and sent the "corrupt primary" test looking in the wrong place.
+     * The real decoders parse with `JSONArray`, which throws; this is the same rule
+     * without an Android dependency.
+     */
     private fun arrayOf(text: String): String? {
-        return if (text.trimStart().startsWith("[")) text else null
+        val trimmed = text.trim()
+        return if (trimmed.startsWith("[") && trimmed.endsWith("]")) trimmed else null
     }
 
     @Test
