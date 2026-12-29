@@ -218,7 +218,7 @@ jobs:
             -PhotpicKeystorePassword="$KEYSTORE_PASSWORD" \
             -PhotpicKeyAlias="$KEY_ALIAS" \
             -PhotpicKeyPassword="$KEY_PASSWORD" \
-            assembleDebug assembleRelease 2>&1 | tee "$log"
+            assembleDebug assembleRelease testDebugUnitTest 2>&1 | tee "$log"
           status=${PIPESTATUS[0]}
           set -e
           if [[ "$status" -ne 0 ]]; then
@@ -281,6 +281,14 @@ jobs:
             -x "$PROJECT_DIR/build/*" "$PROJECT_DIR/app/build/*" \
                "$PROJECT_DIR/.gradle/*" "*.apk" "*.p12"
           unzip -l "$archive" | tail -3
+
+      - name: Upload unit test report when it fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unit-test-report
+          path: hotpic-browser-android/app/build/reports/tests/
+          if-no-files-found: ignore
 
       - name: Upload APKs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
