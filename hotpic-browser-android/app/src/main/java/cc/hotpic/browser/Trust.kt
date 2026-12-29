@@ -29,18 +29,20 @@ object Trust {
     }
 
     /**
-     * True for an https address on a HotPic host.
+     * True for an address on a HotPic host, over http or https.
      *
-     * Plain http used to count as well, and the network configuration permitted cleartext
-     * to every HotPic domain to match. That is the one thing an on-path attacker can
-     * rewrite without leaving a trace — page HTML, album lists, media addresses — so the
-     * answer is https only. Addresses that arrive as http are upgraded by [secure] rather
-     * than refused, so an old link still opens.
+     * The scheme is *not* part of "is this ours": a page can hand the app an absolute
+     * `http://hotpic.cc/album/…` link, and refusing that link drops an album out of a
+     * grid that looks perfectly fine on the site. What must be https is the transfer, and
+     * that is enforced twice, in the two places bytes are actually fetched:
+     * `network_security_config.xml` forbids cleartext for the whole app, and both
+     * [secure] call sites — `Http.get` and the WebView's navigation — rewrite an http
+     * address to https before a single byte is requested.
      */
     fun isSiteUrl(raw: String?): Boolean {
         val uri = parse(raw) ?: return false
         val scheme = uri.scheme?.lowercase()
-        return scheme == "https" && isSiteHost(uri.host)
+        return (scheme == "https" || scheme == "http") && isSiteHost(uri.host)
     }
 
     /**

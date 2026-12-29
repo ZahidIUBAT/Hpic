@@ -674,8 +674,14 @@ object Repository {
             candidates.add("$base/page/$number/")
         }
         val referer = feedUrl.ifBlank { Trust.HOME_URL }
+        // Read on this thread, before the work moves off it: "the same page again" is what
+        // a pager that ignores `?page=N` answers with, and it has to be told apart from
+        // "there is no next page". Search has done this since 1.38.2; the home feed did
+        // not, so its first stalled page ended the list.
+        val known = feed.mapTo(HashSet(feed.size * 2)) { it.url }
         resolver.execute {
             var found: FeedFetcher.Page? = null
+            var answered: FeedFetcher.Page? = null
             val deadline = System.currentTimeMillis() + PAGE_BUDGET_MS
             for (url in candidates) {
                 if (System.currentTimeMillis() > deadline) break
@@ -687,16 +693,23 @@ object Repository {
                     null
                 }
                 if (page == null || page.cards.isEmpty()) continue
-                Perf.record("page-http", System.currentTimeMillis() - started)
-                found = page
-                break
+                answered = page
+                if (page.cards.any { it.url !in known }) {
+                    Perf.record("page-http", System.currentTimeMillis() - started)
+                    found = page
+                    break
+                }
             }
             val result = found
+            val seen = answered
             handler.post {
                 if (result == null) {
                     feedLoading = false
-                    // Nothing answered over HTTP. A list that pages by script has only
-                    // one honest reader: the page itself.
+                    // Keep the site's own next link if it published one, so the next
+                    // attempt follows it instead of guessing another page number.
+                    seen?.next?.let { nextPageUrl = it }
+                    // Nothing usable over HTTP. A list that pages by script has only one
+                    // honest reader: the page itself.
                     pageWithEngine(feedUrl, callback)
                     return@post
                 }

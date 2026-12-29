@@ -163,6 +163,14 @@ object Bookmarks {
         }
         val text = array.toString()
         val target = file()
+        // Off the main thread there is nothing to protect: write now, so the file on disk
+        // is never older than the change the caller has already made. Only a click needs
+        // the queue, because only a click is on the thread that draws.
+        val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        if (!onMain) {
+            if (!SafeFile.write(target, text)) CrashGuard.note("bookmarks-write-failed")
+            return
+        }
         try {
             writer.execute {
                 if (!SafeFile.write(target, text)) {

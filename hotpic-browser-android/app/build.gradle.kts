@@ -96,6 +96,10 @@ android {
 }
 
 dependencies {
+    // The first unit tests in this project: SafeFile, the class that decides whether a
+    // killed process costs the user their offline library. Plain JUnit — nothing in it
+    // touches Android, so no Robolectric and no emulator are needed.
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.viewpager2:viewpager2:1.1.0")

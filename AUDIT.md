@@ -1,3 +1,67 @@
+# 1.38.6 — a pass with no reviewer, and the first test that runs
+
+With no report to answer, the job was to look for what the last audit could not see: defects
+introduced by my own fixes, and the one thing this project has never had — a test that
+executes code instead of compiling it.
+
+## The over-correction 1.38.5 introduced
+
+`Trust.isSiteUrl` became https-only in 1.38.5, answering the audit's SEC-02. It also quietly
+changed what "is this a HotPic address" *means*: a page that hands the app an absolute
+`http://hotpic.cc/album/…` link now looked like a foreign link, and a link the app refuses is
+an album missing from a grid the site draws perfectly well. That is the class of change that
+takes a week to notice and looks like "some albums don't open".
+
+The question and the transfer were being confused. "Is this ours" is about the host; "may I
+fetch it" is about the scheme. Only the second may refuse an address:
+
+* `isSiteUrl` answers for http and https again, on a HotPic host. A scraped link is never
+  dropped for its scheme.
+* The scheme is enforced where bytes move, and only there: cleartext is forbidden app-wide by
+  `network_security_config.xml`, `Http.get` rewrites http to https before it builds a request,
+  and the WebView reloads an http page over https before it loads it. `SiteEngine`'s check now
+  runs the upgrade *first*, because with `isSiteUrl` answering yes for http the old order would
+  have handed the page to a WebView that cannot load cleartext at all.
+
+Nothing fetches over http after this. The difference is that an http link now works instead of
+vanishing.
+
+## Fixed
+
+**A bookmark's file could be one write behind.** (PERF-01, the debt of 1.38.5) Moving the write
+off the click path was right; making *every* write deferred was not. A background caller — the
+favourite sync, an import, a repair — now writes synchronously, because it is not the thread
+that draws. Only a main-thread caller queues.
+
+**The home feed could say "no more albums" on a page it had already seen.** (pagination) A pager
+that ignores `?page=N` answers with page one; `loadMoreHome` took the first non-empty answer as
+the next page, merged nothing, and reported the end of the list. Search has handled exactly this
+since 1.38.2 — it accepts an answer only when it carries an album the feed does not already
+have — and the home feed now does the same, keeping the site's own `next` link when a candidate
+was rejected so the following attempt follows it instead of guessing.
+
+## New: tests that run
+
+`app/src/test/java/cc/hotpic/browser/SafeFileTest.kt` — eight cases, plain JUnit, no emulator
+and no Robolectric, because `SafeFile` is `java.io` and a diagnostic that no-ops without a
+context. They cover what the class exists for: the round trip, the backup keeping the previous
+contents, a missing directory, a corrupt primary recovered from `.bak`, two unusable copies
+answering `null` rather than "no albums", a decoder that throws, and an empty index staying
+empty. CI now runs `testDebugUnitTest` beside `assembleDebug assembleRelease`, so a regression
+in the write path fails a check instead of costing someone their library.
+
+That is TEST-01 begun, not closed: `Trust`, `Offline` and the download paths need Android
+classes and therefore Robolectric or a device.
+
+## Looked at and left alone
+
+The album pager, the grid adapters, the reader and both services were read end to end in this
+pass. What is there is defensive in ways that are not obvious — a bind token that is *not*
+required for a late album answer (requiring it was the "page sits on loading" bug), a fade that
+only runs when the page being filled is the page being looked at, a paging lease instead of a
+lock so one dropped callback cannot stop the grid growing forever. Nothing in them was changed
+on a hunch; a guessed edit in this code is how the previous two regressions happened.
+
 # 1.38.5 — the 1.38.4 audit: almost every finding was true
 
 A second outside review, this time of 1.38.4 rather than 1.38.0, arrived with 40 findings.
