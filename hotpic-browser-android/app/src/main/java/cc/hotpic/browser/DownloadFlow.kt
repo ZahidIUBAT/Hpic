@@ -52,9 +52,15 @@ object DownloadFlow {
         pendingReferer = referer.takeIf { Trust.isSiteUrl(it) } ?: Trust.HOME_URL
         pendingItems = files
         pendingZip = zip
-        val missing = ArrayList<String>(2)
+        val missing = ArrayList<String>(3)
         needsStorage = needsStoragePermission(activity)
-        if (needsStorage) missing.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        if (needsStorage) {
+            // Writing and reading back are the same grant on 8/9, but both have to be
+            // asked for: the downloads browser lists what was written by querying
+            // MediaStore, and that query is a read.
+            missing.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            missing.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsAllowed(activity)) {
             missing.add(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -82,10 +88,15 @@ object DownloadFlow {
 
     private fun needsStoragePermission(activity: Activity): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return false
-        return ContextCompat.checkSelfPermission(
+        val write = ContextCompat.checkSelfPermission(
             activity,
             Manifest.permission.WRITE_EXTERNAL_STORAGE
-        ) != PackageManager.PERMISSION_GRANTED
+        ) == PackageManager.PERMISSION_GRANTED
+        val read = ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+        return !write || !read
     }
 
     private fun notificationsAllowed(activity: Activity): Boolean {

@@ -27,6 +27,23 @@ class ZoomImageView @JvmOverloads constructor(
     /** Swipe down on an unzoomed picture asks the viewer to close. */
     var onDismiss: (() -> Unit)? = null
 
+    /**
+     * A straight up-or-down drag on the picture, for the viewer's volume and brightness.
+     *
+     * The delta is a fraction of the view's height and is positive for an upward drag,
+     * which is the same convention the video surface uses, so the viewer applies both the
+     * same way. [finished] marks the end of one gesture. While a picture is zoomed all
+     * drags pan it and none of this fires.
+     *
+     * When this is set, a vertical drag is volume/brightness rather than "swipe down to
+     * close": the picture is one surface and a single gesture cannot mean both. Closing
+     * stays on the back gesture and the close button.
+     */
+    var onVerticalSwipe: ((deltaPercent: Float, x: Float, finished: Boolean) -> Unit)? = null
+
+    /** True while the current gesture is a volume/brightness drag. */
+    private var swiping = false
+
     /** When true the picture fills the view (crop) instead of fitting inside it. */
     var fill: Boolean = false
         set(value) {
@@ -85,6 +102,13 @@ class ZoomImageView @JvmOverloads constructor(
                 if (scale <= 1.02f) {
                     // Not zoomed: let sideways swipes page, take vertical swipes.
                     if (abs(distanceY) <= abs(distanceX)) return false
+                    val swipe = onVerticalSwipe
+                    if (swipe != null) {
+                        // The listener wants the drag, so this is not a dismissal.
+                        swiping = true
+                        swipe(distanceY / height.coerceAtLeast(1), current.x, false)
+                        return true
+                    }
                     dragY -= distanceY
                     dismissing = true
                     translationY = dragY
@@ -124,6 +148,10 @@ class ZoomImageView @JvmOverloads constructor(
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (swiping) {
+                swiping = false
+                onVerticalSwipe?.invoke(0f, event.x, true)
+            }
             if (dismissing) settleDrag()
             performClick()
         }

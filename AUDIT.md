@@ -1,3 +1,112 @@
+# 1.38.8 — five features, and the audit that found the first one was wrong
+
+The request was five features and then "a thorough audit and fix". This section is written
+in that order, and the audit part is not a formality: **one of the five features was
+implemented twice, and the first implementation would have broken the photo viewer.** CI
+compiled it. Nothing in this repository can catch a touch-stream mistake, which is the
+single most important thing on this page.
+
+## What was asked, and what "done" means
+
+| Asked | How it can be shown to work |
+|---|---|
+| Swipe for brightness/volume in the reader | a vertical drag over a clip or a picture raises/lowers the phone's music volume (right half) or the window's brightness (left half), with a HUD saying which |
+| Mark liked → auto-download | liking a file in the reader leaves it in `Download/HotPic/Liked/`, visible in Downloads, without a second tap |
+| Repeat / A–B over a section of video | two markers, playback holds between them, a standing badge says so, autoplay does not leave the section, clearing is one menu entry |
+| Downloads screen as a folder browser | every file in `Download/HotPic/` is listed after the live list, newest first, and can be played, handed to another app, or deleted |
+| Resume where you stopped | reopening a clip continues where it was left, says how far in it is, and starts from the beginning once it was watched to the end |
+
+## Progress, feature by feature
+
+**Volume and brightness over pictures.** Clips already had both (the `GestureOverlay` on the
+video page). Pictures did not, and the reason is architectural: the overlay is a sibling laid
+over the surface, so on the video page it owns the whole touch stream. On the photo page the
+picture has to own that stream — pinch-zoom, pan and double-tap zoom all live in it — and a
+sibling layer cannot hand a drag back once it has given the stream away. The first attempt put
+the same overlay on the photo page and disabled its seek mode; **it would have eaten every
+touch, killing pinch, double-tap and tap-to-toggle-chrome**, and it could never have received
+the vertical drag either. The shipped version moves the drag detection into `ZoomImageView`
+(`onVerticalSwipe`) and leaves the touch stream where it already was.
+
+**Like → download.** `Liked.toggle` still records the file; on a successful like the reader
+also calls `DownloadFlow.start` for that one item, with the folder name `Liked`. That is the
+same path the save button uses, so: an already-saved file is not fetched twice, a stream
+manifest is refused by name, a running download is refused by name, and the file appears in
+the folder browser like anything else.
+
+**A–B repeat.** Two positions (`loopStart`, `loopEnd`) and `enforceLoop` in the existing
+500 ms ticker: when playback passes B it seeks back to A. Not the player's own repeat mode,
+because that repeats whole files. Set from the reader's menu (the labels track what is already
+set), shown as a standing badge on the clip rather than a message that disappears, dropped when
+the page changes, and honoured by autoplay — a section repeat and "next clip" are contradictory
+instructions, so the section wins. A position is not written to `Resume` while a section is set.
+
+**Downloads as a folder browser.** `SavedFiles` reads `Download/HotPic/` back from MediaStore
+(`Downloads` on Q+, `Files` by `DATA` path on 8/9), newest first, capped at 500 rows. The
+screen keeps its live progress list on top and puts the shelf below it with section headers;
+tapping a file plays it in the reader as a queue (so the next saved file follows), holding it
+offers play here / open in another app / delete. Two supporting changes were needed: the reader
+now plays `content://` addresses directly (no page read, no referer, no copy) and `Thumbs` can
+decode a picture from a content uri, which is what makes a saved *photo* openable at all.
+
+**Resume.** `Resume` keeps one position per clip, keyed the way the offline index keys files
+(path, not host) so a file found on another CDN name keeps its place; local files are keyed by
+their whole uri so `/1234` from the site cannot collide with `content://…/1234`. Written every
+two seconds while playing and forced on pause, sought *before* `prepare`, announced with
+"Resuming at 1:23", dropped within ten seconds of the end, skipped inside an A–B repeat, capped
+at 400 entries, and clearable from Settings ("Forget where I stopped").
+
+## Issues found by the audit, and what happened to them
+
+Fixed in the same release:
+
+1. **The photo gesture layer (above).** The headline finding, because it was mine, in this
+   release, and it passed CI.
+2. **Android 8/9 could not read its own shelf.** The folder browser queries MediaStore, which
+   needs `READ_EXTERNAL_STORAGE` there; the app only ever declared and requested `WRITE`.
+   Declared with `maxSdkVersion="28"` and requested alongside write in `DownloadFlow`.
+3. **Deleting a file the install does not own always failed.** Android 11+ refuses a direct
+   delete of media the current install did not create, and the app reported "the phone refused
+   to delete it" for a file the user had just confirmed deleting. It now falls through to
+   `MediaStore.createDeleteRequest`, the system's own confirmation.
+4. **`LIKE 'Download/HotPic%'` matched a sibling folder** (`Download/HotPicOld`) and would have
+   listed another app's files as this app's downloads. Now `Download/HotPic/%` or exactly
+   `Download/HotPic`.
+5. **The offline branch ignored the remembered position.** A starred album's own clip started
+   from zero even though the network path resumed. Both branches seek now.
+6. **A kept clip with no saved position still wrote nothing** — unchanged behaviour, checked
+   deliberately: `Resume.remember` drops anything under five seconds.
+7. **The resume store was unbounded** and could collide (`/1234`). Capped and keys are
+   scheme-aware.
+8. **An archive in the folder was a row that did nothing when tapped.** Now a tap hands it to
+   another app, and the meta line says "Archive" rather than "Photo".
+9. **Section labels were repainted twice a second** while a download ran, because rows were
+   compared by identity and a header is rebuilt with a fresh lambda every tick. Compared by
+   text now.
+10. **Dead code:** `SavedFiles.exists` was written and never called. Removed.
+
+Left alone, deliberately:
+
+- **A swipe down no longer closes a picture.** On the photo page one vertical drag cannot mean
+  both "brightness/volume" and "close", and the user asked for brightness/volume. Closing stays
+  on Back and the chrome's close button. This is a real trade, not an oversight; if it is the
+  wrong way round, it is a two-line change in `PhotoHolder.bind`.
+- **A–B markers do not survive leaving the reader.** They belong to a clip being watched, not
+  to a file, and persisting them would surprise the next open.
+- **The folder browser is a list of one folder, not a tree.** `Download/HotPic/` and its album
+  subfolders are flattened, newest first; there is no browsing *into* a folder and no rename.
+- **Like → download only exists in the reader**, because that is the only screen with a like
+  action. A grid-level like would need a long-press menu nobody has asked for.
+
+## What the audit says about the gates
+
+Ten releases of gates (layout, resources, main-thread, extractor suites, source-drop check,
+CI compile, one Kotlin test suite) would all have stayed green with a photo page that could
+not be pinched, tapped or zoomed. That is worth stating plainly: the gates test *structure and
+extraction*, and the touch-stream class of bug is only visible by reading the view tree or by
+holding the phone. The one thing I could add cheaply was a test for the new decision procedure
+that has no Android dependency — `SavedKind` (video / photo / archive / file) — which is now a
+JUnit suite of four cases in CI.
 # 1.38.7 — the album that needed a reload, paging on a page with no pages, and a queue
 
 Three things came from a phone this time, with screenshots: an album that showed grey

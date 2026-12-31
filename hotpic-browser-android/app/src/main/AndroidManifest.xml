@@ -17,6 +17,12 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- Android 8/9: the folder browser reads back what it wrote by path, which a
+         MediaStore query needs read access for. Gone from Q on, where scoped storage
+         hands the app its own files without a permission. -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:name=".HotPicApp"

@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    A full-size picture. Volume and brightness are swiped on the picture itself, inside
+    ZoomImageView: a sibling layer on top would take the touch stream away from the
+    picture, and a pinch and a double-tap zoom have to keep working.
+-->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
