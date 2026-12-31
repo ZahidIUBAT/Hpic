@@ -52,8 +52,10 @@ class HomeActivity : FragmentActivity() {
      *
      * Every one of these flags is the lock on the next page: when a callback is lost (a
      * dropped engine job, a resolver thread that died, an activity that lost the answer to
-     * a rotation) the grid stops growing and nothing on screen says why. Twenty seconds is
-     * long enough for a slow page and short enough that the user's next scroll works.
+     * a rotation) the grid stops growing and nothing on screen says why. The site's forward
+     * control costs about eight seconds a click (the phone's report), and a pager that has
+     * to click twice to be sure needs more than one click's worth of time — so the limit is
+     * long enough for two rounds, and still short enough that the next scroll works.
      */
     private val pagingWatchdog = Runnable {
         if (loadingMore || loadingFeed) {
@@ -66,7 +68,7 @@ class HomeActivity : FragmentActivity() {
 
     private fun armPagingWatchdog() {
         handler.removeCallbacks(pagingWatchdog)
-        handler.postDelayed(pagingWatchdog, 20000L)
+        handler.postDelayed(pagingWatchdog, 45000L)
     }
 
     private fun disarmPagingWatchdog() {

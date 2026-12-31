@@ -1791,9 +1791,16 @@ object Repository {
                 if (result == null) {
                     // Every address answered with what is already here — or answered
                     // nothing. The list's own pager, clicked in the real page, is the only
-                    // reader left that can disagree with us.
-                    pageWithEngine(url) { ok, message ->
-                        callback(ok, if (ok) null else (message ?: "No more albums in this section."))
+                    // reader left that can disagree with us — and when the page publishes
+                    // no pager at all, the section continues on the site's own list rather
+                    // than pretending the site has stopped publishing.
+                    val noPager = pageNote == null || pageNote.trim().startsWith("pager: none")
+                    if (noPager) {
+                        continueWithSiteList(section, url, callback)
+                    } else {
+                        pageWithEngine(url) { ok, message ->
+                            callback(ok, if (ok) null else (message ?: "No more albums in this section."))
+                        }
                     }
                     return@post
                 }
@@ -1819,6 +1826,58 @@ object Repository {
                 resolver.execute { FeedStore.savePage(page.url, page.title, page.cards, page.nav, page.tags) }
                 callback(added > 0, if (added == 0) "No more albums in this section." else null)
             }
+        }
+    }
+
+    /**
+     * The section's own list ended, and it publishes no pager.
+     *
+     * `/t/hotpic` is the case this exists for: its static HTML says `pager: none`, its
+     * numbered addresses answer with the same albums, and its live control was clicked
+     * seven times in the phone's report at eight seconds a click without a new album
+     * arriving. The site itself is not standing still, though — albums dated this week keep
+     * appearing in the feed — so a section that has run out of its own pages continues on
+     * the site's newest list and keeps whatever that list has that the section does not.
+     *
+     * It says so in the report (`fallback: site list -> N new`), because "these came from
+     * the site list, not from this tag's pages" is a fact the reader deserves.
+     */
+    private fun continueWithSiteList(
+        section: Section,
+        url: String,
+        callback: (Boolean, String?) -> Unit
+    ) {
+        val before = feed.mapTo(HashSet(feed.size * 2)) { it.url }
+        lastPageReport = lastPageReport.trimEnd('\n') +
+            "\nsource: this list publishes no next page; continuing on the site list (" +
+            shortAddress(Trust.HOME_URL) + ")\n"
+        pageWithEngine(Trust.HOME_URL) { _, message ->
+            val gained = feed.filter { it.url !in before }
+            if (gained.isEmpty()) {
+                lastPageReport += "fallback: site list -> nothing new\n"
+                callback(false, message ?: "No more albums in this section.")
+                return@pageWithEngine
+            }
+            val current = sections[url] ?: section
+            val merged = LinkedHashMap<String, AlbumCard>()
+            for (card in current.cards) merged[card.url] = card
+            for (card in gained) if (!merged.containsKey(card.url)) merged[card.url] = card
+            val grown = merged.values.toList()
+            sections[url] = Section(
+                current.title,
+                grown,
+                current.nav,
+                System.currentTimeMillis(),
+                current.next,
+                current.more,
+                current.pager
+            )
+            lastPageReport += "fallback: site list -> " + gained.size + " new\n"
+            val title = current.title
+            val nav = current.nav
+            val cards = grown
+            resolver.execute { FeedStore.savePage(url, title, cards, nav, emptyList()) }
+            callback(true, null)
         }
     }
 

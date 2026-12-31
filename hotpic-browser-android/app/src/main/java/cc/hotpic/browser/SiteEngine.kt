@@ -420,10 +420,23 @@ class SiteEngine(val webView: WebView) {
                         callback(null, "none")
                     }
                     outcome.startsWith("button") -> {
-                        lastPagerDetail = "button " + outcome.substringAfter('|', "unnamed")
-                        handler.postDelayed({
-                            more(2) { page -> callback(page, "button") }
-                        }, 900L)
+                        // The control, and what clicking it did to the live page's album
+                        // count. A button that is clicked and leaves the count unchanged is
+                        // not a pager, whatever its text says — and that distinction has
+                        // never been visible from inside the app until now.
+                        val control = outcome.substringAfter('|', "unnamed")
+                        lastPagerDetail = "button " + control
+                        measureAlbums { before ->
+                            handler.postDelayed({
+                                more(2) { page ->
+                                    measureAlbums { after ->
+                                        lastPagerDetail = "button " + control +
+                                            " | albums in live page: " + before + " -> " + after
+                                        callback(page, "button")
+                                    }
+                                }
+                            }, 900L)
+                        }
                     }
                     Trust.isSiteUrl(outcome) -> {
                         lastPagerDetail = "link " + outcome
@@ -488,6 +501,17 @@ class SiteEngine(val webView: WebView) {
         handler.postDelayed(timeout, TIMEOUT_MS)
         scrollsLeft++          // settle() consumes one step before scrolling
         settle(job)
+    }
+
+    /** How many album links the live page currently carries; -1 when it cannot be read. */
+    private fun measureAlbums(callback: (Int) -> Unit) {
+        try {
+            webView.evaluateJavascript(COUNT_ALBUMS_SCRIPT) { raw ->
+                callback(decodeJson(raw ?: "").toIntOrNull() ?: -1)
+            }
+        } catch (error: Throwable) {
+            callback(-1)
+        }
     }
 
     fun stop() {
@@ -712,6 +736,9 @@ class SiteEngine(val webView: WebView) {
     }
 
     companion object {
+        private const val COUNT_ALBUMS_SCRIPT =
+            "(function(){try{return String(document.querySelectorAll('a[href^=\"/album/\"]').length);}catch(e){return '-1';}})()"
+
         const val PRIORITY_HIGH = 1
         const val PRIORITY_LOW = 0
         /**
