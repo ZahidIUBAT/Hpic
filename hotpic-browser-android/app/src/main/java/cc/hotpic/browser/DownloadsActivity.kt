@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -49,6 +51,9 @@ class DownloadsActivity : Activity() {
     private val shelfReader = Executors.newSingleThreadExecutor()
     private var readingShelf = false
     private var shelfReadAt = 0L
+
+    /** The file the system's delete confirmation is currently asking about. */
+    private var pendingDelete: SavedFile? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -137,7 +142,7 @@ class DownloadsActivity : Activity() {
     }
 
     private fun playFile(file: SavedFile) {
-        val playable = files.filter { it.mime.startsWith("video/") || it.mime.startsWith("image/") }
+        val playable = files.filter { it.isPlayable }
         if (playable.isEmpty()) return
         val at = playable.indexOfFirst { it.uri == file.uri }.coerceAtLeast(0)
         AlbumBus.readerItems = playable.map { it.toMedia() }
@@ -178,30 +183,74 @@ class DownloadsActivity : Activity() {
         android.app.AlertDialog.Builder(this)
             .setTitle("Delete this file?")
             .setMessage("${file.name}\n\nIt will be removed from Download/HotPic. This cannot be undone.")
-            .setPositiveButton("Delete") { _, _ ->
-                try {
-                    shelfReader.execute {
-                        val gone = SavedFiles.delete(file)
-                        if (gone) Resume.forget(file.uri.toString())
-                        handler.post {
-                            if (isFinishing || isDestroyed) return@post
-                            if (gone) {
-                                files = files.filter { it.uri != file.uri }
-                                shelfReadAt = System.currentTimeMillis()
-                                refresh()
-                                toast("Deleted")
-                            } else {
-                                toast("The phone refused to delete it")
-                                readShelf(force = true)
-                            }
-                        }
-                    }
-                } catch (error: Throwable) {
-                    toast("Could not reach the file")
-                }
-            }
+            .setPositiveButton("Delete") { _, _ -> delete(file) }
             .setNegativeButton("Keep", null)
             .show()
+    }
+
+    /**
+     * Deletes one file, directly where the app is allowed to.
+     *
+     * A file this install wrote is the app's own to remove — no dialog. A file left over
+     * from an earlier install, or put there by another app, is not: on Android 11+ the
+     * system's own confirmation is the only way to delete it, and pretending otherwise
+     * (the previous behaviour) ended in "the phone refused to delete it" for a file that
+     * the user had just confirmed.
+     */
+    private fun delete(file: SavedFile) {
+        try {
+            shelfReader.execute {
+                val gone = SavedFiles.delete(file)
+                handler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    if (gone) {
+                        afterDelete(file)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        askSystemToDelete(file)
+                    } else {
+                        toast("The phone refused to delete it")
+                        readShelf(force = true)
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            toast("Could not reach the file")
+        }
+    }
+
+    private fun askSystemToDelete(file: SavedFile) {
+        try {
+            val request = MediaStore.createDeleteRequest(contentResolver, listOf(file.uri))
+            pendingDelete = file
+            @Suppress("DEPRECATION")
+            startIntentSenderForResult(request.intentSender, REQUEST_DELETE, null, 0, 0, 0)
+        } catch (error: Throwable) {
+            CrashGuard.note("saved-file-delete-request-failed")
+            toast("The phone refused to delete it")
+            readShelf(force = true)
+        }
+    }
+
+    private fun afterDelete(file: SavedFile) {
+        Resume.forget(file.uri.toString())
+        files = files.filter { it.uri != file.uri }
+        shelfReadAt = System.currentTimeMillis()
+        refresh()
+        toast("Deleted")
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_DELETE) return
+        val file = pendingDelete
+        pendingDelete = null
+        if (resultCode == RESULT_OK) {
+            if (file != null) afterDelete(file) else readShelf(force = true)
+        } else {
+            toast("Kept")
+            readShelf(force = true)
+        }
     }
 
     private fun toast(message: String) {
@@ -310,7 +359,7 @@ class DownloadsActivity : Activity() {
             // finished, the shelf was re-read — repaints the lot.
             val sameShape = rows.size == next.size && rows.indices.all { sameKind(rows[it], next[it]) }
             if (sameShape) {
-                val changed = rows.indices.filter { rows[it] != next[it] }
+                val changed = rows.indices.filter { !sameRow(rows[it], next[it]) }
                 if (changed.isEmpty()) return
                 rows = next
                 for (position in changed) notifyItemChanged(position)
@@ -318,6 +367,20 @@ class DownloadsActivity : Activity() {
             }
             rows = next
             notifyDataSetChanged()
+        }
+
+        /**
+         * Whether two rows say the same thing.
+         *
+         * Headers are compared by their text rather than by identity: a header is rebuilt
+         * on every tick with a fresh lambda, so identity would repaint the label twice a
+         * second while a download runs.
+         */
+        private fun sameRow(a: Row, b: Row): Boolean = when {
+            a is Row.Header && b is Row.Header -> a.title == b.title
+            a is Row.EntryRow && b is Row.EntryRow -> a.entry == b.entry
+            a is Row.FileRow && b is Row.FileRow -> a.file == b.file
+            else -> false
         }
 
         private fun sameKind(a: Row, b: Row): Boolean = when {
@@ -425,11 +488,15 @@ class DownloadsActivity : Activity() {
             } catch (error: Throwable) {
                 ""
             }
-            val shape = if (file.isVideo) "Video" else "Photo"
-            meta.text = listOf(shape, formatBytes(file.size), whenAdded)
+            meta.text = listOf(file.shape, formatBytes(file.size), whenAdded)
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")
-            itemView.setOnClickListener { playFile(file) }
+            // A picture or a clip plays here; anything else (an album saved as one
+            // archive, say) has no reader of its own, so a tap offers it to another app
+            // instead of doing nothing at all.
+            itemView.setOnClickListener {
+                if (file.isPlayable) playFile(file) else openExternally(file)
+            }
             itemView.setOnLongClickListener {
                 fileMenu(file)
                 true
@@ -442,5 +509,6 @@ class DownloadsActivity : Activity() {
         const val TYPE_HEADER = 0
         const val TYPE_ENTRY = 1
         const val TYPE_FILE = 2
+        const val REQUEST_DELETE = 0x4D31
     }
 }

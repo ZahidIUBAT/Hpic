@@ -805,7 +805,14 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             VideoLog.start("offline:${kept.name}")
             val uri = android.net.Uri.fromFile(kept)
             built.setMediaItem(ExoItem.Builder().setUri(uri).build())
-            if (startAt > 0) built.seekTo(startAt)
+            // A kept album is still a clip the user was watching: continuing where it
+            // stopped belongs here as much as on the network path, and this branch used
+            // to start every saved clip from zero.
+            val resumeAt = if (startAt > 0) startAt else Resume.positionFor(item.url)
+            if (resumeAt > 0) {
+                built.seekTo(resumeAt)
+                showHud("Resuming at ${format(resumeAt)}")
+            }
             built.prepare()
             built.playWhenReady = true
             armWatchdog()
@@ -1722,15 +1729,20 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private inner class PhotoHolder(view: View) : RecyclerView.ViewHolder(view) {
         private val photo: ZoomImageView = view.findViewById(R.id.photo)
-        private val gestures: GestureOverlay = view.findViewById(R.id.gestures)
         private var boundUrl: String? = null
 
         fun bind(item: MediaItem) {
-            // Brightness and volume by swiping over a picture as well. The layer only
-            // takes a gesture once it is clearly vertical, so pinching and panning the
-            // picture still work.
-            gestures.verticalOnly = true
-            gestures.listener = this@ReaderActivity
+            // Brightness (left half) and volume (right half) by swiping over a picture
+            // as well as a clip. It is the picture itself that watches the drag: a layer
+            // on top of it would take the touch stream, and pinch-zoom and double-tap
+            // zoom live in that stream.
+            photo.onVerticalSwipe = { delta, x, finished ->
+                if (x < photo.width / 2f) {
+                    onBrightness(delta, finished)
+                } else {
+                    onVolume(delta, finished)
+                }
+            }
             photo.onTap = { toggleChrome() }
             photo.onDismiss = { finish() }
             boundUrl = item.url
@@ -1757,7 +1769,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         fun clear() {
             photo.onTap = null
             photo.onDismiss = null
-            gestures.listener = null
+            photo.onVerticalSwipe = null
             boundUrl = null
             // A recycled page must not keep the previous photo behind whatever arrives
             // next: the zoom view would show the old picture under the new one.

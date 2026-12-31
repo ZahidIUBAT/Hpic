@@ -24,6 +24,15 @@ object Resume {
     /** Close enough to the end that starting again from there is pointless. */
     private const val END_SLACK_MS = 10_000L
 
+    /**
+     * A ceiling on the store.
+     *
+     * Every clip ever opened would otherwise leave a key behind for the life of the
+     * install. Positions are convenience, not a record, so past this point the oldest
+     * batch is dropped wholesale rather than grown forever.
+     */
+    private const val MAX_ENTRIES = 400
+
     private fun prefs(): SharedPreferences? = try {
         HotPicApp.instance?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     } catch (error: Throwable) {
@@ -31,6 +40,13 @@ object Resume {
     }
 
     private fun key(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        // A file on the phone is addressed by its whole uri, not by a path reduced the way
+        // the offline index reduces a URL: `content://media/external/downloads/1234` and a
+        // site path of `/1234` are two different files, and only one of them is a key.
+        if (url.startsWith("content://") || url.startsWith("file://")) {
+            return KEY_PREFIX + "local:" + url
+        }
         val reduced = Offline.key(url)
         if (reduced.isBlank()) return null
         return KEY_PREFIX + reduced
@@ -61,6 +77,9 @@ object Resume {
             if (position < MIN_KEEP_MS || nearEnd) {
                 if (store.contains(slot)) store.edit().remove(slot).apply()
                 return
+            }
+            if (!store.contains(slot) && store.all.size >= MAX_ENTRIES) {
+                store.edit().clear().apply()
             }
             store.edit().putLong(slot, position).apply()
         } catch (error: Throwable) {

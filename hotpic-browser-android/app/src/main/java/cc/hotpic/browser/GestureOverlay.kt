@@ -31,19 +31,6 @@ class GestureOverlay @JvmOverloads constructor(
 
     var listener: Listener? = null
 
-    /**
-     * When true, this layer only takes **vertical** drags and lets everything else
-     * through to the view underneath.
-     *
-     * That is what lets the photo page keep pinch-to-zoom: a tap, a pinch and a
-     * double-tap belong to the picture, while a straight up-or-down swipe is volume and
-     * brightness, exactly where a video would have them.
-     */
-    var verticalOnly: Boolean = false
-
-    /** True once this layer has taken the gesture away from the child. */
-    private var taken = false
-
     private val slop: Float = 18f * resources.displayMetrics.density
     private val detector = GestureDetector(
         context,
@@ -76,38 +63,8 @@ class GestureOverlay @JvmOverloads constructor(
         setWillNotDraw(true)
     }
 
-    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-        if (!verticalOnly) return false
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
-                lastY = event.y
-                mode = MODE_NONE
-                taken = false
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                // Two fingers on the glass is a pinch, and a pinch belongs to the picture
-                // underneath — a swipe that changes brightness must never eat a zoom.
-                if (event.pointerCount > 1) return false
-                val dx = event.x - downX
-                val dy = event.y - downY
-                if (abs(dy) > slop && abs(dy) > abs(dx)) {
-                    taken = true
-                    // The child never saw a DOWN this layer uses: seed the gesture here, or
-                    // the first move would be measured from the origin.
-                    lastY = event.y
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!verticalOnly) detector.onTouchEvent(event)
+        detector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
@@ -137,7 +94,6 @@ class GestureOverlay @JvmOverloads constructor(
                 }
                 when (mode) {
                     MODE_SEEK -> {
-                        if (verticalOnly) return true
                         val span = width.coerceAtLeast(1)
                         val delta = ((event.x - lastX) / span) * SEEK_WINDOW_MS
                         seekTotal += delta.toLong()
@@ -162,7 +118,6 @@ class GestureOverlay @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (verticalOnly && !taken) return false
                 when (mode) {
                     MODE_SEEK -> listener?.onSeek(seekTotal, true)
                     MODE_VOLUME -> listener?.onVolume(volumeTotal, true)

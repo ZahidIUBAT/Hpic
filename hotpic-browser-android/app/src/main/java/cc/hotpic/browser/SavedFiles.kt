@@ -16,6 +16,18 @@ data class SavedFile(
 ) {
     val isVideo: Boolean get() = mime.startsWith("video/")
 
+    /** A picture or a clip: the two kinds this app's own reader can show. */
+    val isPlayable: Boolean get() = mime.startsWith("video/") || mime.startsWith("image/")
+
+    /** What to call it in the list, for the files that are neither. */
+    val shape: String
+        get() = when {
+            isVideo -> "Video"
+            mime.startsWith("image/") -> "Photo"
+            mime.contains("zip") -> "Archive"
+            else -> "File"
+        }
+
     fun toMedia(): MediaItem = MediaItem(
         url = uri.toString(),
         kind = if (isVideo) KIND_VIDEO else KIND_IMAGE,
@@ -59,11 +71,12 @@ object SavedFiles {
             MediaStore.Downloads.MIME_TYPE,
             MediaStore.Downloads.RELATIVE_PATH
         )
-        // Scoped storage keeps the folder, with or without its trailing slash depending
-        // on the Android version, so both spellings are asked for.
+        // The folder with or without a trailing slash — and nothing else. A `LIKE
+        // 'Download/HotPic%'` would also have matched a sibling called `HotPicOld`, which
+        // is a different app's folder, not this one's.
         val selection = "(${MediaStore.Downloads.RELATIVE_PATH} LIKE ? OR " +
-            "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?)"
-        val args = arrayOf("Download/$FOLDER/%", "Download/$FOLDER%")
+            "${MediaStore.Downloads.RELATIVE_PATH} = ?)"
+        val args = arrayOf("Download/$FOLDER/%", "Download/$FOLDER")
         val out = ArrayList<SavedFile>()
         resolver.query(
             collection,
@@ -140,15 +153,6 @@ object SavedFiles {
             }
         }
         return out
-    }
-
-    /** True when the file is still on the phone and still readable. */
-    fun exists(file: SavedFile): Boolean {
-        return try {
-            HotPicApp.instance?.contentResolver?.openInputStream(file.uri)?.use { true } ?: false
-        } catch (error: Throwable) {
-            false
-        }
     }
 
     /** Deletes one file. Only files this app filed can be removed this way. */
