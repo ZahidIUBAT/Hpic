@@ -1,3 +1,57 @@
+# 1.39.1 — the report was from 1.38.10, and its button count changes the answer
+
+The block pasted with this release request says `HotPic 1.38.10 (66)` in its first line. So
+it is a measurement of the build *before* 1.39.0: nothing in it can confirm or deny the new
+acceptance rule, the heart, or the zoom. That line is worth saying plainly, because two of
+its numbers still tell us something new.
+
+## What the old build measured
+
+```
+section page: 2, next: none, control: none
+albums on screen: 51, ignored addresses: 25
+last page: pager: none | rel=next -> none | pager next -> none | numbered -> none | more -> none
+page-button: 8257 ms (x7)
+```
+
+- **`page-button` was clicked seven times** at ~8.2 s each. The engine does find something
+  to click on `/t/hotpic`, and clicking it costs eight seconds — the earlier report's ×4 was
+  not a fluke.
+- **The list did not grow.** Seven clicks, 51 albums, section still page 2. Either the button
+  is not a pager (its text merely contains "more"/"show"), or it appends albums that the app
+  then fails to read.
+- **`pager: none` stands.** The static page still publishes no next link.
+
+So "does the button add anything?" is the question that decides the next fix, and no
+Diagnostics line has ever answered it — the count of albums in the *live page* was never
+printed, only the count in the app's list.
+
+## This release answers it, and stops waiting
+
+- **`SiteEngine` measures the live page around the click.** Before the control is clicked and
+  after it settles, the engine counts the album links in the WebView's DOM, and the report
+  line becomes e.g. `control: button div.hp-load-more "Load more" … | albums in live page:
+  51 -> 75`. If that number rises while the app's list does not, the reading is at fault; if
+  it stays, the control is not a pager. That single line replaces another round of guessing.
+- **A section with no pager continues on the site's list.** `/t/hotpic` publishes no next
+  page; the site nevertheless keeps publishing albums (the thumbnails in the report are
+  dated this week). When a section's numbered addresses and its own page have both run dry,
+  `continueWithSiteList` pages the site's newest list and keeps the albums the section does
+  not already have, then says so: `fallback: site list -> N new`. The albums are real and
+  new; the report does not pretend they came from this tag's page two.
+- **The watchdog fits the work.** Two engine rounds at eight seconds each is more than the
+  20 s the old limiter allowed, so it is 45 s now — the limiter's job is to unstick a dead
+  callback, not to cut off a slow click that is still running.
+
+## Limits, stated
+
+- If the site's live control turns out to add nothing *and* its newest list is empty, a
+  section still ends — the app will now say `source: this list publishes no next page` and
+  `fallback: site list -> nothing new`, which is the honest end rather than a silent stall.
+- The fallback mixes the site's newest albums into a tag section. They are labelled in the
+  report as coming from the site list, not from the tag's own pages.
+- The heart and the pinch-zoom shipped in 1.39.0 and are untouched here; neither appears in
+  a 1.38.10 report, which is why this block shows `Liked files: 0`.
 # 1.39.0 — what the second report proved, plus the heart and the pinch
 
 Two things arrived together: another Diagnostics block from the same list, and two requests
