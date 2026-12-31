@@ -84,6 +84,21 @@ class SettingsActivity : Activity() {
             }
         }
 
+        // Playback positions are a convenience, not a cache, so they are forgotten on
+        // their own terms rather than by "clear every cache".
+        findViewById<Button>(R.id.btnClearResume).setOnClickListener {
+            val kept = Resume.count()
+            if (kept == 0) {
+                toast("No saved positions")
+                return@setOnClickListener
+            }
+            confirm("Forget where you stopped in $kept clip${if (kept == 1) "" else "s"}?", "Forget") {
+                Resume.clear()
+                refresh()
+                toast("Positions forgotten")
+            }
+        }
+
         findViewById<Button>(R.id.btnClearAll).setOnClickListener {
             confirm("Clear every cache?") {
                 DiskCache.clear()
@@ -202,10 +217,10 @@ class SettingsActivity : Activity() {
             .show()
     }
 
-    private fun confirm(message: String, run: () -> Unit) {
+    private fun confirm(message: String, positive: String = "Clear", run: () -> Unit) {
         AlertDialog.Builder(this, R.style.HotPicDialog)
             .setTitle(message)
-            .setPositiveButton("Clear") { _, _ -> run() }
+            .setPositiveButton(positive) { _, _ -> run() }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }

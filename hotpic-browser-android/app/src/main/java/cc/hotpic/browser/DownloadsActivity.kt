@@ -19,17 +19,36 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
-/** Live list of the files the downloader is saving right now. */
+/**
+ * The downloads screen: what is being saved right now, above a browser of what is already
+ * on the phone.
+ *
+ * The top half is a record of *work* — [DownloadStore] knows what this run of the app is
+ * saving. The bottom half is the *shelf*: every file in `Download/HotPic/`, read back from
+ * the phone itself, so it survives clearing the history, and so a file that arrived
+ * through another app still appears. Tapping one plays it, tap-and-hold offers the ways
+ * out of a file that a person actually wants (play it here, open it in another app, or
+ * delete it).
+ */
 class DownloadsActivity : Activity() {
 
     private lateinit var list: RecyclerView
     private lateinit var empty: TextView
     private lateinit var summary: TextView
-    private lateinit var adapter: EntryAdapter
+    private lateinit var adapter: RowAdapter
     private val handler = Handler(Looper.getMainLooper())
     private var receiver: BroadcastReceiver? = null
+
+    /** Files on the phone, newest first. Replaced wholesale, never edited in place. */
+    private var files: List<SavedFile> = emptyList()
+    private val shelfReader = Executors.newSingleThreadExecutor()
+    private var readingShelf = false
+    private var shelfReadAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,7 +58,7 @@ class DownloadsActivity : Activity() {
         list = findViewById(R.id.list)
         empty = findViewById(R.id.empty)
         summary = findViewById(R.id.summary)
-        adapter = EntryAdapter()
+        adapter = RowAdapter()
         list.layoutManager = LinearLayoutManager(this)
         list.adapter = adapter
         list.itemAnimator = null
@@ -48,11 +67,13 @@ class DownloadsActivity : Activity() {
         findViewById<ImageView>(R.id.btnFolder).setOnClickListener { openDownloadsFolder() }
 
         registerReceiver()
+        readShelf(force = true)
         refresh()
     }
 
     override fun onResume() {
         super.onResume()
+        readShelf(force = false)
         refresh()
         handler.post(ticker)
     }
@@ -71,6 +92,7 @@ class DownloadsActivity : Activity() {
             }
         }
         handler.removeCallbacksAndMessages(null)
+        shelfReader.shutdownNow()
         super.onDestroy()
     }
 
@@ -81,18 +103,148 @@ class DownloadsActivity : Activity() {
         }
     }
 
+    // ---------------------------------------------------------------- the shelf
+
+    /**
+     * Reads `Download/HotPic/` off the phone.
+     *
+     * A MediaStore query is disk work, so it runs off the main thread and the answer is
+     * posted back. Repeated asks are throttled: the list is re-read when the screen opens,
+     * when a download finishes, and otherwise at most every few seconds.
+     */
+    private fun readShelf(force: Boolean) {
+        if (readingShelf) return
+        val now = System.currentTimeMillis()
+        if (!force && now - shelfReadAt < 4000L) return
+        readingShelf = true
+        try {
+            shelfReader.execute {
+                val found = SavedFiles.all()
+                handler.post {
+                    readingShelf = false
+                    shelfReadAt = System.currentTimeMillis()
+                    if (isFinishing || isDestroyed) return@post
+                    if (found.size != files.size || found.map { it.uri } != files.map { it.uri }) {
+                        files = found
+                        refresh()
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            readingShelf = false
+            CrashGuard.note("shelf-read-refused")
+        }
+    }
+
+    private fun playFile(file: SavedFile) {
+        val playable = files.filter { it.mime.startsWith("video/") || it.mime.startsWith("image/") }
+        if (playable.isEmpty()) return
+        val at = playable.indexOfFirst { it.uri == file.uri }.coerceAtLeast(0)
+        AlbumBus.readerItems = playable.map { it.toMedia() }
+        AlbumBus.readerIndex = at
+        AlbumBus.readerTitle = "Downloads"
+        AlbumBus.readerPageUrl = Trust.HOME_URL
+        startActivity(Intent(this, ReaderActivity::class.java))
+    }
+
+    private fun fileMenu(file: SavedFile) {
+        val options = arrayOf("Play here", "Open in another app", "Delete from the phone")
+        android.app.AlertDialog.Builder(this)
+            .setTitle(file.name)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> playFile(file)
+                    1 -> openExternally(file)
+                    2 -> confirmDelete(file)
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun openExternally(file: SavedFile) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(file.uri, file.mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(intent)
+        } catch (error: Exception) {
+            toast("No app on this phone opens ${file.mime}")
+        }
+    }
+
+    private fun confirmDelete(file: SavedFile) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Delete this file?")
+            .setMessage("${file.name}\n\nIt will be removed from Download/HotPic. This cannot be undone.")
+            .setPositiveButton("Delete") { _, _ ->
+                try {
+                    shelfReader.execute {
+                        val gone = SavedFiles.delete(file)
+                        if (gone) Resume.forget(file.uri.toString())
+                        handler.post {
+                            if (isFinishing || isDestroyed) return@post
+                            if (gone) {
+                                files = files.filter { it.uri != file.uri }
+                                shelfReadAt = System.currentTimeMillis()
+                                refresh()
+                                toast("Deleted")
+                            } else {
+                                toast("The phone refused to delete it")
+                                readShelf(force = true)
+                            }
+                        }
+                    }
+                } catch (error: Throwable) {
+                    toast("Could not reach the file")
+                }
+            }
+            .setNegativeButton("Keep", null)
+            .show()
+    }
+
+    private fun toast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------------------------------------------------------------- the list
+
     private fun refresh() {
         val entries = DownloadStore.snapshot()
-        adapter.submit(entries)
-        empty.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
-        list.visibility = if (entries.isEmpty()) View.GONE else View.VISIBLE
+        val rows = ArrayList<Row>(entries.size + files.size + 2)
+        if (entries.isNotEmpty()) {
+            rows.add(Row.Header(if (DownloadStore.activeCount() > 0) "Saving now" else "Last batch", null))
+            for (entry in entries) rows.add(Row.EntryRow(entry))
+        }
+        if (files.isNotEmpty()) {
+            val bytes = files.sumOf { it.size }
+            val videos = files.count { it.isVideo }
+            rows.add(
+                Row.Header(
+                    "On the phone · ${files.size} files · ${formatBytes(bytes)}" +
+                        if (videos > 0) " · $videos video" + (if (videos == 1) "" else "s") else "",
+                    { files.firstOrNull()?.let { playFile(it) } }
+                )
+            )
+            for (file in files) rows.add(Row.FileRow(file))
+        }
+        adapter.submitRows(rows)
+        empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        list.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
         val album = DownloadStore.albumInProgress
         summary.text = when {
             album != null -> {
-                val active = entries.count { it.state == DownloadStore.STATE_ACTIVE || it.state == DownloadStore.STATE_WAITING }
+                val active = entries.count {
+                    it.state == DownloadStore.STATE_ACTIVE || it.state == DownloadStore.STATE_WAITING
+                }
                 "Saving $album · $active left · Download/HotPic"
             }
-            entries.isEmpty() -> "Files land in Download/HotPic/<album>/"
+            entries.isEmpty() && files.isEmpty() -> "Files land in Download/HotPic/"
+            files.isNotEmpty() -> {
+                val newest = files.firstOrNull()?.name ?: ""
+                "Newest: $newest"
+            }
             else -> {
                 val done = entries.count { it.state == DownloadStore.STATE_DONE }
                 val failed = entries.count { it.state == DownloadStore.STATE_FAILED }
@@ -115,6 +267,9 @@ class DownloadsActivity : Activity() {
                             getString(R.string.files_saved, saved, failed),
                             android.widget.Toast.LENGTH_LONG
                         ).show()
+                        // The just-saved files are only in MediaStore once the media
+                        // provider has indexed them; a moment later they are there.
+                        handler.postDelayed({ readShelf(force = true) }, 1200)
                     }
                 }
             }
@@ -136,36 +291,84 @@ class DownloadsActivity : Activity() {
         }
     }
 
-    private inner class EntryAdapter : RecyclerView.Adapter<EntryHolder>() {
+    // ---------------------------------------------------------------- rows
 
-        private val items = ArrayList<DownloadStore.Entry>()
+    private sealed class Row {
+        class Header(val title: String, val action: (() -> Unit)?) : Row()
+        class EntryRow(val entry: DownloadStore.Entry) : Row()
+        class FileRow(val file: SavedFile) : Row()
+    }
 
-        fun submit(entries: List<DownloadStore.Entry>) {
+    private inner class RowAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+        private var rows: List<Row> = emptyList()
+
+        fun submitRows(next: List<Row>) {
             // Progress arrives several times a second. Rebinding every row made the whole
             // list redraw (and its progress bars restart) while one file was downloading;
-            // only rows that actually changed are touched.
-            if (entries.size == items.size && items.indices.all { items[it].id == entries[it].id }) {
-                val changed = items.indices.filter { items[it] != entries[it] }
+            // only rows that actually changed are touched. A change in shape — a file
+            // finished, the shelf was re-read — repaints the lot.
+            val sameShape = rows.size == next.size && rows.indices.all { sameKind(rows[it], next[it]) }
+            if (sameShape) {
+                val changed = rows.indices.filter { rows[it] != next[it] }
                 if (changed.isEmpty()) return
-                items.clear()
-                items.addAll(entries)
-                for (index in changed) notifyItemChanged(index)
+                rows = next
+                for (position in changed) notifyItemChanged(position)
                 return
             }
-            items.clear()
-            items.addAll(entries)
+            rows = next
             notifyDataSetChanged()
         }
 
-        override fun getItemCount(): Int = items.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): EntryHolder {
-            val view = LayoutInflater.from(parent.context).inflate(R.layout.item_download, parent, false)
-            return EntryHolder(view)
+        private fun sameKind(a: Row, b: Row): Boolean = when {
+            a is Row.Header && b is Row.Header -> true
+            a is Row.EntryRow && b is Row.EntryRow -> a.entry.id == b.entry.id
+            a is Row.FileRow && b is Row.FileRow -> a.file.uri == b.file.uri
+            else -> false
         }
 
-        override fun onBindViewHolder(holder: EntryHolder, position: Int) {
-            holder.bind(items[position])
+        override fun getItemCount(): Int = rows.size
+
+        override fun getItemViewType(position: Int): Int = when (rows[position]) {
+            is Row.Header -> TYPE_HEADER
+            is Row.EntryRow -> TYPE_ENTRY
+            else -> TYPE_FILE
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val inflater = LayoutInflater.from(parent.context)
+            return when (viewType) {
+                TYPE_HEADER -> HeaderHolder(inflater.inflate(R.layout.item_download_header, parent, false))
+                TYPE_ENTRY -> EntryHolder(inflater.inflate(R.layout.item_download, parent, false))
+                else -> FileHolder(inflater.inflate(R.layout.item_saved_file, parent, false))
+            }
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            when (val row = rows[position]) {
+                is Row.Header -> (holder as HeaderHolder).bind(row)
+                is Row.EntryRow -> (holder as EntryHolder).bind(row.entry)
+                is Row.FileRow -> (holder as FileHolder).bind(row.file)
+            }
+        }
+    }
+
+    private inner class HeaderHolder(view: View) : RecyclerView.ViewHolder(view) {
+        private val label: TextView = view.findViewById(R.id.header)
+
+        fun bind(row: Row.Header) {
+            label.text = row.title
+            val action = row.action
+            if (action != null) {
+                label.setCompoundDrawablesWithIntrinsicBounds(0, 0, R.drawable.ic_play, 0)
+                label.compoundDrawablePadding = 8
+                label.setOnClickListener { action() }
+                label.isClickable = true
+            } else {
+                label.setCompoundDrawablesWithIntrinsicBounds(0, 0, 0, 0)
+                label.setOnClickListener(null)
+                label.isClickable = false
+            }
         }
     }
 
@@ -206,5 +409,38 @@ class DownloadsActivity : Activity() {
             }
             return formatBytes(entry.bytes)
         }
+    }
+
+    private inner class FileHolder(view: View) : RecyclerView.ViewHolder(view) {
+        private val kind: ImageView = view.findViewById(R.id.kind)
+        private val name: TextView = view.findViewById(R.id.name)
+        private val meta: TextView = view.findViewById(R.id.meta)
+        private val more: ImageView = view.findViewById(R.id.more)
+
+        fun bind(file: SavedFile) {
+            name.text = file.name
+            kind.setImageResource(if (file.isVideo) R.drawable.ic_play else R.drawable.ic_download)
+            val whenAdded = try {
+                DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(file.addedAt))
+            } catch (error: Throwable) {
+                ""
+            }
+            val shape = if (file.isVideo) "Video" else "Photo"
+            meta.text = listOf(shape, formatBytes(file.size), whenAdded)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            itemView.setOnClickListener { playFile(file) }
+            itemView.setOnLongClickListener {
+                fileMenu(file)
+                true
+            }
+            more.setOnClickListener { fileMenu(file) }
+        }
+    }
+
+    private companion object {
+        const val TYPE_HEADER = 0
+        const val TYPE_ENTRY = 1
+        const val TYPE_FILE = 2
     }
 }

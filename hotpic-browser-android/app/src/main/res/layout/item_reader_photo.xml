@@ -7,4 +7,14 @@
         android:id="@+id/photo"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
+
+    <!--
+        Volume (right half) and brightness (left half) by swiping up or down, over a
+        picture too. This layer only intercepts once a drag is clearly vertical, so a
+        pinch, a double-tap and a pan all still belong to the picture underneath.
+    -->
+    <cc.hotpic.browser.GestureOverlay
+        android:id="@+id/gestures"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
 </FrameLayout>

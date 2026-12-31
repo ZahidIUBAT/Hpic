@@ -272,6 +272,23 @@ object Thumbs {
         return out
     }
 
+    /** A picture that is already on this phone, read where it lives instead of by URL. */
+    private fun local(address: String, sizePx: Int): Bitmap? {
+        return try {
+            val bytes = if (address.startsWith("file://")) {
+                java.io.File(java.net.URI(address)).readBytes()
+            } else {
+                HotPicApp.instance?.contentResolver
+                    ?.openInputStream(android.net.Uri.parse(address))
+                    ?.use { it.readBytes() }
+            }
+            bytes?.let { decode(it, sizePx) }
+        } catch (error: Throwable) {
+            CrashGuard.note("local-image-read-failed")
+            null
+        }
+    }
+
     /**
      * Reads a response into memory, but never more than [limit] bytes.
      *
@@ -298,6 +315,12 @@ object Thumbs {
     private const val MAX_THUMB_BYTES = 8 * 1024 * 1024
 
     private fun fetch(rawUrl: String, referer: String, sizePx: Int): Bitmap? {
+        // A file the app already filed on the phone: the folder browser opens these, so
+        // the reader has to be able to draw them. Reading happens on the decoder thread,
+        // which is what makes taking the whole file into memory here acceptable.
+        if (rawUrl.startsWith("content://") || rawUrl.startsWith("file://")) {
+            return local(rawUrl, sizePx)
+        }
         // Any address still carrying a retired CDN name is moved to the live one first.
         val url = Trust.repairCdn(rawUrl) ?: rawUrl
         // A favourited album is on the phone: read that copy, never the network. This is

@@ -42,7 +42,7 @@
     <string name="loading_album">Loading album…</string>
     <string name="picture_in_picture">Picture in picture</string>
     <string name="open_folder">Open Downloads folder</string>
-    <string name="no_downloads">Downloads you start will show up here, one file at a time.</string>
+    <string name="no_downloads">Nothing here yet.\n\nDownloads you start show up file by file, and everything already in Download/HotPic appears below them — tap a file to play it, hold it for more.</string>
     <string name="blocked_count">%1$d blocked</string>
     <string name="files_saved">Saved %1$d file(s) · %2$d failed</string>
     <string name="open_in_browser">Open in browser</string>

@@ -21,6 +21,24 @@
 
     <!-- Big enough to hit with a thumb, and a button rather than a picture: tapping it
          starts the clip instead of only showing the chrome. -->
+    <!-- A standing sign that a section is repeating, not just a message that scrolls by. -->
+    <TextView
+        android:id="@+id/loopBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="66dp"
+        android:background="@drawable/bg_pill_teal"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp"
+        android:textColor="@color/hp_black"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <ImageView
         android:id="@+id/videoBadge"
         android:layout_width="76dp"

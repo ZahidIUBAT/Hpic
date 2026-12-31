@@ -90,6 +90,16 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     /** Guards against a second end-of-clip callback while the pager is moving. */
     private var advancing = false
+
+    /** The clip on screen's repeat badge, when that page is a video. */
+    private var loopBadge: TextView? = null
+
+    /** A–B repeat, in milliseconds from the start of the clip. -1 means "not set". */
+    private var loopStart = -1L
+    private var loopEnd = -1L
+
+    /** When the last position was written to [Resume], so it is not written every tick. */
+    private var resumeSavedAt = 0L
     private var player: ExoPlayer? = null
     private var videoAspect: Rational? = null
     private var controlsVisible = true
@@ -217,6 +227,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         // false while onPause runs on several Android versions, so asking it alone paused
         // the clip on its way into the little window and the window opened on one frozen
         // frame with the sound stopped.
+        rememberPosition(force = true)
         if (!pipRequested && !isInPictureInPictureMode) player?.pause()
         super.onPause()
     }
@@ -395,6 +406,16 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 if (playingLocal) {
                     // The file on the phone is the problem, not the network.
                     playingLocal = false
+                    val current = items.getOrNull(index)
+                    if (current != null && isLocalUri(current.url)) {
+                        // A file the app filed itself has no second address to fall back
+                        // to: asking the same content uri again is an error loop, so the
+                        // one useful answer is to say what happened and offer another app.
+                        VideoLog.failure("saved file on the phone failed to play")
+                        localRefused = false
+                        showIssue("This file on the phone didn't play.\nTry another app, or delete it from Downloads.")
+                        return
+                    }
                     localRefused = true
                     val item = items.getOrNull(index)
                     val bad = if (item == null) null else {
@@ -530,6 +551,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private fun onPageChanged(position: Int) {
         index = position
         advancing = false
+        // The marks belong to the clip they were set on.
+        loopStart = -1L
+        loopEnd = -1L
         counterView.text = String.format(Locale.US, "%d / %d", position + 1, items.size)
         val item = items.getOrNull(position)
         if (item == null) {
@@ -612,6 +636,12 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         triedGallery = false
         loading.visibility = View.VISIBLE
         val position = index
+        // A file from the phone's own folder (the downloads browser) is complete already:
+        // there is no page to read and no address to resolve.
+        if (isLocalUri(item.url)) {
+            startPlayback(item)
+            return
+        }
         // A saved album needs no page read: the file is on the phone, and the page that
         // would say so is exactly what an offline app cannot fetch.
         if (Offline.localFor(item.url) != null || Offline.localFor(item.page) != null) {
@@ -622,6 +652,32 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             if (index != position) return@resolveItem
             startPlayback(ready)
         }
+    }
+
+    /**
+     * Plays a file that is already on the phone, addressed by its content uri.
+     *
+     * No referer, no CDN, no cache: the phone's own resolver hands the bytes over. This is
+     * the path the downloads browser uses, and it is also what makes a queue of saved
+     * clips play one after another offline.
+     */
+    private fun startLocalPlayback(item: MediaItem, built: Player, startAt: Long) {
+        playingLocal = true
+        loading.visibility = View.VISIBLE
+        renderedFirstFrame = false
+        sawVideoTrack = false
+        hideIssue()
+        VideoLog.start("local:${item.title ?: item.url.substringAfterLast('/')}")
+        built.setMediaItem(ExoItem.Builder().setUri(item.url).build())
+        val resumeAt = if (startAt > 0) startAt else Resume.positionFor(item.url)
+        if (resumeAt > 0) {
+            built.seekTo(resumeAt)
+            showHud("Resuming at ${format(resumeAt)}")
+        }
+        built.prepare()
+        built.playWhenReady = true
+        armWatchdog()
+        armStallWatchdog()
     }
 
     /** Asks the server for the real content type, then plays again with it stated. */
@@ -704,10 +760,17 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         )
     }
 
+    private fun isLocalUri(url: String): Boolean =
+        url.startsWith("content://") || url.startsWith("file://")
+
     private fun startPlayback(item: MediaItem, startAt: Long = 0L) {
         val built = player ?: return
         bufferingWaits = 0
         pausedByUser = false
+        if (isLocalUri(item.url)) {
+            startLocalPlayback(item, built, startAt)
+            return
+        }
         // An album kept offline plays from the phone; no CDN, no referer, no network.
         // The file is looked up by its address and by the item page it belongs to, so an
         // item that was never resolved still finds its own file.
@@ -795,7 +858,14 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             exo.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
         built.setMediaItem(exo.build())
-        if (startAt > 0) built.seekTo(startAt)
+        // Where this clip was left, unless the caller asked for a place. Seek before
+        // prepare: the player applies it as soon as the media is ready, so the first
+        // thing on screen is the frame being resumed from.
+        val resumeAt = if (startAt > 0) startAt else Resume.positionFor(item.url)
+        if (resumeAt > 0) {
+            built.seekTo(resumeAt)
+            showHud("Resuming at ${format(resumeAt)}")
+        }
         built.prepare()
         built.playWhenReady = true
         armWatchdog()
@@ -1048,6 +1118,20 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             toast("A streaming clip can't be handed to another app")
             return
         }
+        // A file on the phone is already a file: hand the address over untouched instead
+        // of copying it somewhere first and handing over the copy.
+        if (isLocalUri(item.url)) {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(android.net.Uri.parse(item.url), item.mimeType())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try {
+                startActivity(intent)
+            } catch (error: Exception) {
+                toast("No app on this phone opens this kind of file")
+            }
+            return
+        }
         savingClip = true
         setIssueText("Saving the clip for your gallery app…")
         val referer = AlbumBus.readerPageUrl.ifBlank { Trust.HOME_URL }
@@ -1246,8 +1330,50 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private val ticker = object : Runnable {
         override fun run() {
             updateProgress()
+            enforceLoop()
+            rememberPosition()
             handler.postDelayed(this, 500)
         }
+    }
+
+    /**
+     * Keeps an A–B repeat inside its own two marks.
+     *
+     * Done here rather than by asking the player to repeat, because the player's repeat
+     * modes repeat a whole file; a section is a position pair, and 500 ms of a clip is a
+     * fraction of a frame's worth of overshoot nobody can see.
+     */
+    private fun enforceLoop() {
+        val built = player ?: return
+        if (loopStart < 0 || loopEnd <= loopStart) return
+        if (!isVideoAt(index)) return
+        if (built.currentPosition >= loopEnd) {
+            built.seekTo(loopStart)
+            if (!built.isPlaying) built.playWhenReady = true
+        }
+    }
+
+    /**
+     * Writes where this clip was left.
+     *
+     * Once every two seconds while it plays, and unconditionally when the screen is
+     * leaving ([force]): pausing has to keep the last second of position too, and that is
+     * exactly the write the throttle would have skipped. A clip inside an A–B repeat does
+     * not save a position at all — the marks say where it belongs, and a saved 0:03 from
+     * the middle of a loop is not where the user stopped.
+     */
+    private fun rememberPosition(force: Boolean = false) {
+        val built = player ?: return
+        if (!isVideoAt(index)) return
+        if (!force && !built.isPlaying) return
+        if (loopStart >= 0) return
+        val now = System.currentTimeMillis()
+        if (!force && now - resumeSavedAt < 2_000L) return
+        resumeSavedAt = now
+        val item = items.getOrNull(index) ?: return
+        val at = built.currentPosition
+        if (at <= 0) return
+        Resume.remember(item.url, at, built.duration.coerceAtLeast(0))
     }
 
     // ------------------------------------------------------------------ chrome
@@ -1308,6 +1434,10 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun saveCurrent() {
         val item = items.getOrNull(index) ?: return
+        if (isLocalUri(item.url)) {
+            toast("This file is already on the phone")
+            return
+        }
         if (item.isStreamManifest()) {
             toast("Streaming videos can't be saved as a file")
             return
@@ -1332,6 +1462,16 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         }
         labels.add(if (autoAdvance) "Autoplay next clip: on" else "Autoplay next clip: off")
         actions.add { toggleAutoAdvance() }
+        if (item.isVideo) {
+            labels.add(if (loopStart >= 0) "Move marker A here" else "Set marker A here")
+            actions.add { setLoopStart() }
+            labels.add(if (loopEnd >= 0) "Move marker B here" else "Set marker B here")
+            actions.add { setLoopEnd() }
+            if (loopStart >= 0 || loopEnd >= 0) {
+                labels.add("Clear A–B repeat")
+                actions.add { clearLoop() }
+            }
+        }
         labels.add("Copy link")
         actions.add {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1349,12 +1489,34 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             .show()
     }
 
-    /** Marks this one file, so it plays with the rest of the liked ones. */
+    /**
+     * Marks this one file, and — because a marked clip is one worth keeping — files it
+     * into Downloads as well.
+     *
+     * The download is the same path the save button uses, so a file already on the phone
+     * is not fetched twice, and a failure is reported where every other download is.
+     */
     private fun toggleLike(item: MediaItem) {
         val saved = Liked.toggle(item, AlbumBus.readerPageUrl, AlbumBus.readerTitle)
         when (saved) {
             null -> toast("This file has no address worth keeping yet")
-            true -> toast("Liked — it will play with your liked files")
+            true -> {
+                if (isLocalUri(item.url)) {
+                    toast("Liked — it is already on the phone")
+                } else if (item.isStreamManifest()) {
+                    toast("Liked — a streaming clip can't be saved as a file")
+                } else {
+                    toast("Liked — saving it to Downloads")
+                    // One folder for everything marked: "Liked" is a name the folder
+                    // browser can show, where the album's title is a sentence.
+                    DownloadFlow.start(
+                        this,
+                        "Liked",
+                        AlbumBus.readerPageUrl,
+                        listOf(item)
+                    )
+                }
+            }
             false -> toast("Removed from liked")
         }
     }
@@ -1366,6 +1528,59 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             .putBoolean(KEY_AUTO_ADVANCE, autoAdvance)
             .apply()
         toast(if (autoAdvance) "Clips play one after another" else "Autoplay off")
+    }
+
+    /**
+     * Marks the start of the section to repeat.
+     *
+     * A and B are two places in one clip, so setting A after B is a way of saying "the
+     * section ends where I am now, and starts here" — the pair is kept in order rather
+     * than refused.
+     */
+    private fun setLoopStart() {
+        val built = player ?: return
+        loopStart = built.currentPosition
+        if (loopEnd >= 0 && loopEnd <= loopStart) loopEnd = -1L
+        announceLoop("A")
+    }
+
+    private fun setLoopEnd() {
+        val built = player ?: return
+        loopEnd = built.currentPosition
+        if (loopStart >= 0 && loopEnd <= loopStart) loopStart = -1L
+        announceLoop("B")
+    }
+
+    private fun clearLoop() {
+        loopStart = -1L
+        loopEnd = -1L
+        updateLoopBadge()
+        showHud("A–B repeat off")
+    }
+
+    private fun announceLoop(which: String) {
+        updateLoopBadge()
+        showHud(
+            when {
+                loopStart >= 0 && loopEnd >= 0 ->
+                    "A–B ${format(loopStart)} → ${format(loopEnd)}"
+                which == "A" -> "A at ${format(loopStart)} — set B where it should end"
+                loopEnd >= 0 -> "B at ${format(loopEnd)} — set A where it should start"
+                else -> "A–B repeat off"
+            }
+        )
+    }
+
+    /** Keeps a visible sign of an active repeat on the clip, not just a passing message. */
+    private fun updateLoopBadge() {
+        val badge = loopBadge ?: return
+        badge.text = when {
+            loopStart >= 0 && loopEnd >= 0 -> "A–B ${format(loopStart)} → ${format(loopEnd)}"
+            loopStart >= 0 -> "A ${format(loopStart)} · B?"
+            loopEnd >= 0 -> "A? · B ${format(loopEnd)}"
+            else -> ""
+        }
+        badge.visibility = if (loopStart >= 0 || loopEnd >= 0) View.VISIBLE else View.GONE
     }
 
     /** The next clip in this list, skipping pictures. -1 when this was the last one. */
@@ -1384,6 +1599,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
      */
     private fun advanceToNextVideo() {
         if (!autoAdvance || advancing) return
+        // A section repeat holds the clip at B; advancing past it would be the opposite
+        // of what the marks asked for.
+        if (loopStart >= 0 && loopEnd > loopStart) return
         val next = nextVideoIndex(index)
         if (next < 0) {
             showHud("End of the clips")
@@ -1504,9 +1722,15 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private inner class PhotoHolder(view: View) : RecyclerView.ViewHolder(view) {
         private val photo: ZoomImageView = view.findViewById(R.id.photo)
+        private val gestures: GestureOverlay = view.findViewById(R.id.gestures)
         private var boundUrl: String? = null
 
         fun bind(item: MediaItem) {
+            // Brightness and volume by swiping over a picture as well. The layer only
+            // takes a gesture once it is clearly vertical, so pinching and panning the
+            // picture still work.
+            gestures.verticalOnly = true
+            gestures.listener = this@ReaderActivity
             photo.onTap = { toggleChrome() }
             photo.onDismiss = { finish() }
             boundUrl = item.url
@@ -1533,6 +1757,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         fun clear() {
             photo.onTap = null
             photo.onDismiss = null
+            gestures.listener = null
             boundUrl = null
             // A recycled page must not keep the previous photo behind whatever arrives
             // next: the zoom view would show the old picture under the new one.
@@ -1541,6 +1766,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     }
 
     private inner class VideoHolder(view: View) : RecyclerView.ViewHolder(view) {
+        private val loopTag: TextView? = view.findViewById(R.id.loopBadge)
         private val playerView: PlayerView = view.findViewById(R.id.player)
         private val gestures: GestureOverlay = view.findViewById(R.id.gestures)
         private val badge: ImageView = view.findViewById(R.id.videoBadge)
@@ -1564,7 +1790,13 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             }
             // Bind happens for preloaded neighbours too; only the visible page takes
             // the surface, otherwise the picture lands on an offscreen view.
-            if (bindingAdapterPosition == index) attach(player)
+            if (bindingAdapterPosition == index) {
+                attach(player)
+                // The repeat badge belongs to the clip on screen, not to the page that
+                // happened to be built last.
+                loopBadge = loopTag
+                updateLoopBadge()
+            }
             setPlaying(player?.isPlaying == true)
         }
 
@@ -1611,6 +1843,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         fun release() {
             playerView.player = null
             gestures.listener = null
+            if (loopBadge === loopTag) loopBadge = null
         }
     }
 
