@@ -32,6 +32,9 @@ object Repository {
     /** How long the paging lock may be held before it is treated as lost. */
     private const val PAGING_LEASE_MS = 25_000L
     private const val PAGE_BUDGET_MS = 12_000L
+
+    /** How long the tag-graph fallback may spend before the engine gets its turn. */
+    private const val WALK_BUDGET_MS = 6_000L
     /** The whole site-search sweep gets this long before it reports what it tried. */
     private const val SEARCH_BUDGET_MS = 15_000L
     private const val ALBUM_CACHE_SIZE = 24
@@ -68,6 +71,12 @@ object Repository {
 
     /** Where the home list continues, and which page we are on. */
     private var nextPageUrl: String? = null
+
+    /** A "load more" control's own address, when the last page published one. */
+    private var feedMore: String? = null
+
+    /** Tags already walked for albums, so the graph fallback keeps moving forward. */
+    private val tagWalkSeen = LinkedHashSet<String>()
     private var pageNumber = 1
 
     /**
@@ -188,7 +197,9 @@ object Repository {
     /** Paging state, printed by the pager probe. */
     val pagerDebug: String
         get() = "page number: $pageNumber, next page url: ${nextPageUrl ?: "not known"}, " +
-            "feed url: ${feedUrl.ifBlank { "-" }}"
+            "control: ${feedMore?.let { shortAddress(it) } ?: "none"}, " +
+            "feed url: ${feedUrl.ifBlank { "-" }}\n" +
+            "last page: ${pagerNote.replace("\n", " | ")}"
 
     /** The hidden engine, for screens that need to ask the live page a question. */
     val engineHandle: SiteEngine? get() = engine
@@ -434,6 +445,8 @@ object Repository {
                     if (fast != null && fast.cards.size >= 2) {
                         install(fast.cards, fast.title, fast.url, fast.nav, fast.tags)
                         nextPageUrl = fast.next
+                        feedMore = fast.more
+                        pagerNote = fast.pager
                         pageNumber = 1
                         feedLoading = false
                         feedError = null
@@ -546,24 +559,14 @@ object Repository {
      * "x?page=2". Both spellings and both `/page/N` shapes are offered, because the site
      * has used each of them at some point.
      */
-    private fun pagedVariants(url: String, number: Int): List<String> {
-        if (url.isBlank()) return emptyList()
-        val out = LinkedHashSet<String>()
-        val trimmed = url.trimEnd('/')
-        if (url.contains('?')) {
-            out.add("$url&page=$number")
-            out.add("$url&p=$number")
-            out.add("$trimmed/page/$number")
-            out.add("$trimmed/page/$number/")
-        } else {
-            out.add("$url?page=$number")
-            out.add("$url?p=$number")
-            out.add("$trimmed/page/$number")
-            out.add("$trimmed/page/$number/")
-            out.add("$trimmed/?page=$number")
-        }
-        return out.toList()
-    }
+    /**
+     * The addresses to try for page [number] of [url].
+     *
+     * Moved to [Pager] when paging became something the app proves rather than guesses:
+     * "which addresses count as page two" and "what did the page itself say" are one
+     * question, and they are answered in one tested place.
+     */
+    private fun pagedVariants(url: String, number: Int): List<String> = Pager.withPage(url, number)
 
     /** What "more" means depends on the list that is on screen. */
     fun loadMoreFeed(callback: (Boolean, String?) -> Unit) {
@@ -652,6 +655,7 @@ object Repository {
             return
         }
         val trace = StringBuilder("more from ${feedUrl.substringAfter("hotpic.cc")}\n")
+        trace.append(pagerNote.replace("\n", "\n  ")).append('\n')
         val warmed = pendingPages.removeFirstOrNull()
         if (warmed != null && !feedLoading) {
             if (!beginPaging()) {
@@ -669,10 +673,10 @@ object Repository {
         nextPageUrl?.let { candidates.add(it) }
         val from = pageNumber + 1
         val base = feedUrl.ifBlank { Trust.HOME_URL }.trimEnd('/')
+        // The control the last page named comes before any guessed page number.
+        feedMore?.let { candidates.addAll(Pager.moreAddresses(it, from)) }
         for (number in from..(from + 2)) {
             candidates.addAll(pagedVariants(base, number))
-            candidates.add("$base/page/$number")
-            candidates.add("$base/page/$number/")
         }
         val referer = feedUrl.ifBlank { Trust.HOME_URL }
         // Read on this thread, before the work moves off it: "the same page again" is what
@@ -722,6 +726,11 @@ object Repository {
                 // asking the engine to scroll, try the list the site actually publishes:
                 // a hero front page has no page two, and paging has to happen on the
                 // album list the front page links to.
+                // What the page itself said about its pager goes into the report either
+                // way: "no pager at all" and "a pager that led nowhere" are different
+                // faults, and this is the line that tells them apart.
+                if (seen != null) trace.append(seen.pager.replace("\n", "\n  ")).append('\n')
+                seen?.more?.let { feedMore = it }
                 val listUrl = albumListLink(nav)
                 if (listUrl != null && !samePage(listUrl, feedUrl)) {
                     trace.append("adopting ").append(listUrl.substringAfter("hotpic.cc")).append('\n')
@@ -732,15 +741,17 @@ object Repository {
                             null
                         }
                         handler.post {
-                            lastPageReport = trace.toString()
                             if (list == null || list.cards.isEmpty()) {
-                                feedLoading = false
-                                pageWithEngine(feedUrl, callback)
+                                // The site did not answer where its own navigation pointed.
+                                continuePaging(trace, callback)
                                 return@post
                             }
+                            lastPageReport = trace.toString()
                             feedLoading = false
                             feedUrl = list.url.ifBlank { listUrl }
                             nextPageUrl = list.next
+                            feedMore = list.more
+                            pagerNote = list.pager
                             pageNumber = 1
                             val added = merge(list.cards)
                             if (added > 0) {
@@ -756,6 +767,73 @@ object Repository {
                     }
                     return@post
                 }
+                // Neither the page numbers nor the site's own control answered. Before
+                // asking a WebView to scroll, try the address the page named, then grow the
+                // list from the site's own graph.
+                continuePaging(trace, callback)
+            }
+        }
+    }
+
+    /**
+     * The last chance before a WebView, in the order of how much the site has told us.
+     *
+     * 1. **The address the page named** — a "load more" control's own `data-url`/`href`,
+     *    asked for with and without the page number, because such endpoints differ.
+     * 2. **The site's own graph** — a tag page is a list of albums like any other. When a
+     *    list has no page two at all (a curated front page, a finished category), walking
+     *    the tags the same page linked is the only way the grid can keep growing without
+     *    inventing an address. Every tag is walked once per app run.
+     * 3. **The engine** — click the pager or scroll the real page, for lists drawn by script.
+     *
+     * Everything tried is appended to the report the diagnostics screen prints, including
+     * the answer each address gave, so a failure names itself instead of being one more
+     * report of "pagination is broken".
+     */
+    private fun continuePaging(trace: StringBuilder, callback: (Boolean, String?) -> Unit) {
+        val control = feedMore
+        val nextNumber = pageNumber + 1
+        val referer = feedUrl.ifBlank { Trust.HOME_URL }
+        resolver.execute {
+            if (control != null) {
+                val known = feed.mapTo(HashSet(feed.size * 2)) { it.url }
+                val until = System.currentTimeMillis() + WALK_BUDGET_MS
+                for (address in Pager.moreAddresses(control, nextNumber)) {
+                    if (System.currentTimeMillis() > until) break
+                    if (!Trust.isSiteUrl(address)) continue
+                    val page = try {
+                        FeedFetcher.fetch(address, referer)
+                    } catch (error: Throwable) {
+                        null
+                    }
+                    trace.append("more ").append(shortAddress(address)).append(" -> ")
+                        .append(page?.cards?.size ?: 0)
+                    if (page != null && page.cards.isNotEmpty()) {
+                        val fresh = page.cards.count { it.url !in known }
+                        trace.append(" (").append(fresh).append(" new)")
+                        if (fresh > 0) {
+                            trace.append('\n')
+                            handler.post {
+                                lastPageReport = trace.toString()
+                                applyFeedPage(page, callback)
+                            }
+                            return@execute
+                        }
+                    }
+                    trace.append('\n')
+                }
+            }
+            val walked = walkTags(trace)
+            if (walked != null) {
+                handler.post {
+                    lastPageReport = trace.toString()
+                    feedLoading = false
+                    mergeAndSave(walked)
+                    callback(true, null)
+                }
+                return@execute
+            }
+            handler.post {
                 lastPageReport = trace.toString()
                 feedLoading = false
                 // A list that pages by script has only one honest reader: the page itself.
@@ -764,11 +842,79 @@ object Repository {
         }
     }
 
+    /**
+     * Reads one tag page nobody has read yet, and returns it when it carried a new album.
+     *
+     * This is not paging in the site's sense — it is the app refusing to end a list at its
+     * first page when the site has more albums one link away. Blocking; called off the
+     * main thread.
+     */
+    private fun walkTags(trace: StringBuilder): FeedFetcher.Page? {
+        val pool = tags().filter { it.url.isNotBlank() && Trust.isSiteUrl(it.url) }
+        if (pool.isEmpty()) {
+            trace.append("tags -> none known\n")
+            return null
+        }
+        // Every tag has been walked at least once: the graph is exhausted, not the list.
+        if (pool.all { it.url in tagWalkSeen }) {
+            trace.append("tags -> all ${pool.size} walked\n")
+            return null
+        }
+        val referer = feedUrl.ifBlank { Trust.HOME_URL }
+        val known = feed.mapTo(HashSet(feed.size * 2)) { it.url }
+        // A walk is a fallback, not a crawl: two tag pages and a few seconds, or a slow
+        // network turns one "load more" into a spinner the watchdog kills.
+        val until = System.currentTimeMillis() + WALK_BUDGET_MS
+        var tried = 0
+        for (tag in pool) {
+            if (tag.url in tagWalkSeen) continue
+            if (tried >= 2 || System.currentTimeMillis() > until) break
+            tried += 1
+            tagWalkSeen.add(tag.url)
+            val page = try {
+                FeedFetcher.fetch(tag.url, referer)
+            } catch (error: Throwable) {
+                null
+            }
+            val fresh = page?.cards?.count { it.url !in known } ?: 0
+            trace.append("tag ").append(tag.label.take(28)).append(" -> ")
+                .append(page?.cards?.size ?: 0).append(" (").append(fresh).append(" new)\n")
+            if (page != null && fresh > 0) {
+                if (tagWalkSeen.size > 300) tagWalkSeen.clear()
+                return page
+            }
+        }
+        return null
+    }
+
+    /** Merges a page that is not "page N of this list" — a tag page — and caches it. */
+    private fun mergeAndSave(page: FeedFetcher.Page) {
+        val added = merge(page.cards)
+        if (added > 0) {
+            prefetchNewAlbums()
+            prefetchCovers()
+        }
+        if (page.tags.isNotEmpty()) learnTags(page.tags)
+        val url = page.url
+        val title = page.title
+        val cards = page.cards
+        val navLinks = page.nav
+        val tagsFound = page.tags
+        resolver.execute { FeedStore.savePage(url, title, cards, navLinks, tagsFound) }
+    }
+
+    private fun shortAddress(url: String): String {
+        val path = url.substringAfter("hotpic.cc", "")
+        return path.ifBlank { url }
+    }
+
     /** Merges one already-fetched list page into the feed and caches it. */
     private fun applyFeedPage(page: FeedFetcher.Page, callback: (Boolean, String?) -> Unit) {
         feedLoading = false
         pageNumber += 1
         nextPageUrl = page.next
+        feedMore = page.more
+        pagerNote = page.pager
         val added = merge(page.cards)
         if (added > 0) {
             prefetchNewAlbums()
@@ -1145,6 +1291,10 @@ object Repository {
     var lastPageReport: String = "no paging yet"
         private set
 
+    /** What the last list page said about its own pager: printed above every report. */
+    @Volatile
+    private var pagerNote: String = "pager: not read yet"
+
     private fun slugOf(query: String): String =
         query.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
 
@@ -1491,8 +1641,10 @@ object Repository {
         section.next?.let { candidates.add(it) }
         candidates.addAll(pagedVariants(base, number))
         val referer = if (Trust.isSiteUrl(feedUrl)) feedUrl else Trust.HOME_URL
+        val trace = StringBuilder("section ${section.title} (${url.substringAfter("hotpic.cc")})\n")
         resolver.execute {
             var found: FeedFetcher.Page? = null
+            var control: String? = null
             val deadline = System.currentTimeMillis() + PAGE_BUDGET_MS
             for (candidate in candidates) {
                 if (System.currentTimeMillis() > deadline) break
@@ -1501,10 +1653,33 @@ object Repository {
                 } catch (error: Throwable) {
                     null
                 }
-                if (page == null || page.cards.isEmpty()) continue
+                trace.append(shortAddress(candidate)).append(" -> ").append(page?.cards?.size ?: 0).append('\n')
+                if (page == null || page.cards.isEmpty()) {
+                    if (page != null) control = control ?: page.more ?: page.next
+                    continue
+                }
                 found = page
                 break
             }
+            // The same last chance the home feed has: the address the page named itself.
+            if (found == null && control != null) {
+                for (address in Pager.moreAddresses(control, number)) {
+                    if (!Trust.isSiteUrl(address)) continue
+                    val page = try {
+                        FeedFetcher.fetch(address, referer)
+                    } catch (error: Throwable) {
+                        null
+                    }
+                    trace.append("more ").append(shortAddress(address)).append(" -> ")
+                        .append(page?.cards?.size ?: 0).append('\n')
+                    if (page != null && page.cards.isNotEmpty()) {
+                        found = page
+                        break
+                    }
+                }
+            }
+            if (found == null) trace.append("pager: see the page's own note in the home report\n")
+            lastPageReport = trace.toString()
             val result = found
             handler.post {
                 feedLoading = false
