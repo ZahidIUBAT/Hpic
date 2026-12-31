@@ -56,5 +56,5 @@
         android:src="@drawable/ic_more"
         android:contentDescription="@string/more"
         android:tint="@color/hp_text_faint"
-        android:background="?attr/selectableItemBackgroundBorderless" />
+        android:background="?android:attr/selectableItemBackgroundBorderless" />
 </LinearLayout>

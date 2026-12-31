@@ -1,3 +1,59 @@
+# 1.39.2 — the heart's background, and the gate that should have stopped it
+
+1.39.1 crashed every time a video was opened:
+
+```
+InflateException: Binary XML file line #140 in layout/activity_reader
+Caused by: UnsupportedOperationException: Failed to resolve attribute at index 13
+```
+
+## Cause
+
+The new heart was declared with
+
+```xml
+android:background="?attr/selectableItemBackgroundBorderless"
+```
+
+`?attr/…` without a namespace asks **this app's** attribute table. The theme is
+`Theme.Material.NoActionBar` and the app declares no attributes of its own, so there is
+nothing named `selectableItemBackgroundBorderless` for the theme to resolve — the framework
+has that attribute, the app does not. `Theme.Material` is a framework theme; the framework
+attribute is reached with the `android:` prefix:
+
+```xml
+android:background="?android:attr/selectableItemBackgroundBorderless"
+```
+
+The build accepted the first form, aapt linked it, and the phone threw while inflating
+`activity_reader`. That is why the crash names line 140 and "class <unknown>": the class is
+an `ImageView`, and the attribute — not the view — is what failed.
+
+## The same bug was already in the app
+
+`item_saved_file.xml:59` had the identical reference, on the thumbnail of every liked file.
+It had not been reported yet because that screen is reached less often; it would have
+crashed the same way on the first tap. Both are fixed.
+
+## The gate
+
+`tools/check-layouts.py` now also checks that every `?attr/name` in a layout or in
+`values/*.xml` is an attribute **this app declares**. Against the 1.39.1 sources it prints
+exactly the two lines above and exits non-zero — the check that would have failed the build
+before the release, instead of a crash after it:
+
+```
+Theme attributes the app does not declare (use ?android:attr/... instead):
+  activity_reader.xml:137: ?attr/selectableItemBackgroundBorderless
+  item_saved_file.xml:59: ?attr/selectableItemBackgroundBorderless
+```
+
+## Nothing else moved
+
+The heart, the pinch-zoom, the double paging round, the live-page album count and the
+site-list fallback are all as shipped in 1.39.0/1.39.1. 1.39.2 is the fix plus the gate: the
+features the crash hid are now reachable, which is the first release since 1.39.0 where they
+can actually be tried.
 # 1.39.1 — the report was from 1.38.10, and its button count changes the answer
 
 The block pasted with this release request says `HotPic 1.38.10 (66)` in its first line. So
