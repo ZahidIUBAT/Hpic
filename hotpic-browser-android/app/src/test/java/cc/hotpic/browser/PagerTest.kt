@@ -82,6 +82,17 @@ class PagerTest {
     }
 
     @Test
+    fun aPageThatRepeatsWhatIsOnScreenIsNotProgress() {
+        // This is the failure the report from the phone showed: /t/hotpic?page=2 answered
+        // with the 49 albums already on screen, and the section loop took a non-empty
+        // answer as the next page.
+        val known = setOf("a", "b", "c")
+        assertEquals(0, Pager.fresh(listOf("a", "b", "c"), known))
+        assertEquals(2, Pager.fresh(listOf("b", "c", "d", "e"), known))
+        assertEquals(3, Pager.fresh(listOf("x", "y", "z"), emptySet()))
+    }
+
+    @Test
     fun aTrailingSlashIsTheSamePage() {
         assertTrue(Pager.samePage("https://hotpic.cc/albums/", "https://hotpic.cc/albums"))
         assertTrue(!Pager.samePage("https://hotpic.cc/albums?page=2", "https://hotpic.cc/albums"))

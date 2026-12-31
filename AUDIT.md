@@ -1,3 +1,68 @@
+# 1.38.10 — the report from the phone, and the line in it that was the bug
+
+1.38.9 shipped the pager with a Diagnostics block that names every address it tried. The
+user installed it, scrolled, and sent the block. It is the first paging report in this
+repository that is evidence rather than a symptom, and the bug is visible in four lines:
+
+```
+== paging ==
+page number: 1, next page url: not known, control: none, feed url: https://hotpic.cc/t/hotpic
+last page: pager: not read yet
+section Hotpic (/t/hotpic)
+/t/hotpic?page=2 -> 49
+```
+
+## What those lines say
+
+- The list being paged is a **tag section**, `/t/hotpic`, 49 albums on screen.
+- Exactly **one** address was tried. It answered **49 cards** — the same 49 albums that
+  were already there — and the app stopped.
+- The remaining candidates (`?paged=2`, `/t/hotpic/page/2/`, `/t/hotpic/?page=2`) were
+  **never tried**, because `loadMoreSection` broke out of the loop on the first answer
+  that had *any* cards, without asking whether they were new.
+- The page's own pager was **never read**, so the one fact that would settle this — whether
+  `/t/hotpic` publishes a page two at all, and where — was not in the report.
+- The report printed the **home feed's** state (`page number: 1`, `next: not known`) while
+  the user was looking at a section, which is why the numbers looked empty.
+
+That is the whole story of three releases of "still pagination": a section list that
+ignores `?page=2` made the app believe it had reached the end of the list, on the first
+candidate, without ever asking the page where its next page was.
+
+## Fixed
+
+1. **A page only counts as progress when it carries albums that are not already on
+   screen.** `Pager.fresh` is that test, and it is now the acceptance rule for a section —
+   the home feed has had it since 1.38.7, and this is the same rule finally applied to the
+   other list.
+2. **Every candidate is tried**, in order, and each one is written to the report with its
+   card count and how many were new — so `/t/hotpic/page/2/` gets its turn.
+3. **The page's own pager is read and reported** (`pager: rel=next -> …`, `pager: none`),
+   whether or not the candidates worked. `pager: none` is now an answer, not a silence.
+4. **A load-more control's address is fetched** for a section too, before the WebView.
+5. **Addresses that answered with this page are remembered** and skipped next time, so one
+   scroll no longer spends its budget re-learning that `?page=2` is ignored.
+6. **The report is source-aware**: a section prints the section's page number, its next
+   link, its control and what its last page said; the home feed prints its own.
+
+## What happens now, on that same list
+
+The next scroll on `/t/hotpic` tries `?page=2` (49 cards, 0 new, remembered as ignored),
+then `?paged=2`, then `/t/hotpic/page/2/`, then `/t/hotpic/page/2`, then the address the
+page itself named, and finally the engine clicks or scrolls the real page. If none of them
+carries a new album, the report will say so with the page's own pager line next to it —
+and that is the honest end of that list rather than a failure of the app.
+
+## Limits
+
+- **This is still not proof from here.** The environment can reach GitHub only; the fix is
+  derived from the user's own report, which is the strongest evidence in the repository and
+  the first such evidence for paging. If `/t/hotpic` has no page two, this release will
+  correctly report that instead of pretending.
+- **The tag-graph fallback does not run for sections.** It appends albums from other tags,
+  which is right for a home list with nothing after it and wrong for a list that says
+  "everything tagged hotpic" — a section that ends now ends.
+- **Dead addresses are remembered per app run**, not on disk; a restart retries them once.
 # 1.38.9 — pagination, treated as a thing that cannot be guessed
 
 This is the fourth release to touch paging and the third in which the user has said, after

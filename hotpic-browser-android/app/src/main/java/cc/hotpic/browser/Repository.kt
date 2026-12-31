@@ -147,8 +147,20 @@ object Repository {
         val nav: Map<String, String>,
         val at: Long,
         /** The site's own next-page link for this list, when it has one. */
-        val next: String? = null
+        val next: String? = null,
+        /** A "load more" control's own address, when the page carries one. */
+        val more: String? = null,
+        /** What the last page of this list said about its own pager. */
+        val pager: String = ""
     )
+
+    /**
+     * Addresses that answered with the albums already on screen.
+     *
+     * The site ignores page numbers on some lists — `/t/hotpic?page=2` answers with
+     * `/t/hotpic` — and every scroll used to spend its whole budget re-learning that.
+     */
+    private val deadPageUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** Section pages already read, so tapping between categories is instant. */
     private val sections = object : LinkedHashMap<String, Section>(12, 0.75f, true) {
@@ -194,12 +206,41 @@ object Repository {
         return engine?.tags.orEmpty()
     }
 
-    /** Paging state, printed by the pager probe. */
+    /**
+     * Paging state, printed by Diagnostics above the last report.
+     *
+     * Source-aware, because a tag section and the home feed keep different state and the
+     * report used to print the home feed's numbers while the user was looking at a
+     * section — which is how "page number: 1, next: not known" was shown for a list that
+     * had in fact answered one address.
+     */
     val pagerDebug: String
-        get() = "page number: $pageNumber, next page url: ${nextPageUrl ?: "not known"}, " +
-            "control: ${feedMore?.let { shortAddress(it) } ?: "none"}, " +
-            "feed url: ${feedUrl.ifBlank { "-" }}\n" +
-            "last page: ${pagerNote.replace("\n", " | ")}"
+        get() {
+            val builder = StringBuilder()
+            builder.append("source: ").append(feedSource).append(", feed: ")
+                .append(shortAddress(feedUrl.ifBlank { "-" })).append('\n')
+            val section = sections[feedUrl]
+            if (section != null) {
+                builder.append("section page: ").append(sectionPages[feedUrl] ?: 1)
+                    .append(", next: ").append(section.next?.let { shortAddress(it) } ?: "none")
+                    .append(", control: ").append(section.more?.let { shortAddress(it) } ?: "none")
+                    .append('\n')
+                if (section.pager.isNotBlank()) {
+                    builder.append("section pager: ").append(section.pager.replace("\n", " | ")).append('\n')
+                }
+            } else {
+                builder.append("page number: ").append(pageNumber)
+                    .append(", next page url: ").append(nextPageUrl?.let { shortAddress(it) } ?: "not known")
+                    .append(", control: ").append(feedMore?.let { shortAddress(it) } ?: "none")
+                    .append('\n')
+            }
+            builder.append("albums on screen: ").append(feed.size)
+            if (deadPageUrls.isNotEmpty()) {
+                builder.append(", ignored addresses: ").append(deadPageUrls.size)
+            }
+            builder.append('\n').append("last page: ").append(pagerNote.replace("\n", " | "))
+            return builder.toString()
+        }
 
     /** The hidden engine, for screens that need to ask the live page a question. */
     val engineHandle: SiteEngine? get() = engine
@@ -691,6 +732,10 @@ object Repository {
             for (url in candidates) {
                 if (System.currentTimeMillis() > deadline) break
                 if (!Trust.isSiteUrl(url)) continue
+                if (url in deadPageUrls) {
+                    trace.append(shortAddress(url)).append(" -> skipped, it answered with this page before\n")
+                    continue
+                }
                 val started = System.currentTimeMillis()
                 val page = try {
                     FeedFetcher.fetch(url, referer)
@@ -710,6 +755,9 @@ object Repository {
                     found = page
                     break
                 }
+                // The same page again: this address is not a pager on this list.
+                deadPageUrls.add(url)
+                if (deadPageUrls.size > 400) deadPageUrls.clear()
             }
             val result = found
             val seen = answered
@@ -1639,58 +1687,90 @@ object Repository {
         val base = url.trimEnd('/')
         val candidates = LinkedHashSet<String>()
         section.next?.let { candidates.add(it) }
+        section.more?.let { candidates.addAll(Pager.moreAddresses(it, number)) }
         candidates.addAll(pagedVariants(base, number))
         val referer = if (Trust.isSiteUrl(feedUrl)) feedUrl else Trust.HOME_URL
-        val trace = StringBuilder("section ${section.title} (${url.substringAfter("hotpic.cc")})\n")
+        val trace = StringBuilder("section ${section.title} (${shortAddress(url)}) page $number\n")
+        // What is on screen, read before the work moves off the main thread. An answer
+        // whose albums are all here already is not the next page, and saying so is the
+        // difference between "the site ignores ?page=2" and "there is no page 2".
+        val screen = feed.mapTo(HashSet(feed.size * 2)) { it.url }
         resolver.execute {
             var found: FeedFetcher.Page? = null
+            var answered: FeedFetcher.Page? = null
+            var note: String? = null
             var control: String? = null
             val deadline = System.currentTimeMillis() + PAGE_BUDGET_MS
-            for (candidate in candidates) {
-                if (System.currentTimeMillis() > deadline) break
+
+            fun tryAddress(address: String, isControl: Boolean) {
+                if (found != null) return
+                if (System.currentTimeMillis() > deadline) {
+                    trace.append("(out of time)\n")
+                    return
+                }
+                if (address in deadPageUrls) {
+                    trace.append(if (isControl) "more " else "")
+                    trace.append(shortAddress(address)).append(" -> skipped, it answered with this page before\n")
+                    return
+                }
                 val page = try {
-                    FeedFetcher.fetch(candidate, referer)
+                    FeedFetcher.fetch(address, referer)
                 } catch (error: Throwable) {
                     null
                 }
-                trace.append(shortAddress(candidate)).append(" -> ").append(page?.cards?.size ?: 0).append('\n')
                 if (page == null || page.cards.isEmpty()) {
-                    if (page != null) control = control ?: page.more ?: page.next
-                    continue
+                    trace.append(if (isControl) "more " else "").append(shortAddress(address))
+                        .append(" -> ").append(page?.cards?.size ?: 0).append('\n')
+                    return
                 }
-                found = page
-                break
+                val fresh = Pager.fresh(page.cards.map { it.url }, screen)
+                trace.append(if (isControl) "more " else "").append(shortAddress(address))
+                    .append(" -> ").append(page.cards.size).append(" (").append(fresh).append(" new)\n")
+                if (note == null) note = page.pager
+                if (control == null) control = page.more ?: page.next
+                if (answered == null) answered = page
+                // A page that answers with what is already on screen has told us the shape
+                // of this list: no page number will work here. Remember it, so the next
+                // "load more" spends its budget on addresses that might.
+                if (fresh == 0) {
+                    deadPageUrls.add(address)
+                    if (deadPageUrls.size > 400) deadPageUrls.clear()
+                } else {
+                    found = page
+                }
             }
-            // The same last chance the home feed has: the address the page named itself.
-            if (found == null && control != null) {
-                for (address in Pager.moreAddresses(control, number)) {
+
+            for (candidate in candidates) tryAddress(candidate, false)
+            val controlNow = control
+            if (found == null && controlNow != null) {
+                for (address in Pager.moreAddresses(controlNow, number)) {
                     if (!Trust.isSiteUrl(address)) continue
-                    val page = try {
-                        FeedFetcher.fetch(address, referer)
-                    } catch (error: Throwable) {
-                        null
-                    }
-                    trace.append("more ").append(shortAddress(address)).append(" -> ")
-                        .append(page?.cards?.size ?: 0).append('\n')
-                    if (page != null && page.cards.isNotEmpty()) {
-                        found = page
-                        break
-                    }
+                    tryAddress(address, true)
                 }
             }
-            if (found == null) trace.append("pager: see the page's own note in the home report\n")
-            lastPageReport = trace.toString()
             val result = found
+            val seen = answered
+            // The page's own words about its pager, whatever happened: "pager: none" is
+            // an answer, and it is the one that ends "pagination is broken" as a question.
+            val pageNote = note ?: seen?.pager
             handler.post {
                 feedLoading = false
+                lastPageReport = if (pageNote == null) {
+                    trace.toString()
+                } else {
+                    trace.toString() + pageNote.replace("\n", "\n  ") + "\n"
+                }
                 if (result == null) {
-                    // Sections page the same way: the engine finds the pager on the page.
-                    pageWithEngine(url) { ok, _ ->
-                        callback(ok, if (ok) null else "No more albums in this section.")
+                    // Every address answered with what is already here — or answered
+                    // nothing. The list's own pager, clicked in the real page, is the only
+                    // reader left that can disagree with us.
+                    pageWithEngine(url) { ok, message ->
+                        callback(ok, if (ok) null else (message ?: "No more albums in this section."))
                     }
                     return@post
                 }
                 sectionPages[url] = number
+                if (pageNote != null) pagerNote = pageNote
                 val current = sections[url] ?: section
                 val merged = LinkedHashMap<String, AlbumCard>()
                 for (card in current.cards) merged[card.url] = card
@@ -1700,7 +1780,9 @@ object Repository {
                     merged.values.toList(),
                     current.nav,
                     System.currentTimeMillis(),
-                    result.next
+                    result.next,
+                    result.more,
+                    result.pager
                 )
                 if (sectionPages.size > 60) sectionPages.clear()
                 val added = merge(result.cards)

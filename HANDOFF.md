@@ -1,6 +1,6 @@
 # HotPic Browser — the state of the work, written for an outside reviewer
 
-**Version described: 1.38.9 (versionCode 65), tag `v1.38.9`.**
+**Version described: 1.38.10 (versionCode 66), tag `v1.38.10`.**
 **Date written: 2026-12-12.**
 
 This file is not a changelog. It is the honest inventory: what the app is asked to do, what
@@ -91,7 +91,8 @@ Two meta-expectations the user stated about *how*:
 | 1.38.6 | no reviewer to hand it to | the first Kotlin unit tests; CI runs them and uploads the report |
 | 1.38.7 | album grey squares until reload; pagination, third report; no clip queue | `ensureResolving`, unconditional grid repaint, album-list adoption + `== paging ==`, autoplay, liked files |
 | 1.38.8 | five requested features, then an audit of them | photo-page swipes moved into the picture, like→download, A–B repeat, folder browser over MediaStore, resume positions |
-| **1.38.9** | pagination, reported broken for the third time | paging discovery moved into one tested `Pager`, the page's own load-more address fetched before any guess, tag-graph growth when a list has no page two, and a report on every path |
+| 1.38.9 | pagination, reported broken for the third time | paging discovery moved into one tested `Pager`, the page's own load-more address fetched before any guess, tag-graph growth when a list has no page two, and a report on every path |
+| **1.38.10** | the Diagnostics report from the phone showed a section stopping at the first answer: `/t/hotpic?page=2 -> 49`, zero new, one address tried | a page counts only if it carries albums not already on screen; every candidate and the page's own control are tried; addresses that answer with this page are remembered and skipped; the pager note is read and reported; the report is source-aware |
 
 Release APK sizes: 1.37.0 6,230,963 → 1.38.7 6,250,291 bytes (a 0.3% growth over eight
 releases; the app is not accumulating bloat). 1.38.8 is published with this document; the
@@ -109,7 +110,7 @@ size is in the release's own asset list.
 | `node perf.js` (12 checks) | search answers under budget (currently 7.8 ms) | search slowdowns |
 | `python3 tools/build-source.py --check` | `SOURCE.md` equals the tree | a source drop that lies |
 | CI `Assemble debug + release` | **compiles** Kotlin, packages, signs, verifies APK | syntax, type errors, missing resources, manifest errors |
-| `testDebugUnitTest` (19 cases) | `SafeFile` (index durability), `SavedKind` (what a downloaded file is), `Pager` (which address a list page names as its next) | a write that can corrupt an index; a file that is on the phone but cannot be played or found; a pager that stops recognising the markup it was written for |
+| `testDebugUnitTest` (20 cases) | `SafeFile` (index durability), `SavedKind` (what a downloaded file is), `Pager` (which address a list page names as its next, and whether an answer is progress) | a write that can corrupt an index; a file that is on the phone but cannot be played or found; a pager that stops recognising the markup it was written for |
 
 ### What is *not* proven — read this before trusting anything above
 
@@ -206,6 +207,8 @@ Every claim in section 3 can be checked with `grep` against `SOURCE.md`, which i
 | Paging | discovery rules are tested against markup, but nothing here can confirm what hotpic.cc actually serves — the report in Diagnostics is the evidence path | `Pager.kt`, `FeedFetcher.kt` |
 | Paging | when a list has no page two, the grid is grown from tag pages: real albums, but not the next page of the list on screen | `Repository.kt` (`walkTags`) |
 | Paging | an offset-style pager (`?start=20`) is read as page 20: followable, wrongly labelled | `Pager.kt` |
+| Paging | a section that ends is not grown from the tag graph (deliberate: "tagged hotpic" that says it has 49 albums is not a list to pad) | `Repository.kt` (`loadMoreSection`) |
+| Paging | addresses proven to repeat the current page are remembered per app run only | `Repository.kt` (`deadPageUrls`) |
 
 ---
 
