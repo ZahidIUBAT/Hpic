@@ -646,6 +646,11 @@ class AlbumPagerActivity : Activity() {
             buildChips(entry.count)
             if (samePictures && cached != null) {
                 apply(cached)
+                // The pictures were already known, so this page never went through
+                // load() — and load() is what starts reading the item pages. An album
+                // whose cached copy still held placeholders therefore stayed grey, with
+                // no play buttons, until the user pressed reload.
+                Repository.ensureResolving(entry.url)
             } else {
                 payload = null
                 if (seed.isNotEmpty()) {
@@ -705,9 +710,12 @@ class AlbumPagerActivity : Activity() {
             val page = payload?.pageUrl?.let { Offline.canonical(it) }
             if (asked != mine && asked != page) return
             val fresh = Repository.cached(entry.url) ?: return
-            val changed = fresh.items != payload?.items
             payload = fresh
-            if (changed && fresh.items.isNotEmpty()) {
+            // Repaint on every update. The grid only rebinds cells whose picture *or
+            // kind* changed, so this is cheap — and gating it on "the list is not equal"
+            // left a tile that had just been resolved from placeholder to video without
+            // its play button until something else forced a refresh.
+            if (fresh.items.isNotEmpty()) {
                 hideState()
                 applyFilter()
             }
@@ -844,6 +852,9 @@ class AlbumPagerActivity : Activity() {
         private fun apply(loaded: AlbumPayload) {
             val wasEmpty = gridAdapter.count == 0
             payload = loaded
+            // Whatever brought these items here, the tiles are on screen now: make sure
+            // the pages behind any of them that have no file yet are being read.
+            Repository.ensureResolving(loaded.pageUrl)
             hideState()
             updateSubtitle()
             applyFilter()

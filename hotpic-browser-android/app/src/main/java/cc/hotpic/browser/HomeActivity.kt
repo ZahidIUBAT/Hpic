@@ -931,6 +931,27 @@ class HomeActivity : FragmentActivity() {
      * The menu is deliberately short: anything that already has a button of its own
      * (search, bookmarks, downloads, refresh) is not repeated here.
      */
+    /**
+     * Plays the files the user marked, in one list.
+     *
+     * This is the "liked" queue: the reader already advances to the next clip when one
+     * ends, so opening this list means tapping play once.
+     */
+    private fun openLiked() {
+        val media = Liked.media()
+        if (media.isEmpty()) {
+            toast("Nothing liked yet — open a clip, then ⋯ → Like this file")
+            return
+        }
+        AlbumBus.readerItems = media
+        AlbumBus.readerIndex = 0
+        AlbumBus.readerTitle = "Liked files"
+        // The reader sends one Referer for the list; the first file's own page is the
+        // honest one, and the player already retries without it when a CDN refuses.
+        AlbumBus.readerPageUrl = media.first().page ?: Trust.HOME_URL
+        startActivity(Intent(this, ReaderActivity::class.java))
+    }
+
     private fun showMenu() {
         val density = resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
@@ -951,6 +972,12 @@ class HomeActivity : FragmentActivity() {
                 "Favourites",
                 "${Bookmarks.all().size} saved — sync, export or import"
             ) { showFavouriteActions() },
+            MenuRow(
+                R.drawable.ic_play,
+                "Liked files",
+                if (Liked.count() == 0) "Mark a clip in the reader — they play one after another"
+                else "${Liked.count()} liked — plays one after another"
+            ) { openLiked() },
             MenuRow(R.drawable.ic_gear, "Settings", "Storage, cache, updates") {
                 SettingsActivity.open(this)
             },
@@ -1459,6 +1486,8 @@ class HomeActivity : FragmentActivity() {
             append(ImageLog.summary())
             append("\n== search ==\n")
             append(Repository.lastSearchReport)
+            append("\n== paging ==\n")
+            append(Repository.lastPageReport)
             append("\n")
             append("\n== speed ==\n")
             append(Perf.summary())

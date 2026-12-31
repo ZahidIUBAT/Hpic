@@ -1,3 +1,66 @@
+# 1.38.7 — the album that needed a reload, paging on a page with no pages, and a queue
+
+Three things came from a phone this time, with screenshots: an album that showed grey
+squares and no play buttons until it was reloaded, pagination that still did not work, and
+a request for clips to keep playing one after another the way a player does.
+
+## The album that needed a reload
+
+Two faults, both in the path between "the pictures are already here" and "the file behind
+each picture is known":
+
+**A page that painted from the cache never asked anything.** `PageHolder.bind` had a fast
+path: if the repository already had the album's items, draw them and skip `load()`. That is
+the right thing for the pictures — and it was also the only place that called
+`Repository.loadAlbum`, which is what starts reading the item pages. So an album whose
+cached copy still held placeholders sat there as grey squares with no play buttons: the
+work that would have filled them in was never started on that screen. `PageHolder` now
+calls `Repository.ensureResolving`, which reads the pages behind any item that has no file
+yet, does nothing when there is nothing to do, and re-opens an album that an earlier pass
+had marked finished while leaving placeholders behind.
+
+**A resolved tile did not always repaint.** The album screen applied an update only when
+the new item list compared unequal to the old one. A tile that changed from "placeholder
+picture" to "video with a poster" is a real change, but the comparison was one reference
+away from lying, and the grid's own rebind rule — repaint only the cells whose picture or
+kind changed — is already precise, and already cheap. The screen now applies every update
+it is handed and lets the grid decide what to redraw.
+
+Both fixes are of the same shape: an optimisation that was correct for pictures became
+wrong once the tiles also had to learn what they *are*.
+
+## Pagination
+
+Paging guessed `?page=2`, `/page/2`, `?p=2` from the current list's address, then fell back
+to the engine scrolling the real page. If the front page is a hero page rather than a list —
+which this app already special-cases when it decides what to load — then every guess was a
+page that does not exist, and the engine was asked to scroll a page with nothing after it.
+
+Two changes:
+
+* An answer that carries only albums already on screen is no longer taken as the next page
+  (the rule search got in 1.38.2, and the home feed did not). The site's own `next` link is
+  kept when a guess is rejected.
+* When nothing answers, the app now **adopts the album list the front page links to** —
+  the same `nav` entry it already used to find the list at startup — fetches that, merges
+  it, and pages *that* from its own address. Paging happens where the site keeps its pages.
+
+And because this is the third report of the same symptom, the Diagnostics screen now has a
+`== paging ==` section: every address tried, what it answered, and how many of its albums
+were new. If it still fails, that section says why instead of asking for another guess.
+
+## The queue
+
+* **Clips play one after another.** When a video reaches the end, the reader moves to the
+  next clip in the list and plays it. On by default, switchable in the reader's menu, and
+  remembered. Pictures are skipped: this is a clip queue, not a slideshow. A saved album is
+  a list like any other, so its clips now play straight through, offline.
+* **Liked files.** The reader's menu can mark the file on screen — one clip out of an album
+  that is not worth saving whole. The list is stored the way the other lists are (atomic
+  write, backup recovery) and lives in the home menu as "Liked files", which opens the
+  reader on the whole list so the queue plays it. This is the "individual favourite" that
+  albums already had and single clips did not.
+
 # 1.38.6 — a pass with no reviewer, and the first test that runs
 
 With no report to answer, the job was to look for what the last audit could not see: defects

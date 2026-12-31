@@ -651,6 +651,7 @@ object Repository {
             callback(false, "No more albums.")
             return
         }
+        val trace = StringBuilder("more from ${feedUrl.substringAfter("hotpic.cc")}\n")
         val warmed = pendingPages.removeFirstOrNull()
         if (warmed != null && !feedLoading) {
             if (!beginPaging()) {
@@ -692,6 +693,12 @@ object Repository {
                 } catch (error: Throwable) {
                     null
                 }
+                trace.append(url.substringAfter("hotpic.cc").ifBlank { "/" })
+                trace.append(" -> ").append(page?.cards?.size ?: 0)
+                if (page != null && page.cards.isNotEmpty()) {
+                    trace.append(" (").append(page.cards.count { it.url !in known }).append(" new)")
+                }
+                trace.append('\n')
                 if (page == null || page.cards.isEmpty()) continue
                 answered = page
                 if (page.cards.any { it.url !in known }) {
@@ -703,17 +710,56 @@ object Repository {
             val result = found
             val seen = answered
             handler.post {
-                if (result == null) {
-                    feedLoading = false
-                    // Keep the site's own next link if it published one, so the next
-                    // attempt follows it instead of guessing another page number.
-                    seen?.next?.let { nextPageUrl = it }
-                    // Nothing usable over HTTP. A list that pages by script has only one
-                    // honest reader: the page itself.
-                    pageWithEngine(feedUrl, callback)
+                if (result != null) {
+                    lastPageReport = trace.toString()
+                    applyFeedPage(result, callback)
                     return@post
                 }
-                applyFeedPage(result, callback)
+                // Keep the site's own next link if it published one, so the next attempt
+                // follows it instead of guessing another page number.
+                seen?.next?.let { nextPageUrl = it }
+                // Nothing usable at the addresses guessed from the current list. Before
+                // asking the engine to scroll, try the list the site actually publishes:
+                // a hero front page has no page two, and paging has to happen on the
+                // album list the front page links to.
+                val listUrl = albumListLink(nav)
+                if (listUrl != null && !samePage(listUrl, feedUrl)) {
+                    trace.append("adopting ").append(listUrl.substringAfter("hotpic.cc")).append('\n')
+                    resolver.execute {
+                        val list = try {
+                            FeedFetcher.fetch(listUrl, Trust.HOME_URL)
+                        } catch (error: Throwable) {
+                            null
+                        }
+                        handler.post {
+                            lastPageReport = trace.toString()
+                            if (list == null || list.cards.isEmpty()) {
+                                feedLoading = false
+                                pageWithEngine(feedUrl, callback)
+                                return@post
+                            }
+                            feedLoading = false
+                            feedUrl = list.url.ifBlank { listUrl }
+                            nextPageUrl = list.next
+                            pageNumber = 1
+                            val added = merge(list.cards)
+                            if (added > 0) {
+                                prefetchNewAlbums()
+                                prefetchCovers()
+                            }
+                            val page = list
+                            resolver.execute {
+                                FeedStore.savePage(page.url, page.title, page.cards, page.nav, page.tags)
+                            }
+                            callback(true, null)
+                        }
+                    }
+                    return@post
+                }
+                lastPageReport = trace.toString()
+                feedLoading = false
+                // A list that pages by script has only one honest reader: the page itself.
+                pageWithEngine(feedUrl, callback)
             }
         }
     }
@@ -1088,6 +1134,16 @@ object Repository {
 
     /** Last search: the query and what each attempt answered (Diagnostics). */
     var lastSearchReport: String = "no search yet"
+
+    /**
+     * What the last "load more" tried, in order, and what each attempt answered.
+     *
+     * Shown in Diagnostics so a report about paging carries facts: which addresses were
+     * guessed, which answered, and how many of those albums were already on screen.
+     */
+    @Volatile
+    var lastPageReport: String = "no paging yet"
+        private set
 
     private fun slugOf(query: String): String =
         query.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
@@ -1963,6 +2019,32 @@ object Repository {
                 }
             }
         }
+    }
+
+    /**
+     * Makes sure the item pages of an album already on screen are being read.
+     *
+     * [loadAlbum] starts this whenever it has to go and fetch an album, but a screen that
+     * paints from the memory cache — or from the offline library — goes straight to its
+     * grid and never asks. When that cached copy still held placeholders, the result was a
+     * grid of grey squares with no play buttons until the user pressed reload: exactly the
+     * "it loads after I tap reload" report.
+     *
+     * Safe to call on every bind: an album with nothing left to resolve returns here, and
+     * one already being read is not read twice.
+     */
+    fun ensureResolving(url: String?) {
+        if (url.isNullOrBlank()) return
+        val payload = albums[url] ?: return
+        val pending = payload.items.any { item ->
+            item.page != null && (item.provisional || (item.kind == KIND_VIDEO && item.poster == null))
+        }
+        if (!pending) return
+        if (resolving.contains(url)) return
+        // A finished pass that left placeholders behind must be allowed to run again;
+        // otherwise `resolved` latches the album as done and nothing retries it.
+        if (resolved.remove(url)) CrashGuard.note("resolve-reopened")
+        startResolving(url, payload)
     }
 
     /**
