@@ -78,6 +78,18 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     /** And one without a Referer, which some CDNs require to be absent. */
     private var triedNoReferer = false
     private var index = 0
+
+    /**
+     * Play the next clip when this one ends.
+     *
+     * An album of clips is a queue, not a set of pages: finishing one and being left on a
+     * stopped frame means swiping to continue, which is exactly what a player is for. On
+     * by default, switchable from the menu, remembered across launches.
+     */
+    private var autoAdvance = true
+
+    /** Guards against a second end-of-clip callback while the pager is moving. */
+    private var advancing = false
     private var player: ExoPlayer? = null
     private var videoAspect: Rational? = null
     private var controlsVisible = true
@@ -182,6 +194,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             }
         })
 
+        autoAdvance = getSharedPreferences("reader", Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_ADVANCE, true)
         onPageChanged(index)
         preloadNeighbours(index)
         handler.post(ticker)
@@ -331,6 +345,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 updatePlayUi()
                 updateLoading()
+                if (playbackState == Player.STATE_ENDED && isVideoAt(index) && !isInPictureInPictureMode) {
+                    advanceToNextVideo()
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -512,6 +529,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun onPageChanged(position: Int) {
         index = position
+        advancing = false
         counterView.text = String.format(Locale.US, "%d / %d", position + 1, items.size)
         val item = items.getOrNull(position)
         if (item == null) {
@@ -1304,21 +1322,76 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun showMenu() {
         val item = items.getOrNull(index) ?: return
-        val options = arrayOf("Copy link", "Open item page", "Open album page")
+        val labels = ArrayList<String>(6)
+        val actions = ArrayList<() -> Unit>(6)
+
+        if (!item.url.isBlank() && !item.provisional) {
+            val liked = Liked.has(item.url)
+            labels.add(if (liked) "Remove from liked" else "Like this file")
+            actions.add { toggleLike(item) }
+        }
+        labels.add(if (autoAdvance) "Autoplay next clip: on" else "Autoplay next clip: off")
+        actions.add { toggleAutoAdvance() }
+        labels.add("Copy link")
+        actions.add {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("HotPic", item.url))
+            toast("Copied")
+        }
+        labels.add("Open item page")
+        actions.add { item.page?.let { openBrowser(it) } ?: toast("No page link for this item") }
+        labels.add("Open album page")
+        actions.add { openBrowser(AlbumBus.readerPageUrl) }
+
         AlertDialog.Builder(this, R.style.HotPicDialog)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> {
-                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("HotPic", item.url))
-                        toast("Copied")
-                    }
-                    1 -> item.page?.let { openBrowser(it) } ?: toast("No page link for this item")
-                    2 -> openBrowser(AlbumBus.readerPageUrl)
-                }
-            }
+            .setItems(labels.toTypedArray()) { _, which -> actions.getOrNull(which)?.invoke() }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    /** Marks this one file, so it plays with the rest of the liked ones. */
+    private fun toggleLike(item: MediaItem) {
+        val saved = Liked.toggle(item, AlbumBus.readerPageUrl, AlbumBus.readerTitle)
+        when (saved) {
+            null -> toast("This file has no address worth keeping yet")
+            true -> toast("Liked — it will play with your liked files")
+            false -> toast("Removed from liked")
+        }
+    }
+
+    private fun toggleAutoAdvance() {
+        autoAdvance = !autoAdvance
+        getSharedPreferences("reader", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_ADVANCE, autoAdvance)
+            .apply()
+        toast(if (autoAdvance) "Clips play one after another" else "Autoplay off")
+    }
+
+    /** The next clip in this list, skipping pictures. -1 when this was the last one. */
+    private fun nextVideoIndex(from: Int): Int {
+        for (position in from + 1 until items.size) {
+            if (items[position].isVideo) return position
+        }
+        return -1
+    }
+
+    /**
+     * Moves to the next clip when one ends.
+     *
+     * The pager does the rest: a page change attaches the player and prepares the clip, so
+     * there is nothing to start by hand here.
+     */
+    private fun advanceToNextVideo() {
+        if (!autoAdvance || advancing) return
+        val next = nextVideoIndex(index)
+        if (next < 0) {
+            showHud("End of the clips")
+            return
+        }
+        advancing = true
+        showHud(if (items[next].isVideo) "Next clip" else "")
+        pager.setCurrentItem(next, true)
     }
 
     private fun openBrowser(url: String) {
@@ -1558,6 +1631,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         private const val BUFFERING_ROUNDS = 6
         /** Picture-check rounds (1.4 s each) a clip may spend not-really-playing yet. */
         private const val FRAME_WAIT_ROUNDS = 40
+
+        private const val KEY_AUTO_ADVANCE = "auto_advance"
 
         private const val TYPE_PHOTO = 0
         private const val TYPE_VIDEO = 1
