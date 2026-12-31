@@ -32,6 +32,44 @@ def style_sizes():
     return sizes
 
 
+ATTR_REF = re.compile(r"\?attr/([\w.]+)")
+
+
+def declared_app_attrs():
+    """The attribute names this app itself declares (none, at the moment)."""
+    names = set()
+    for path in glob.glob(os.path.join(RES, "values", "*.xml")):
+        text = open(path, encoding="utf-8").read()
+        names.update(re.findall(r'<attr\s+name="([\w.]+)"', text))
+    return names
+
+
+def unresolved_theme_attrs():
+    """`?attr/name` with an app-namespace name that the theme cannot satisfy.
+
+    HotPic 1.39.1 crashed on opening a video with
+
+        UnsupportedOperationException: Failed to resolve attribute at index 13
+
+    because the new heart's background was `?attr/selectableItemBackgroundBorderless`.
+    The attribute exists in the framework, not in `cc.hotpic.browser`: a layout reference
+    without the `android:` prefix asks the *app's* namespace and the theme has nothing to
+    give. The build accepts it; the phone does not. This check is the one that would have
+    failed the build instead.
+    """
+    declared = declared_app_attrs()
+    problems = []
+    paths = glob.glob(os.path.join(RES, "layout", "*.xml"))
+    paths += glob.glob(os.path.join(RES, "values", "*.xml"))
+    for path in sorted(paths):
+        text = open(path, encoding="utf-8").read()
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for name in ATTR_REF.findall(line):
+                if name not in declared:
+                    problems.append((os.path.basename(path), lineno, name))
+    return problems
+
+
 def main():
     if not os.path.isdir(RES):
         print(f"no res directory at {RES}", file=sys.stderr)
@@ -67,6 +105,12 @@ def main():
                 f"width={'ok' if width else 'missing'} height={'ok' if height else 'missing'}",
                 file=sys.stderr,
             )
+        return 1
+    theme = unresolved_theme_attrs()
+    if theme:
+        print("Theme attributes the app does not declare (use ?android:attr/... instead):", file=sys.stderr)
+        for name, lineno, attr in theme:
+            print(f"  {name}:{lineno}: ?attr/{attr}", file=sys.stderr)
         return 1
     print(f"layout check passed ({len(glob.glob(os.path.join(RES, 'layout', '*.xml')))} layouts)")
     return 0
