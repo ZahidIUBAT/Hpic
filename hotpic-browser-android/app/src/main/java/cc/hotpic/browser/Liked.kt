@@ -39,17 +39,18 @@ data class LikedItem(
 
     companion object {
         fun fromJson(raw: JSONObject?): LikedItem? {
-            val url = raw?.optString("url").orEmpty()
+            val json = raw ?: return null
+            val url = json.optString("url")
             if (url.isBlank()) return null
             return LikedItem(
                 url = url,
-                kind = raw.optString("kind", KIND_IMAGE).ifBlank { KIND_IMAGE },
-                poster = raw.optString("poster").takeIf { it.isNotBlank() },
-                page = raw.optString("page").takeIf { it.isNotBlank() },
-                title = raw.optString("title").takeIf { it.isNotBlank() },
-                album = raw.optString("album"),
-                albumTitle = raw.optString("albumTitle").takeIf { it.isNotBlank() },
-                at = raw.optLong("at", 0L)
+                kind = json.optString("kind", KIND_IMAGE).ifBlank { KIND_IMAGE },
+                poster = json.optString("poster").takeIf { it.isNotBlank() },
+                page = json.optString("page").takeIf { it.isNotBlank() },
+                title = json.optString("title").takeIf { it.isNotBlank() },
+                album = json.optString("album"),
+                albumTitle = json.optString("albumTitle").takeIf { it.isNotBlank() },
+                at = json.optLong("at", 0L)
             )
         }
     }
