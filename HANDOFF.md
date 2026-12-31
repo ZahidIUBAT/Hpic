@@ -1,6 +1,6 @@
 # HotPic Browser — the state of the work, written for an outside reviewer
 
-**Version described: 1.38.4 (versionCode 60), `main` at `a5ec469`, tag `v1.38.4`.**
+**Version described: 1.38.8 (versionCode 64), tag `v1.38.8`.**
 **Date written: 2026-12-12.**
 
 This file is not a changelog. It is the honest inventory: what the app is asked to do, what
@@ -25,7 +25,7 @@ that survive the phone being killed.
 | Language | Kotlin, no Compose (Views + XML layouts) |
 | SDK | minSdk 26, targetSdk 34, compileSdk 35, JDK 17, AGP 8.7.3, Kotlin 2.0.21 |
 | Libraries | okhttp 4.12.0, media3 (ExoPlayer) 1.4.1, jsoup 1.17.2, androidx.webkit 1.11.0 |
-| Size | 54 Kotlin files, ~18,000 lines; 17 layouts; 3 JS files in assets |
+| Size | 57 Kotlin files, ~19,800 lines; 19 layouts; 3 JS files in assets; 2 JUnit suites |
 | Distribution | GitHub Actions builds debug + release APK on tag, signed with a committed keystore, published as a GitHub Release |
 | Install path | Sideload; the app can also update itself from a release APK |
 
@@ -86,10 +86,15 @@ Two meta-expectations the user stated about *how*:
 | 1.38.1 | re-downloading albums already offline | `Offline.localIn` consulted before any network fetch |
 | 1.38.2 | album flicker in the next album; duplicate search page | single adapter identity per album; page-keyed search cache |
 | 1.38.3 | video stuck with audio, audio focus, PiP | surface detach/re-attach, `LocalAwareDataSource`, focus handling, PiP flags |
-| **1.38.4** | second outside review, 30 findings → 8 real | atomic writes, real publish check, by-name pairing, thumbnail caps, read-only CI token, hardened login view |
+| 1.38.4 | second outside review, 30 findings → 8 real | atomic writes, real publish check, by-name pairing, thumbnail caps, read-only CI token, hardened login view |
+| 1.38.5 | the 1.38.4 audit re-read against the source | six fixed, three findings shown to be false, one over-correction removed |
+| 1.38.6 | no reviewer to hand it to | the first Kotlin unit tests; CI runs them and uploads the report |
+| 1.38.7 | album grey squares until reload; pagination, third report; no clip queue | `ensureResolving`, unconditional grid repaint, album-list adoption + `== paging ==`, autoplay, liked files |
+| **1.38.8** | five requested features, then an audit of them | photo-page swipes moved into the picture, like→download, A–B repeat, folder browser over MediaStore, resume positions |
 
-Release APK sizes: 1.37.0 6,230,963 → 1.38.4 6,239,531 bytes (a 0.14% growth over seven
-releases; the app is not accumulating bloat).
+Release APK sizes: 1.37.0 6,230,963 → 1.38.7 6,250,291 bytes (a 0.3% growth over eight
+releases; the app is not accumulating bloat). 1.38.8 is published with this document; the
+size is in the release's own asset list.
 
 ### What is proven, and by what
 
@@ -103,6 +108,7 @@ releases; the app is not accumulating bloat).
 | `node perf.js` (12 checks) | search answers under budget (currently 7.8 ms) | search slowdowns |
 | `python3 tools/build-source.py --check` | `SOURCE.md` equals the tree | a source drop that lies |
 | CI `Assemble debug + release` | **compiles** Kotlin, packages, signs, verifies APK | syntax, type errors, missing resources, manifest errors |
+| `testDebugUnitTest` (12 cases) | `SafeFile` (index durability) and `SavedKind` (what a file in `Download/HotPic` is) | a write that can corrupt an index; a file that is on the phone but cannot be played or found |
 
 ### What is *not* proven — read this before trusting anything above
 
@@ -192,6 +198,10 @@ Every claim in section 3 can be checked with `grep` against `SOURCE.md`, which i
 | Build | Actions pinned by tag, not by commit SHA | `.github/workflows/android.yml` |
 | Tests | zero Kotlin unit tests; all Kotlin confidence is CI-compile + the user's phone | everywhere |
 | Data | an interrupted album save leaves its directory behind forever — nothing sweeps `filesDir/offline/` for folders with no index entry, so the bytes are invisible to the app and only "delete all" reclaims them | `Offline.kt` (`removeAll` is the only `listFiles` sweep) |
+| UI | a swipe down on a picture no longer closes it — one vertical drag cannot be both brightness/volume and "close" | `ZoomImageView.kt`, `ReaderActivity.kt` (`PhotoHolder`) |
+| Feature | A–B repeat is held by a 500 ms ticker, so it can overshoot B by up to half a second of playback | `ReaderActivity.kt` (`enforceLoop`) |
+| Feature | the folder browser is one flat list, capped at 500 files, with no rename and no browsing into a subfolder | `SavedFiles.kt`, `DownloadsActivity.kt` |
+| Feature | resume is keyed by address, so the same file reached by a *different* query string is a different clip | `Resume.kt` |
 
 ---
 
@@ -226,8 +236,13 @@ and might be wrong.
    that these miss, and is there a fixture for each one?
 9. **Anything in section 3's "proven" table that you consider unproven.** If a gate can pass
    while the feature is broken, say which gate and how.
-10. **What would you cut?** The app is 18k lines for one site. Name the file you would delete
+10. **What would you cut?** The app is 19.8k lines for one site. Name the file you would delete
     first if you had to.
+11. **The photo page trade in 5C.** Brightness/volume took the vertical drag that used to close
+    a picture. Is Back + the close button enough, or should closing keep a gesture (and which)?
+12. **`enforceLoop` on a ticker.** Up to 500 ms of overshoot at B, on a 500 ms tick, chosen so
+    the repeat works on every decoder without a custom repeat mode. Is that acceptable for a
+    section repeat, or does it need `ExoPlayer.setClipEnd`/`ClippingConfiguration` instead?
 
 ---
 
@@ -239,9 +254,9 @@ and might be wrong.
 | `BrowseActivity` | tag browsing |
 | `SearchActivity`, `assets/hotpic-search.js` | search, form detection, ad guard |
 | `AlbumPagerActivity`, `AlbumCardAdapter`, `MediaGridAdapter` | album screen, pager, grid |
-| `ReaderActivity`, `LocalAwareDataSource`, `VideoLog`, `Clips` | full-screen reader and video |
+| `ReaderActivity`, `LocalAwareDataSource`, `VideoLog`, `Clips`, `Resume` | full-screen reader, video, and where each clip was left |
 | `MediaCache`, `DiskCache`, `Thumbs`, `SafeFile` | storage: media cache, index files, thumbnails, atomic writes |
-| `Offline`, `OfflineService`, `DownloadStore`, `DownloadService`, `DownloadFlow` | saving albums and files |
+| `Offline`, `OfflineService`, `DownloadStore`, `DownloadService`, `DownloadFlow`, `SavedFiles` | saving albums and files, and reading back what is on the phone |
 | `ItemResolver`, `MediaProbe`, `MediaSniff`, `MediaTypes`, `SiteEngine`, `BrowserActivity` | extracting media from the site and its player |
 | `Trust`, `AdBlocker`, `Http`, `HostResolver`, `OkHttpDataSource` | network policy and transport |
 | `Bookmarks`, `Favourites`, `FavouriteSync` | saved albums and sync |

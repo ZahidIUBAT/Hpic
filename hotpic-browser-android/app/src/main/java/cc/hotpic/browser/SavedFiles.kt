@@ -5,6 +5,29 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 
+/**
+ * What a file in `Download/HotPic/` is, judged from nothing but its mime type.
+ *
+ * Kept apart from [SavedFile] so the rule can be tested without an Android `Uri`: this is
+ * the decision that decides whether a tap plays a file or offers it to another app, and a
+ * wrong answer silently hides something that is on the phone.
+ */
+object SavedKind {
+
+    fun isVideo(mime: String): Boolean = mime.startsWith("video/")
+
+    fun isImage(mime: String): Boolean = mime.startsWith("image/")
+
+    fun isPlayable(mime: String): Boolean = isVideo(mime) || isImage(mime)
+
+    fun shape(mime: String): String = when {
+        isVideo(mime) -> "Video"
+        isImage(mime) -> "Photo"
+        mime.contains("zip") -> "Archive"
+        else -> "File"
+    }
+}
+
 /** One file the app filed into the phone's Downloads folder. */
 data class SavedFile(
     val uri: Uri,
@@ -14,19 +37,13 @@ data class SavedFile(
     val mime: String,
     val folder: String
 ) {
-    val isVideo: Boolean get() = mime.startsWith("video/")
+    val isVideo: Boolean get() = SavedKind.isVideo(mime)
 
     /** A picture or a clip: the two kinds this app's own reader can show. */
-    val isPlayable: Boolean get() = mime.startsWith("video/") || mime.startsWith("image/")
+    val isPlayable: Boolean get() = SavedKind.isPlayable(mime)
 
     /** What to call it in the list, for the files that are neither. */
-    val shape: String
-        get() = when {
-            isVideo -> "Video"
-            mime.startsWith("image/") -> "Photo"
-            mime.contains("zip") -> "Archive"
-            else -> "File"
-        }
+    val shape: String get() = SavedKind.shape(mime)
 
     fun toMedia(): MediaItem = MediaItem(
         url = uri.toString(),
