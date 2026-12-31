@@ -1,3 +1,76 @@
+# 1.38.9 — pagination, treated as a thing that cannot be guessed
+
+This is the fourth release to touch paging and the third in which the user has said, after
+installing it, "still pagination". The pattern is the finding: **every previous fix was a
+better guess about markup nobody in this repository could see.** 1.38.7 in particular
+added the right idea — adopt the album list the site's navigation points at — but left it
+as one branch inside a chain of guesses that could not be tested and, when it failed,
+reported nothing.
+
+So this release does not add another guess. It changes what paging is allowed to rely on.
+
+## What was actually insufficient before
+
+Reading the 1.38.7 code against the complaint:
+
+1. **Discovery lived inside the fetcher.** `FeedFetcher.nextOf` read `rel=next`, pager
+   anchors and numbered links, and it was private and untested. A mistake in it — a
+   selector that no longer matches, a site that puts its numbers in `data-page` — was
+   invisible to every gate in this repository.
+2. **After adoption, the next page was a guess again.** The adopted `/albums` list set
+   `nextPageUrl` from the list's own next link; nothing else moved forward. If that link
+   was absent, every later "more" re-tried `?page=2` against a list that does not page that
+   way.
+3. **A "load more" control's own address was never fetched.** The app could ask a WebView
+   to click such a control, but it never read the address the control carries
+   (`data-url`, `href`) — which is the address the page names, in the page's own words.
+4. **Section paging wrote nothing to diagnostics**, so a category that would not page
+   produced no evidence at all.
+5. **There was no path that always produces new albums.** Every branch could end in "no
+   more albums" on a list that visibly has more, because all of them needed a *page two*
+   to exist.
+
+## What changed
+
+**One decision point, tested.** `Pager.kt` is a pure function of HTML and a base address:
+`rel=next` → a pager control that says next → a numbered pager (including numbers kept in
+`data-page`/`data-paged`, which no earlier version could follow) → a load-more control's own
+address → nothing. It is free of Android and of `Trust`, so CI runs seven cases over markup
+(`PagerTest`), including the shape that used to be invisible and the case where a page has
+no pager at all and must say so rather than invent one.
+
+**The address the page names is fetched before any number is guessed.** A discovered
+load-more address is tried with and without the page number; `?page=2&page=4` is no longer
+sent anywhere, because an existing page parameter is now rewritten rather than appended.
+
+**When a list has no page two, the grid grows from the site's own graph.** A tag page
+(`/t/<tag>`) is a list of albums like any other. When neither the page's link nor a guessed
+number yields anything new, the pager walks one unread tag the page itself linked, and adds
+those albums. Every tag is walked once per app run. This is not paging in the site's sense —
+it is the app refusing to stop at page one when more albums are one link away — and it is
+the one branch that cannot fail for want of a page number.
+
+**Everything is reported.** `== paging ==` now prints the paging state (page number, next
+address, control, feed address, what the last page said about its pager) above a trace of
+every address tried with its answer and how many albums were new. Sections write the same
+trace. If it still fails, the Diagnostics copy names the rule that failed instead of being
+one more report of the symptom.
+
+## Limits, stated plainly
+
+- **I still cannot see the live site.** This environment reaches GitHub only. The discovery
+  rules are written against the conventions list pages use and are now tested against
+  markup, but whether hotpic.cc uses one of them is a fact only the phone can settle. What
+  is new is that the failure will now say which rule it was.
+- **The engine remains the last reader** for a list drawn entirely by script with no
+  address anywhere. It clicks the pager, then a load-more button, then scrolls.
+- **The tag walk mixes sources.** Albums from tag pages are appended to the home grid, in
+  the order the walk found them. They are real albums from the site; they are not the next
+  page of the list that was on screen. It only runs when nothing else answered.
+- **`?start=` is read as a page number.** An offset-style pager (`?start=20`) is treated as
+  page 20; good enough to follow, wrong as a label.
+- **No instrumentation test.** As everywhere in this repository, a green CI does not mean
+  the phone showed a second page.
 # 1.38.8 — five features, and the audit that found the first one was wrong
 
 The request was five features and then "a thorough audit and fix". This section is written

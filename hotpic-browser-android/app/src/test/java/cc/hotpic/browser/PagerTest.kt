@@ -1,0 +1,89 @@
+package cc.hotpic.browser
+
+import org.jsoup.Jsoup
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The pager, tested against markup rather than against hope.
+ *
+ * Every paging release before this one guessed an address and was wrong on the phone three
+ * times. What can be proven from here is *discovery*: given a page, does the app find the
+ * address that page actually names? These cases are the conventions a list page uses,
+ * written out so a regression in `Pager` fails in CI instead of on a phone.
+ */
+class PagerTest {
+
+    private fun page(body: String, base: String = "https://hotpic.cc/albums"): Pager.Discovery {
+        val document = Jsoup.parse(
+            "<html><head>$body</head><body>$body</body></html>",
+            base
+        )
+        return Pager.discover(document, base)
+    }
+
+    @Test
+    fun aRelNextLinkIsTheAnswer() {
+        val found = page("""<link rel="next" href="/albums/page/2/">""")
+        assertEquals("https://hotpic.cc/albums/page/2/", found.next)
+        assertEquals("rel=next", found.rule)
+    }
+
+    @Test
+    fun aNumberedPagerGivesTheNextNumberUp() {
+        val found = page(
+            """<div class="pagination">
+                 <a href="/albums/page/1/">1</a>
+                 <a href="/albums/page/3/">3</a>
+               </div>""",
+            "https://hotpic.cc/albums?page=2"
+        )
+        assertEquals("https://hotpic.cc/albums/page/3/", found.next)
+        assertEquals("numbered", found.rule)
+    }
+
+    @Test
+    fun aPagerThatKeepsItsNumberInAnAttributeIsFollowed() {
+        // Drawn by script: the address is "#" and the number is in data-page. Every
+        // version before this one was blind to exactly this shape.
+        val found = page(
+            """<div class="pagination"><a href="#" data-page="4">4</a></div>""",
+            "https://hotpic.cc/albums?page=2"
+        )
+        assertEquals("https://hotpic.cc/albums?page=4", found.next)
+        assertEquals("numbered", found.rule)
+    }
+
+    @Test
+    fun aLoadMoreControlCarriesItsOwnAddress() {
+        val found = page(
+            """<a class="load-more" data-url="/albums/load?page=2">Load more</a>"""
+        )
+        assertEquals("https://hotpic.cc/albums/load?page=2", found.more)
+        assertEquals("more", found.rule)
+    }
+
+    @Test
+    fun aPageWithoutAPagerSaysSoInsteadOfInventingOne() {
+        val found = page("""<main><a href="/album/abc">Album</a></main>""")
+        assertNull(found.next)
+        assertNull(found.more)
+        assertEquals("none", found.rule)
+        assertTrue(found.trace.contains("none"))
+    }
+
+    @Test
+    fun pageAddressesCoverBothShapes() {
+        assertTrue(Pager.withPage("https://hotpic.cc/albums", 2).contains("https://hotpic.cc/albums?page=2"))
+        assertTrue(Pager.withPage("https://hotpic.cc/albums", 2).contains("https://hotpic.cc/albums/page/2/"))
+        assertTrue(Pager.withPage("https://hotpic.cc/albums?tag=x", 2).contains("https://hotpic.cc/albums?tag=x&page=2"))
+    }
+
+    @Test
+    fun aTrailingSlashIsTheSamePage() {
+        assertTrue(Pager.samePage("https://hotpic.cc/albums/", "https://hotpic.cc/albums"))
+        assertTrue(!Pager.samePage("https://hotpic.cc/albums?page=2", "https://hotpic.cc/albums"))
+    }
+}

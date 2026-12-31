@@ -1,6 +1,6 @@
 # HotPic Browser — the state of the work, written for an outside reviewer
 
-**Version described: 1.38.8 (versionCode 64), tag `v1.38.8`.**
+**Version described: 1.38.9 (versionCode 65), tag `v1.38.9`.**
 **Date written: 2026-12-12.**
 
 This file is not a changelog. It is the honest inventory: what the app is asked to do, what
@@ -25,7 +25,7 @@ that survive the phone being killed.
 | Language | Kotlin, no Compose (Views + XML layouts) |
 | SDK | minSdk 26, targetSdk 34, compileSdk 35, JDK 17, AGP 8.7.3, Kotlin 2.0.21 |
 | Libraries | okhttp 4.12.0, media3 (ExoPlayer) 1.4.1, jsoup 1.17.2, androidx.webkit 1.11.0 |
-| Size | 57 Kotlin files, ~19,800 lines; 19 layouts; 3 JS files in assets; 2 JUnit suites |
+| Size | 58 Kotlin files, ~20,200 lines; 19 layouts; 3 JS files in assets; 3 JUnit suites (19 cases) |
 | Distribution | GitHub Actions builds debug + release APK on tag, signed with a committed keystore, published as a GitHub Release |
 | Install path | Sideload; the app can also update itself from a release APK |
 
@@ -90,7 +90,8 @@ Two meta-expectations the user stated about *how*:
 | 1.38.5 | the 1.38.4 audit re-read against the source | six fixed, three findings shown to be false, one over-correction removed |
 | 1.38.6 | no reviewer to hand it to | the first Kotlin unit tests; CI runs them and uploads the report |
 | 1.38.7 | album grey squares until reload; pagination, third report; no clip queue | `ensureResolving`, unconditional grid repaint, album-list adoption + `== paging ==`, autoplay, liked files |
-| **1.38.8** | five requested features, then an audit of them | photo-page swipes moved into the picture, like→download, A–B repeat, folder browser over MediaStore, resume positions |
+| 1.38.8 | five requested features, then an audit of them | photo-page swipes moved into the picture, like→download, A–B repeat, folder browser over MediaStore, resume positions |
+| **1.38.9** | pagination, reported broken for the third time | paging discovery moved into one tested `Pager`, the page's own load-more address fetched before any guess, tag-graph growth when a list has no page two, and a report on every path |
 
 Release APK sizes: 1.37.0 6,230,963 → 1.38.7 6,250,291 bytes (a 0.3% growth over eight
 releases; the app is not accumulating bloat). 1.38.8 is published with this document; the
@@ -108,7 +109,7 @@ size is in the release's own asset list.
 | `node perf.js` (12 checks) | search answers under budget (currently 7.8 ms) | search slowdowns |
 | `python3 tools/build-source.py --check` | `SOURCE.md` equals the tree | a source drop that lies |
 | CI `Assemble debug + release` | **compiles** Kotlin, packages, signs, verifies APK | syntax, type errors, missing resources, manifest errors |
-| `testDebugUnitTest` (12 cases) | `SafeFile` (index durability) and `SavedKind` (what a file in `Download/HotPic` is) | a write that can corrupt an index; a file that is on the phone but cannot be played or found |
+| `testDebugUnitTest` (19 cases) | `SafeFile` (index durability), `SavedKind` (what a downloaded file is), `Pager` (which address a list page names as its next) | a write that can corrupt an index; a file that is on the phone but cannot be played or found; a pager that stops recognising the markup it was written for |
 
 ### What is *not* proven — read this before trusting anything above
 
@@ -202,6 +203,9 @@ Every claim in section 3 can be checked with `grep` against `SOURCE.md`, which i
 | Feature | A–B repeat is held by a 500 ms ticker, so it can overshoot B by up to half a second of playback | `ReaderActivity.kt` (`enforceLoop`) |
 | Feature | the folder browser is one flat list, capped at 500 files, with no rename and no browsing into a subfolder | `SavedFiles.kt`, `DownloadsActivity.kt` |
 | Feature | resume is keyed by address, so the same file reached by a *different* query string is a different clip | `Resume.kt` |
+| Paging | discovery rules are tested against markup, but nothing here can confirm what hotpic.cc actually serves — the report in Diagnostics is the evidence path | `Pager.kt`, `FeedFetcher.kt` |
+| Paging | when a list has no page two, the grid is grown from tag pages: real albums, but not the next page of the list on screen | `Repository.kt` (`walkTags`) |
+| Paging | an offset-style pager (`?start=20`) is read as page 20: followable, wrongly labelled | `Pager.kt` |
 
 ---
 
@@ -243,6 +247,13 @@ and might be wrong.
 12. **`enforceLoop` on a ticker.** Up to 500 ms of overshoot at B, on a 500 ms tick, chosen so
     the repeat works on every decoder without a custom repeat mode. Is that acceptable for a
     section repeat, or does it need `ExoPlayer.setClipEnd`/`ClippingConfiguration` instead?
+13. **The tag-graph fallback** (`Repository.walkTags`). It appends albums from tag pages to a
+    list that could not be paged. Is a grid that keeps growing with real but differently
+    ordered albums better than a grid that honestly stops? The alternative is a visible "no
+    more pages" at the bottom of the first page.
+14. **Paging discovery without the live site.** `PagerTest` proves the rules over markup. If a
+    reviewer can reach hotpic.cc, the useful thing to check is `== paging ==` on a real
+    device: it prints each rule and the answer it got.
 
 ---
 
@@ -250,7 +261,7 @@ and might be wrong.
 
 | File | Responsibility |
 |---|---|
-| `HomeActivity`, `FeedFetcher`, `AlbumFetcher`, `Repository` | categories, feeds, pagination |
+| `HomeActivity`, `FeedFetcher`, `AlbumFetcher`, `Repository`, `Pager` | categories, feeds, pagination, and what a page says about its own next page |
 | `BrowseActivity` | tag browsing |
 | `SearchActivity`, `assets/hotpic-search.js` | search, form detection, ad guard |
 | `AlbumPagerActivity`, `AlbumCardAdapter`, `MediaGridAdapter` | album screen, pager, grid |

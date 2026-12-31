@@ -1487,6 +1487,7 @@ class HomeActivity : FragmentActivity() {
             append("\n== search ==\n")
             append(Repository.lastSearchReport)
             append("\n== paging ==\n")
+            append(Repository.pagerDebug).append('\n')
             append(Repository.lastPageReport)
             append("\n== resume ==\n")
             append("saved positions: ${Resume.count()}\n")
