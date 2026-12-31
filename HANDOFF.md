@@ -1,6 +1,6 @@
 # HotPic Browser — the state of the work, written for an outside reviewer
 
-**Version described: 1.39.2 (versionCode 69), tag `v1.39.2`.**
+**Version described: 1.40.0 (versionCode 70), tag `v1.40.0`.**
 **Date written: 2026-12-12.**
 
 This file is not a changelog. It is the honest inventory: what the app is asked to do, what
@@ -109,6 +109,7 @@ size is in the release's own asset list.
 | `node run.js` (35 checks) | page script against saved site fixtures | extractor regressions |
 | `node search.js` (29 checks) | search + ad guard against fixtures | the upload-form bug class |
 | `node perf.js` (12 checks) | search answers under budget (currently 7.8 ms) | search slowdowns |
+| `python3 tools/audit-code.py --strict` | delayed callbacks, skipped `super`, empty catches, unclosed streams, `println`, WebView/player cleanup, pref editors, foreground services, notification permission, literal layout text | the classes of bug that shipped in 1.38–1.39 (0 must-fix, 93 to weigh) |
 | `python3 tools/build-source.py --check` | `SOURCE.md` equals the tree | a source drop that lies |
 | CI `Assemble debug + release` | **compiles** Kotlin, packages, signs, verifies APK | syntax, type errors, missing resources, manifest errors |
 | `testDebugUnitTest` (20 cases) | `SafeFile` (index durability), `SavedKind` (what a downloaded file is), `Pager` (which address a list page names as its next, and whether an answer is progress) | a write that can corrupt an index; a file that is on the phone but cannot be played or found; a pager that stops recognising the markup it was written for |
@@ -213,7 +214,8 @@ Every claim in section 3 can be checked with `grep` against `SOURCE.md`, which i
 | Paging | addresses proven to repeat the current page are remembered per app run only | `Repository.kt` (`deadPageUrls`) |
 | Paging | `/t/hotpic` publishes no pager and appends albums from a script; if that control is an infinite scroll rather than a button, the engine's scroll is the only reader | `SiteEngine.kt`, `Repository.kt` |
 | Player | the pinch zooms the surface about its centre, with no pan: a zoomed clip cannot be dragged | `ReaderActivity.kt` (`setVideoZoom`) |
-| **1.39.2** | 1.39.1 crashed on opening any video: the heart's background was `?attr/selectableItemBackgroundBorderless`, an attribute the app does not declare | both references are `?android:attr/…`; `check-layouts.py` now fails on any `?attr/` the app does not declare |
+| 1.39.2 | 1.39.1 crashed on opening any video: the heart's background was `?attr/selectableItemBackgroundBorderless`, an attribute the app does not declare | both references are `?android:attr/…`; `check-layouts.py` now fails on any `?attr/` the app does not declare |
+| **1.40.0** | six defects from a full audit: stale heart after a menu like, a main-thread scan per swipe, a watchdog outliving its window, a keyboard runnable outliving its window, `lateinit` in three `onDestroy`s, and duplicates counted as new albums | each fixed; `tools/audit-code.py` added to CI in `--strict`, plus a distinct-album test |
 | Paging | a tag section with no pager borrows the site's newest list; those albums are not necessarily tagged for that section | `Repository.kt` (`continueWithSiteList`) |
 
 ---

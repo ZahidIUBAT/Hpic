@@ -26,6 +26,17 @@ import android.widget.TextView
  */
 class SearchActivity : Activity() {
 
+    /** Posting to a view survives the window: the callback is removed by us, not by luck. */
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val raiseKeyboard = Runnable {
+        try {
+            val manager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+            manager.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        } catch (error: Throwable) {
+            CrashGuard.note("keyboard-failed")
+        }
+    }
+
     private class Row(
         val label: String,
         val subtitle: String,
@@ -90,14 +101,12 @@ class SearchActivity : Activity() {
         refresh()
         input.requestFocus()
         // The keyboard only follows focus once the window is laid out.
-        input.postDelayed({
-            try {
-                val manager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-                manager.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
-            } catch (error: Throwable) {
-                CrashGuard.note("keyboard-failed")
-            }
-        }, 220L)
+        handler.postDelayed(raiseKeyboard, 220L)
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(raiseKeyboard)
+        super.onDestroy()
     }
 
     private fun submit() {

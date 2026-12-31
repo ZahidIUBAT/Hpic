@@ -223,7 +223,8 @@ object Pager {
      * that ignores `?page=2` answers with the page already on screen, and an app that calls
      * any non-empty answer progress stops there and reports "no more albums".
      */
-    fun fresh(cards: List<String>, known: Set<String>): Int = cards.count { it !in known }
+    fun fresh(cards: List<String>, known: Set<String>): Int =
+        cards.asSequence().filter { it !in known }.distinct().count()
 
     /**
      * Whether an answer is the *next page*, rather than this page with a few new albums on it.
@@ -240,6 +241,10 @@ object Pager {
      */
     fun isProgress(cards: List<String>, known: Set<String>): Boolean {
         if (cards.isEmpty()) return false
+        // The numerator counts each album once — a page that lists the same album three
+        // times carries one new album, not three. The denominator stays the number of slots
+        // the page actually has, so a repeat cannot lower the bar it has to clear: three
+        // slots holding one album need three new albums, and have one.
         val fresh = fresh(cards, known)
         // Never demand more than the page has: a two-album page two is still page two.
         return fresh >= minOf(maxOf(3, cards.size / 3), cards.size)

@@ -266,7 +266,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         resolver.shutdownNow()
-        pager.adapter = null
+        if (::pager.isInitialized) pager.adapter = null
         player?.release()
         player = null
         MediaCache.endUse()
@@ -1486,7 +1486,12 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         if (!item.url.isBlank() && !item.provisional) {
             val liked = Liked.has(item.url)
             labels.add(if (liked) "Remove from liked" else "Like this file")
-            actions.add { toggleLike(item) }
+            actions.add {
+                toggleLike(item)
+                // The heart in the chrome is the same fact: a mark made from the menu has
+                // to show up there, or the two controls disagree about the same file.
+                refreshLikeButton()
+            }
         }
         labels.add(if (autoAdvance) "Autoplay next clip: on" else "Autoplay next clip: off")
         actions.add { toggleAutoAdvance() }

@@ -84,6 +84,14 @@ jobs:
         shell: bash
         run: python3 tools/audit-main-thread.py
 
+      - name: Audit the sources for the mistakes that have shipped before
+        shell: bash
+        run: python3 tools/audit-code.py --strict
+
+      - name: Check SOURCE.md is current
+        shell: bash
+        run: python3 tools/build-source.py --check
+
       - name: Resolve version
         id: version
         shell: bash

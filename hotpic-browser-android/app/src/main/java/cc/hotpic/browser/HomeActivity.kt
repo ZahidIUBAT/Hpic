@@ -278,6 +278,10 @@ class HomeActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        // A watchdog that fires after the window is gone posts a toast from a destroyed
+        // activity: the flag it clears is read by a grid that no longer exists, and the
+        // toast can land on whatever is in front.
+        disarmPagingWatchdog()
         super.onDestroy()
         try {
             updateDialog?.dismiss()

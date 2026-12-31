@@ -160,10 +160,12 @@ class LoginActivity : Activity() {
 
     override fun onDestroy() {
         flushCookies()
-        try {
-            web.destroy()
-        } catch (error: Throwable) {
-            // Nothing left to do.
+        if (::web.isInitialized) {
+            try {
+                web.destroy()
+            } catch (error: Throwable) {
+                // Nothing left to do.
+            }
         }
         super.onDestroy()
     }
