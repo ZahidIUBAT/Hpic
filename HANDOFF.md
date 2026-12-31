@@ -1,6 +1,6 @@
 # HotPic Browser — the state of the work, written for an outside reviewer
 
-**Version described: 1.38.10 (versionCode 66), tag `v1.38.10`.**
+**Version described: 1.39.0 (versionCode 67), tag `v1.39.0`.**
 **Date written: 2026-12-12.**
 
 This file is not a changelog. It is the honest inventory: what the app is asked to do, what
@@ -92,7 +92,8 @@ Two meta-expectations the user stated about *how*:
 | 1.38.7 | album grey squares until reload; pagination, third report; no clip queue | `ensureResolving`, unconditional grid repaint, album-list adoption + `== paging ==`, autoplay, liked files |
 | 1.38.8 | five requested features, then an audit of them | photo-page swipes moved into the picture, like→download, A–B repeat, folder browser over MediaStore, resume positions |
 | 1.38.9 | pagination, reported broken for the third time | paging discovery moved into one tested `Pager`, the page's own load-more address fetched before any guess, tag-graph growth when a list has no page two, and a report on every path |
-| **1.38.10** | the Diagnostics report from the phone showed a section stopping at the first answer: `/t/hotpic?page=2 -> 49`, zero new, one address tried | a page counts only if it carries albums not already on screen; every candidate and the page's own control are tried; addresses that answer with this page are remembered and skipped; the pager note is read and reported; the report is source-aware |
+| 1.38.10 | the Diagnostics report from the phone showed a section stopping at the first answer: `/t/hotpic?page=2 -> 49`, one address tried | a page counts only if it carries albums not already on screen; every candidate and the page's own control are tried; the pager note is read and reported; the report is source-aware |
+| **1.39.0** | the second report showed `section page: 2` with `pager: none`: the front page had been accepted as page two because the site had published two albums since the cache | `Pager.isProgress` (a third of the answer must be new), engine asked twice when a control exists, the control's own markup in the report, plus the like heart and a pinch-zoomable player |
 
 Release APK sizes: 1.37.0 6,230,963 → 1.38.7 6,250,291 bytes (a 0.3% growth over eight
 releases; the app is not accumulating bloat). 1.38.8 is published with this document; the
@@ -209,6 +210,8 @@ Every claim in section 3 can be checked with `grep` against `SOURCE.md`, which i
 | Paging | an offset-style pager (`?start=20`) is read as page 20: followable, wrongly labelled | `Pager.kt` |
 | Paging | a section that ends is not grown from the tag graph (deliberate: "tagged hotpic" that says it has 49 albums is not a list to pad) | `Repository.kt` (`loadMoreSection`) |
 | Paging | addresses proven to repeat the current page are remembered per app run only | `Repository.kt` (`deadPageUrls`) |
+| Paging | `/t/hotpic` publishes no pager and appends albums from a script; if that control is an infinite scroll rather than a button, the engine's scroll is the only reader | `SiteEngine.kt`, `Repository.kt` |
+| Player | the pinch zooms the surface about its centre, with no pan: a zoomed clip cannot be dragged | `ReaderActivity.kt` (`setVideoZoom`) |
 
 ---
 
@@ -265,6 +268,7 @@ and might be wrong.
 | File | Responsibility |
 |---|---|
 | `HomeActivity`, `FeedFetcher`, `AlbumFetcher`, `Repository`, `Pager` | categories, feeds, pagination, and what a page says about its own next page |
+| `GestureOverlay`, `ZoomImageView` | taps, seeks, volume/brightness swipes, pinch on the video, zoom on a picture |
 | `BrowseActivity` | tag browsing |
 | `SearchActivity`, `assets/hotpic-search.js` | search, form detection, ad guard |
 | `AlbumPagerActivity`, `AlbumCardAdapter`, `MediaGridAdapter` | album screen, pager, grid |

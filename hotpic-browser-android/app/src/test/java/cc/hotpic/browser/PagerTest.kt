@@ -93,6 +93,20 @@ class PagerTest {
     }
 
     @Test
+    fun onlyADifferentPageCountsAsProgress() {
+        val known = (1..49).map { "album$it" }.toSet()
+        // The phone's report: the front page again, plus two albums published since.
+        val frontPageAgain = known.toList() + listOf("new1", "new2")
+        assertTrue(!Pager.isProgress(frontPageAgain, known))
+        // A real second page: nothing on it is on screen.
+        val secondPage = (50..73).map { "album$it" }
+        assertTrue(Pager.isProgress(secondPage, known))
+        // A short list can still page.
+        assertTrue(Pager.isProgress(listOf("x", "y"), setOf("z")))
+        assertTrue(!Pager.isProgress(emptyList(), known))
+    }
+
+    @Test
     fun aTrailingSlashIsTheSamePage() {
         assertTrue(Pager.samePage("https://hotpic.cc/albums/", "https://hotpic.cc/albums"))
         assertTrue(!Pager.samePage("https://hotpic.cc/albums?page=2", "https://hotpic.cc/albums"))

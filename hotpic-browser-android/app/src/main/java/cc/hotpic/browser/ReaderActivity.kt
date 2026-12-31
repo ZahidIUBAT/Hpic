@@ -62,6 +62,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
     private lateinit var timeLabel: TextView
     private lateinit var btnPlay: ImageView
     private lateinit var btnSpeed: TextView
+    private lateinit var btnLike: ImageView
     private lateinit var btnPip: ImageView
     private lateinit var titleView: TextView
     private lateinit var counterView: TextView
@@ -93,6 +94,10 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     /** The clip on screen's repeat badge, when that page is a video. */
     private var loopBadge: TextView? = null
+
+    /** The video surface on screen, and how far it is zoomed (1 = as it landed). */
+    private var videoView: PlayerView? = null
+    private var videoZoom = 1f
 
     /** A–B repeat, in milliseconds from the start of the clip. -1 means "not set". */
     private var loopStart = -1L
@@ -160,6 +165,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         timeLabel = findViewById(R.id.time)
         btnPlay = findViewById(R.id.btnPlay)
         btnSpeed = findViewById(R.id.btnSpeed)
+        btnLike = findViewById(R.id.btnLike)
         btnPip = findViewById(R.id.btnPip)
         titleView = findViewById(R.id.readerTitle)
         counterView = findViewById(R.id.readerCounter)
@@ -187,6 +193,13 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         findViewById<ImageView>(R.id.btnMore).setOnClickListener { showMenu() }
         btnPlay.setOnClickListener { togglePlay() }
         btnSpeed.setOnClickListener { cycleSpeed() }
+        // The heart sits left of the speed, where a player keeps it: one tap marks the
+        // clip on screen, and marking it files it too.
+        btnLike.setOnClickListener {
+            val item = items.getOrNull(index) ?: return@setOnClickListener
+            toggleLike(item)
+            refreshLikeButton()
+        }
         btnPip.setOnClickListener { enterPip() }
         btnPip.visibility = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) View.VISIBLE else View.GONE
 
@@ -554,6 +567,10 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         // The marks belong to the clip they were set on.
         loopStart = -1L
         loopEnd = -1L
+        // So does the zoom, and so does the heart.
+        videoZoom = 1f
+        applyVideoZoom()
+        refreshLikeButton()
         counterView.text = String.format(Locale.US, "%d / %d", position + 1, items.size)
         val item = items.getOrNull(position)
         if (item == null) {
@@ -1266,6 +1283,10 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
 
     private fun enterPip() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        // A zoomed surface would be cropped in the little window, which is a bug rather
+        // than a feature: the zoom is for the full screen.
+        videoZoom = 1f
+        applyVideoZoom()
         pipRequested = true
         try {
             // The return value is the only honest answer when a device refuses: leaving the
@@ -1537,6 +1558,41 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         toast(if (autoAdvance) "Clips play one after another" else "Autoplay off")
     }
 
+    /** The heart shows whether the file on screen is marked. */
+    private fun refreshLikeButton() {
+        val item = items.getOrNull(index)
+        val liked = item != null && Liked.has(item.url)
+        btnLike.setImageResource(if (liked) R.drawable.ic_heart_on else R.drawable.ic_heart)
+        btnLike.contentDescription = if (liked) "Remove from liked" else getString(R.string.like)
+        btnLike.alpha = if (item == null) 0.4f else 1f
+    }
+
+    /**
+     * Zooms the video surface under the fingers.
+     *
+     * [factor] is the whole pinch, so the value is absolute rather than accumulated: a
+     * gesture back to where it started lands back at 1x instead of drifting. Scaling the
+     * PlayerView is what a player calls "zoom"; the decoder keeps decoding at its own
+     * size, so a clip that was shot too wide can be pulled in without a re-encode.
+     */
+    private fun setVideoZoom(factor: Float) {
+        val next = factor.coerceIn(1f, 4f)
+        if (kotlin.math.abs(next - videoZoom) < 0.02f) return
+        videoZoom = next
+        applyVideoZoom()
+        showHud(if (next <= 1.02f) "Zoom off" else String.format(Locale.US, "Zoom %.1fx", next))
+    }
+
+    private fun applyVideoZoom() {
+        val view = videoView ?: return
+        if (view.width > 0) {
+            view.pivotX = view.width / 2f
+            view.pivotY = view.height / 2f
+        }
+        view.scaleX = videoZoom
+        view.scaleY = videoZoom
+    }
+
     /**
      * Marks the start of the section to repeat.
      *
@@ -1791,6 +1847,7 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
             playerView.useController = false
             playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             gestures.listener = this@ReaderActivity
+            gestures.onPinch = { factor -> setVideoZoom(factor) }
             hideIssue()
             issueRetry.setOnClickListener { retryVideo() }
             issueExternal.setOnClickListener { openExternally() }
@@ -1820,6 +1877,9 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
                 playerView.player = null
                 return
             }
+            // The zoom belongs to the surface, so whoever takes the surface gets it again.
+            videoView = playerView
+            applyVideoZoom()
             if (playerView.player !== p) {
                 playerView.player = p
                 reattached = false
@@ -1855,6 +1915,8 @@ class ReaderActivity : Activity(), GestureOverlay.Listener {
         fun release() {
             playerView.player = null
             gestures.listener = null
+            gestures.onPinch = null
+            if (videoView === playerView) videoView = null
             if (loopBadge === loopTag) loopBadge = null
         }
     }
