@@ -1,3 +1,86 @@
+# 1.40.0 — a full pass over the app, with the six defects it found
+
+This release is an audit rather than a feature: every Kotlin file (58 files, ~20,500 lines),
+every layout, the manifest, the two services, the CI workflow, and the four existing source
+gates were read or run, looking for the kinds of mistake that have actually shipped here
+before rather than for style. Six real defects were found and fixed; the rest of the findings
+are recorded with a verdict so the next pass starts where this one ended.
+
+## Found and fixed
+
+| # | Where | What was wrong | Fix |
+|---|---|---|---|
+| 1 | `ReaderActivity` project menu | "Like this file" in the ⋮ menu changed the mark but never repainted the heart in the chrome, so one tap left the two controls disagreeing about the same file | the menu action repaints the heart after the toggle |
+| 2 | `Liked.has` | called on every page settle; scanned up to 500 entries and re-derived each address on the main thread during a swipe | a key index, dropped whenever the list is written |
+| 3 | `HomeActivity.onDestroy` | the paging watchdog was never disarmed, so a callback could fire after the window was gone and toast from a dead activity | `disarmPagingWatchdog()` in `onDestroy` |
+| 4 | `SearchActivity` | the "raise the keyboard" runnable was posted to a view and could run after the activity finished | a Handler field, removed in `onDestroy` |
+| 5 | `BrowserActivity`, `LoginActivity`, `ReaderActivity` | `onDestroy` touched `lateinit` views with no `isInitialized` check: if inflation had failed, the tidy-up threw `UninitializedPropertyAccessException` over the top of the original failure and the crash report lost its cause | each guarded with `::x.isInitialized` |
+| 6 | `Pager.fresh` / `Pager.isProgress` | fresh albums were counted with duplicates: a page listing the same album three times read as three new albums and could pass the progress threshold | distinct on both sides, with a new unit test |
+
+Defect 3 is the one that could have produced a "doesn't work" report with nothing in the
+Diagnostics block to explain it; defect 5 is the reason a crash report sometimes names the
+wrong line.
+
+## Checked, no defect — with the evidence
+
+- **PendingIntents**: all five use `FLAG_IMMUTABLE` (mandatory on 31+; a missing flag is an
+  immediate `IllegalArgumentException` when the notification posts).
+- **Foreground services**: both declare `dataSync` and hold `FOREGROUND_SERVICE_DATA_SYNC`;
+  `DownloadService` calls `startForeground` before any work, `OfflineService` on every
+  `onStartCommand` path that keeps running.
+- **`POST_NOTIFICATIONS`**: declared, and `DownloadFlow` requests it on 33+ together with the
+  storage grants, so a download's progress and result are visible.
+- **MediaStore**: insert as `IS_PENDING`, publish by `update() > 0`, discard on failure and on
+  a content mismatch — a refused publish is reported as failure, not as "saved".
+- **Storage paths**: legacy `Download/HotPic/<album>` on 8/9 with the two permissions, scoped
+  `RELATIVE_PATH` on 10+; ZIP path closes its stream in a `finally` and shuts its pool down.
+- **Receivers**: `AlbumPagerActivity`, `DownloadsActivity` and `HotPicApp` all unregister what
+  they register; the download watcher is registered with `RECEIVER_NOT_EXPORTED`.
+- **WebView lifetime**: `BrowserActivity` and `LoginActivity` destroy theirs, the hidden
+  engine is owned by `Repository` and detached by the activity, `ReaderActivity` releases the
+  player and clears its handler.
+- **Threads**: no `toast`/adapter work inside an executor lambda without a `handler.post`;
+  the only two `Thread.sleep` calls are network pacing on worker threads.
+- **`!!`**: one occurrence, behind `usable(candidate)`. No `println`, no `TODO`/`FIXME`.
+- **Resource references**: every `R.id` used in Kotlin exists in a layout (120 ids); every
+  `?attr/` resolves (the 1.39.2 gate); every layout has a usable width and height.
+- **Shared preferences**: no key is written with one type and read with another.
+- **Thumbnails**: bounds are decoded first and `inSampleSize` is computed from the longest
+  axis, so a 400 × 6000 strip cannot be decoded whole.
+- **Resume**: keyed by path, capped at 400 entries, forgets a position that is within ten
+  seconds of the end.
+- **Pager**: `deadPageUrls` capped at 400, `isProgress` requires a third of an answer to be
+  new, and the engine retries once before saying "no more".
+- **`Trust`**: media hosts must be https and either a HotPic/Kiwi host or an observed host
+  with a media extension; the WebView never navigates off the site.
+
+## Accepted, with the reason
+
+- **90-odd "catch with only a comment"** blocks: each is a cache write, a best-effort cleanup
+  or a diagnostic note. Turning them into crashes would be worse than losing a cached byte;
+  each carries a comment saying which. The tool lists them so a future audit does not have to
+  re-derive that judgement.
+- **`onBackPressed` in `HomeActivity`**: deprecated, but the app sets
+  `enableOnBackInvokedCallback="false"` and targets 34; migrating is a separate change with
+  its own regression surface.
+- **Literal text in the settings layout**: the app ships in one language and its strings live
+  in `strings.xml` everywhere that matters (messages, toasts, dialogs); the settings screen's
+  labels are static and correct. Not changed in a bug-fix release.
+
+## The gates this release adds
+
+- `tools/audit-code.py` — nine rules derived from bugs that shipped here: delayed callbacks in
+  activities without cleanup, overrides that skip `super`, empty catches, unclosed streams,
+  leftover markers, `println`, WebViews without `destroy`, players without `release`, pref
+  editors without `apply`, services without `startForeground`, notifications without the
+  runtime permission, deprecated back handling, literal layout text. Run with `--strict` in
+  CI, so a must-fix rule now fails the build.
+- CI also runs `tools/build-source.py --check`: `SOURCE.md` can no longer describe a version
+  of the code that is not the one being built.
+
+All four gates pass on this tree: `layout check passed (19 layouts)`, `resources ok (58
+sources, 13 components, 19 layouts, 120 ids)`, `no hard violations`, `0 must-fix, 93 to
+weigh`. Unit tests: 22 cases across `PagerTest` (10), `SafeFileTest` (8), `SavedKindTest` (4).
 # 1.39.2 — the heart's background, and the gate that should have stopped it
 
 1.39.1 crashed every time a video was opened:

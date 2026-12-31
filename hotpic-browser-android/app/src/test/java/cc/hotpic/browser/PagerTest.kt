@@ -107,6 +107,15 @@ class PagerTest {
     }
 
     @Test
+    fun aRepeatInsideOneAnswerIsNotARepeatOfTheList() {
+        // Three copies of one album is one new album, not three: the threshold counts
+        // distinct addresses on both sides.
+        val known = setOf("a", "b")
+        assertEquals(1, Pager.fresh(listOf("c", "c", "c"), known))
+        assertTrue(!Pager.isProgress(listOf("c", "c", "c"), known))
+    }
+
+    @Test
     fun aTrailingSlashIsTheSamePage() {
         assertTrue(Pager.samePage("https://hotpic.cc/albums/", "https://hotpic.cc/albums"))
         assertTrue(!Pager.samePage("https://hotpic.cc/albums?page=2", "https://hotpic.cc/albums"))

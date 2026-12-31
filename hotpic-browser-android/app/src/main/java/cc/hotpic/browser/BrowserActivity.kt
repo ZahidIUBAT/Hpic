@@ -322,8 +322,16 @@ class BrowserActivity : Activity() {
     }
 
     override fun onDestroy() {
-        web.stopLoading()
-        web.destroy()
+        // A view that was never found (the screen died before inflation finished) must not
+        // turn a tidy-up into an UninitializedPropertyAccessException on the way out.
+        if (::web.isInitialized) {
+            try {
+                web.stopLoading()
+                web.destroy()
+            } catch (error: Throwable) {
+                CrashGuard.note("browser-destroy-failed")
+            }
+        }
         super.onDestroy()
     }
 

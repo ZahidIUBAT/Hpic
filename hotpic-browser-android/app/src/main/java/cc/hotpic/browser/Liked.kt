@@ -73,6 +73,15 @@ object Liked {
 
     private val lock = Any()
     private var cache: MutableList<LikedItem>? = null
+    /**
+     * The marked addresses, reduced the way the offline index reduces them.
+     *
+     * The reader asks "is this file marked?" every time a page settles — on a swipe that is
+     * gone before the next frame. Scanning up to [MAX] entries and reducing each address on
+     * the main thread was measurable work for a question with 500 possible answers; this
+     * index answers it in one lookup, and is dropped whenever the list is written.
+     */
+    private var keys: MutableSet<String>? = null
 
     private fun file(): File? {
         val base = HotPicApp.instance?.filesDir ?: return null
@@ -100,6 +109,7 @@ object Liked {
     }
 
     private fun store(list: List<LikedItem>) {
+        keys = null
         val array = JSONArray()
         for (item in list) {
             try {
@@ -137,7 +147,16 @@ object Liked {
     fun has(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val wanted = Offline.key(url)
-        return synchronized(lock) { load().any { Offline.key(it.url) == wanted } }
+        return synchronized(lock) { index(load()).contains(wanted) }
+    }
+
+    /** The set of marked addresses; built once per write. */
+    private fun index(list: List<LikedItem>): MutableSet<String> {
+        keys?.let { return it }
+        val built = HashSet<String>(list.size * 2 + 2)
+        for (item in list) built.add(Offline.key(item.url))
+        keys = built
+        return built
     }
 
     /**
