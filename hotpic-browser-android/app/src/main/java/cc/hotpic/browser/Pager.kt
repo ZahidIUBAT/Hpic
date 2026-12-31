@@ -216,6 +216,16 @@ object Pager {
     }
 
     /**
+     * How many of [cards] are not in [known].
+     *
+     * This is the one number that separates "the next page" from "the same page again",
+     * and the distinction is the whole of the paging bug this app kept shipping: a list
+     * that ignores `?page=2` answers with the page already on screen, and an app that calls
+     * any non-empty answer progress stops there and reports "no more albums".
+     */
+    fun fresh(cards: List<String>, known: Set<String>): Int = cards.count { it !in known }
+
+    /**
      * The site asks the load-more control for the next batch; most such endpoints want the
      * page number as a parameter even when their own address has one already.
      */
