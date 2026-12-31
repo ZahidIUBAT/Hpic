@@ -108,8 +108,8 @@ class PagerTest {
 
     @Test
     fun aRepeatInsideOneAnswerIsNotARepeatOfTheList() {
-        // Three copies of one album is one new album, not three: the threshold counts
-        // distinct addresses on both sides.
+        // Three copies of one album is one new album, not three: the numerator counts each
+        // address once, while the bar stays the number of slots the page has.
         val known = setOf("a", "b")
         assertEquals(1, Pager.fresh(listOf("c", "c", "c"), known))
         assertTrue(!Pager.isProgress(listOf("c", "c", "c"), known))

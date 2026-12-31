@@ -241,13 +241,13 @@ object Pager {
      */
     fun isProgress(cards: List<String>, known: Set<String>): Boolean {
         if (cards.isEmpty()) return false
-        // Count each album once on both sides. A page that lists the same album three times
-        // is not three new albums, and a repeat inside one answer must not be able to pass
-        // a threshold that exists to measure how much of the answer is new.
-        val distinct = cards.distinct()
-        val fresh = fresh(distinct, known)
+        // The numerator counts each album once — a page that lists the same album three
+        // times carries one new album, not three. The denominator stays the number of slots
+        // the page actually has, so a repeat cannot lower the bar it has to clear: three
+        // slots holding one album need three new albums, and have one.
+        val fresh = fresh(cards, known)
         // Never demand more than the page has: a two-album page two is still page two.
-        return fresh >= minOf(maxOf(3, distinct.size / 3), distinct.size)
+        return fresh >= minOf(maxOf(3, cards.size / 3), cards.size)
     }
 
     /**

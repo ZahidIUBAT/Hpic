@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | branch | `arena/ef6483d6-hpic` |
-| commit | `4a71452` |
+| commit | `fa711fe` |
 | version | 1.40.0 (build 70) |
 | contents | 162 text files · 29,496 lines · 1239 KB |
 
@@ -12903,13 +12903,13 @@ object Pager {
      */
     fun isProgress(cards: List<String>, known: Set<String>): Boolean {
         if (cards.isEmpty()) return false
-        // Count each album once on both sides. A page that lists the same album three times
-        // is not three new albums, and a repeat inside one answer must not be able to pass
-        // a threshold that exists to measure how much of the answer is new.
-        val distinct = cards.distinct()
-        val fresh = fresh(distinct, known)
+        // The numerator counts each album once — a page that lists the same album three
+        // times carries one new album, not three. The denominator stays the number of slots
+        // the page actually has, so a repeat cannot lower the bar it has to clear: three
+        // slots holding one album need three new albums, and have one.
+        val fresh = fresh(cards, known)
         // Never demand more than the page has: a two-album page two is still page two.
-        return fresh >= minOf(maxOf(3, distinct.size / 3), distinct.size)
+        return fresh >= minOf(maxOf(3, cards.size / 3), cards.size)
     }
 
     /**
@@ -21601,8 +21601,8 @@ class PagerTest {
 
     @Test
     fun aRepeatInsideOneAnswerIsNotARepeatOfTheList() {
-        // Three copies of one album is one new album, not three: the threshold counts
-        // distinct addresses on both sides.
+        // Three copies of one album is one new album, not three: the numerator counts each
+        // address once, while the bar stays the number of slots the page has.
         val known = setOf("a", "b")
         assertEquals(1, Pager.fresh(listOf("c", "c", "c"), known))
         assertTrue(!Pager.isProgress(listOf("c", "c", "c"), known))
