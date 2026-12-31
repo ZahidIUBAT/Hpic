@@ -377,6 +377,18 @@ class SiteEngine(val webView: WebView) {
     fun nextPage(callback: (Page?, String) -> Unit) = nextPage(callback, 0)
 
     /**
+     * What the last [nextPage] found and did, in words: the control's tag, class, text and
+     * any `data-*`/`onclick` it carries, or the link it followed.
+     *
+     * The phone's reports kept saying "pager: none" about a list that clearly has more, so
+     * the one fact still missing is what the live page actually puts at the bottom. This is
+     * that fact, and it now travels into the Diagnostics report instead of staying inside
+     * the WebView.
+     */
+    @Volatile
+    var lastPagerDetail: String = "not asked yet"
+
+    /**
      * The list's next page.
      *
      * A busy engine used to answer "busy" immediately, and the caller reported that as
@@ -403,14 +415,26 @@ class SiteEngine(val webView: WebView) {
             webView.evaluateJavascript(PAGER_SCRIPT) { raw ->
                 val outcome = decodeJson(raw ?: "")
                 when {
-                    outcome == "none" -> callback(null, "none")
-                    outcome == "button" -> handler.postDelayed({
-                        more(2) { page -> callback(page, "button") }
-                    }, 900L)
-                    Trust.isSiteUrl(outcome) -> request(outcome, 0, PRIORITY_HIGH) { page ->
-                        callback(page, "link")
+                    outcome == "none" -> {
+                        lastPagerDetail = "no control in the live page"
+                        callback(null, "none")
                     }
-                    else -> callback(null, "none")
+                    outcome.startsWith("button") -> {
+                        lastPagerDetail = "button " + outcome.substringAfter('|', "unnamed")
+                        handler.postDelayed({
+                            more(2) { page -> callback(page, "button") }
+                        }, 900L)
+                    }
+                    Trust.isSiteUrl(outcome) -> {
+                        lastPagerDetail = "link " + outcome
+                        request(outcome, 0, PRIORITY_HIGH) { page ->
+                            callback(page, "link")
+                        }
+                    }
+                    else -> {
+                        lastPagerDetail = "unreadable answer: " + outcome.take(60)
+                        callback(null, "none")
+                    }
                 }
             }
         } catch (error: Throwable) {
@@ -776,13 +800,28 @@ class SiteEngine(val webView: WebView) {
                   }
                 }
                 if (next && next.href) return next.href;
+                function __hpdescribe(el){
+                  var d = el.tagName.toLowerCase();
+                  if (el.id) d += '#' + el.id;
+                  if (el.className && typeof el.className === 'string' && el.className.trim()) {
+                    d += '.' + el.className.trim().split(/\s+/).join('.');
+                  }
+                  d += ' "' + (el.textContent || '').trim().slice(0, 40) + '"';
+                  for (var i = 0; i < el.attributes.length; i++) {
+                    var a = el.attributes[i];
+                    if (a.name.indexOf('data-') === 0 || a.name === 'onclick' || a.name === 'href') {
+                      d += ' ' + a.name + '=' + String(a.value).slice(0, 90);
+                    }
+                  }
+                  return d;
+                }
                 var buttons = document.querySelectorAll('button, a[role=button], [class*=more], [class*=load]');
                 for (var k = 0; k < buttons.length; k++) {
                   var b = buttons[k];
                   var t = (b.textContent || '').trim().toLowerCase();
                   if (t.indexOf('more') >= 0 || t.indexOf('load') >= 0 || t.indexOf('next') >= 0 ||
                       t.indexOf('show') >= 0) {
-                    try { b.click(); return 'button'; } catch (e) {}
+                    try { b.click(); return 'button|' + __hpdescribe(b); } catch (e) {}
                   }
                 }
                 return 'none';

@@ -750,7 +750,7 @@ object Repository {
                 trace.append('\n')
                 if (page == null || page.cards.isEmpty()) continue
                 answered = page
-                if (page.cards.any { it.url !in known }) {
+                if (Pager.isProgress(page.cards.map { it.url }, known)) {
                     Perf.record("page-http", System.currentTimeMillis() - started)
                     found = page
                     break
@@ -927,7 +927,7 @@ object Repository {
             val fresh = page?.cards?.count { it.url !in known } ?: 0
             trace.append("tag ").append(tag.label.take(28)).append(" -> ")
                 .append(page?.cards?.size ?: 0).append(" (").append(fresh).append(" new)\n")
-            if (page != null && fresh > 0) {
+            if (page != null && fresh > 0 && Pager.isProgress(page.cards.map { it.url }, known)) {
                 if (tagWalkSeen.size > 300) tagWalkSeen.clear()
                 return page
             }
@@ -993,15 +993,33 @@ object Repository {
         }
         CrashGuard.note("page-engine")
         val started = System.currentTimeMillis()
-        val run: () -> Unit = {
+        // Two rounds, not one. The phone's report shows the site's forward control being a
+        // button (`page-button` in the speed list) whose handler appends a batch: a single
+        // click that has not painted yet is not the end of a list, and neither is a click
+        // that appends fewer albums than the grid expects. A second attempt, after the
+        // engine has settled and pushed the page again, is the difference between "no more"
+        // and "not yet".
+        fun finish(ok: Boolean, message: String?, method: String, added: Int) {
+            val detail = engine.lastPagerDetail
+            lastPageReport = lastPageReport.trimEnd('\n') +
+                "\nengine: " + method + " -> " + (if (added >= 0) "$added new" else "nothing") +
+                "\n  control: " + detail.take(220) + "\n"
+            callback(ok, message)
+        }
+
+        fun attempt(round: Int) {
             engine.nextPage { page, method ->
                 val cards = page?.albums.orEmpty()
-                Perf.record("page-" + method, System.currentTimeMillis() - started)
+                Perf.record("page-" + method + (if (round > 1) "-retry" else ""), System.currentTimeMillis() - started)
                 if (cards.isEmpty()) {
                     // "busy"/"error" are transient: reporting them as the end of the list
                     // is what made one busy moment stop the grid from ever growing again.
                     val transient = method == "busy" || method == "error"
-                    callback(false, if (transient) "Couldn't load more right now." else "No more albums.")
+                    if (!transient && round < 2 && method == "button") {
+                        handler.postDelayed({ attempt(round + 1) }, 1200L)
+                        return@nextPage
+                    }
+                    finish(false, if (transient) "Couldn't load more right now." else "No more albums.", method, -1)
                     return@nextPage
                 }
                 val added = merge(cards)
@@ -1021,9 +1039,16 @@ object Repository {
                         if (next != null) handler.post { nextPageUrl = next }
                     }
                 }
-                callback(added > 0, if (added == 0) "No more albums." else null)
+                // Nothing new from a control that exists: the site may simply be slow to
+                // paint the batch its own script asked for. Ask it again before saying no.
+                if (added == 0 && round < 2 && (method == "button" || method == "none")) {
+                    handler.postDelayed({ attempt(round + 1) }, 1200L)
+                    return@nextPage
+                }
+                finish(added > 0, if (added == 0) "No more albums." else null, method, added)
             }
         }
+        val run: () -> Unit = { attempt(1) }
         val current = engine.currentUrl
         if (current != null && samePage(current, listUrl)) {
             run()
@@ -1724,6 +1749,7 @@ object Repository {
                     return
                 }
                 val fresh = Pager.fresh(page.cards.map { it.url }, screen)
+                val progress = Pager.isProgress(page.cards.map { it.url }, screen)
                 trace.append(if (isControl) "more " else "").append(shortAddress(address))
                     .append(" -> ").append(page.cards.size).append(" (").append(fresh).append(" new)\n")
                 if (note == null) note = page.pager
@@ -1732,7 +1758,9 @@ object Repository {
                 // A page that answers with what is already on screen has told us the shape
                 // of this list: no page number will work here. Remember it, so the next
                 // "load more" spends its budget on addresses that might.
-                if (fresh == 0) {
+                if (!progress) {
+                    // Either the same page again, or this page with a couple of new albums:
+                    // both mean no page number will work here.
                     deadPageUrls.add(address)
                     if (deadPageUrls.size > 400) deadPageUrls.clear()
                 } else {

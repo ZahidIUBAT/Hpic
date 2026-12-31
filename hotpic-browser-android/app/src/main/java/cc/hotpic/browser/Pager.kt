@@ -226,6 +226,26 @@ object Pager {
     fun fresh(cards: List<String>, known: Set<String>): Int = cards.count { it !in known }
 
     /**
+     * Whether an answer is the *next page*, rather than this page with a few new albums on it.
+     *
+     * This is the distinction the phone's report finally made unavoidable. `/t/hotpic?page=2`
+     * answered with the 49 albums already on screen plus two the site had published since the
+     * cached copy was written; "any new album" counted that as page two, so the pager moved
+     * to page three, where every address answered the same way, every address was then marked
+     * useless, and the list never grew again.
+     *
+     * A real next page shares almost nothing with the page on screen. A front page that has
+     * merely gained a few albums shares nearly all of it. The threshold is a third of the
+     * answer, with a floor of three so a tiny list can still page.
+     */
+    fun isProgress(cards: List<String>, known: Set<String>): Boolean {
+        if (cards.isEmpty()) return false
+        val fresh = fresh(cards, known)
+        // Never demand more than the page has: a two-album page two is still page two.
+        return fresh >= minOf(maxOf(3, cards.size / 3), cards.size)
+    }
+
+    /**
      * The site asks the load-more control for the next batch; most such endpoints want the
      * page number as a parameter even when their own address has one already.
      */

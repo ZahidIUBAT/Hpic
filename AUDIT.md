@@ -1,3 +1,86 @@
+# 1.39.0 — what the second report proved, plus the heart and the pinch
+
+Two things arrived together: another Diagnostics block from the same list, and two requests
+for the player. The block is the more important of the two, because it showed the paging bug
+precisely — and that it is not the bug I had been fixing.
+
+## The line that settles it
+
+```
+section page: 2, next: none, control: none
+section pager: pager: none | rel=next -> none | pager next -> none | numbered -> none | more -> none
+albums on screen: 51, ignored addresses: 11
+/t/hotpic?page=3 -> skipped, it answered with this page before
+… all five addresses skipped
+```
+
+Three facts in four lines:
+
+1. **The list had 51 albums, not 49.** Two had appeared since the cached section was written.
+2. **`?page=2` "worked" once.** My rule was "a page with any new album is progress", so the
+   front page plus two recently published albums was accepted as page two and the pager
+   advanced to page three.
+3. **Page three skipped everything.** Every address answered with the same page again, was
+   marked useless, and from then on each scroll had nothing left to try.
+
+So the app was not failing to find a page two. It was **mis-taking the first page for page
+two**, because the site keeps publishing albums — and a list that grows by two albums a day
+looks exactly like a pager to any test that only asks "is anything here new?" The static page
+also says `pager: none`: `/t/hotpic` publishes no pager at all. The site's own forward control
+is a *button* whose handler appends a batch — visible in the speed section of the same report
+as `page-button`, 9 s per click.
+
+## Fixed
+
+- **`Pager.isProgress`** replaces "any new album". A real next page shares almost nothing with
+  the page on screen; a front page that gained two albums shares nearly all of it. The answer
+  must be at least a third new (floor of three, never more than the page holds), which rejects
+  the front-page-again case by a wide margin and still pages a two-album list.
+- **The home feed, the section and the tag walk all use that rule now**, so no list can be
+  advanced by the site publishing a couple of albums.
+- **The engine is asked twice.** A button whose handler appends is clicked, the page settles,
+  and if nothing new arrived the pager asks again before saying "no more". Two rounds, and
+  only when a control was actually found.
+- **The control is described in the report**, via `SiteEngine.lastPagerDetail`: tag, id,
+  classes, text, and any `data-*`/`onclick`/`href` it carries. `pager: none` in the static
+  HTML plus `engine: button -> …` with the control's own markup is the fact that identifies
+  what this site does at the bottom of a list — and it now appears in Diagnostics without
+  anyone having to run the pager probe.
+
+## What is still honest to say
+
+`/t/hotpic` publishes no pager, and its albums are appended by a script when something is
+clicked. If that control turns out to be an infinite scroll with no button (the engine's
+`none`), then the only reader left is scrolling the live page — which `pagerReport` and the
+new detail line will now state as a fact rather than a guess. The next report will contain
+the control's markup, which is the missing half of this problem.
+
+## The two player requests
+
+- **Like, as a heart, immediately left of the speed.** A filled heart when the file on screen
+  is liked, an outline when it is not; one tap marks it, and marking it also files it into
+  `Download/HotPic/Liked/` — the auto-download from 1.38.8, now reachable from the chrome
+  instead of only from the menu. The heart follows the page when you swipe.
+- **A zoomable player.** Pinch on the video and the surface scales (1x–4x, clamped, with a
+  HUD that says the factor). It is the PlayerView being scaled, not a re-decode, so it works
+  on every clip the decoder already plays. One finger changing brightness or volume while
+  zoomed still works; a pinch never turns into a volume jump when one finger lifts; leaving
+  for picture-in-picture resets the zoom, because a cropped little window is a bug.
+
+## Every feature asked for so far, and where it lives
+
+| Asked in | Feature | Entry point now |
+|---|---|---|
+| 1.38.7 | liked clips play one after another | reader menu, "Autoplay next clip" |
+| 1.38.7 | liked files list | home menu, "Liked files" |
+| 1.38.8 | swipe for brightness/volume | drag over a clip or a picture |
+| 1.38.8 | liked → auto-download | reader menu *and* the new heart |
+| 1.38.8 | repeat / A–B over a section | reader menu, markers A/B, badge on the clip |
+| 1.38.8 | Downloads as a folder browser | home, download icon |
+| 1.38.8 | resume where you stopped | automatic, "Resuming at 1:23", clearable in Settings |
+| 1.38.9–10 | pagination | Diagnostics `== paging ==`, every attempt |
+| **1.39.0** | **like heart left of speed** | video chrome |
+| **1.39.0** | **zoomable player** | pinch on the video |
 # 1.38.10 — the report from the phone, and the line in it that was the bug
 
 1.38.9 shipped the pager with a Diagnostics block that names every address it tried. The

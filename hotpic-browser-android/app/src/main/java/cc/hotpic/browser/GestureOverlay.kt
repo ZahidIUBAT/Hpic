@@ -31,6 +31,19 @@ class GestureOverlay @JvmOverloads constructor(
 
     var listener: Listener? = null
 
+    /**
+     * A pinch, reported as the cumulative factor of that one gesture (1 = unchanged).
+     *
+     * The video surface is zoomed with it: a clip that was shot with the interesting part
+     * in a corner can be pulled closer without leaving the player. Reported gesture-wide
+     * rather than as increments, so the viewer can clamp it to its own limits and the
+     * picture cannot drift.
+     */
+    var onPinch: ((Float) -> Unit)? = null
+
+    private var pinchSpan = 0f
+    private var pinchTotal = 1f
+
     private val slop: Float = 18f * resources.displayMetrics.density
     private val detector = GestureDetector(
         context,
@@ -75,9 +88,31 @@ class GestureOverlay @JvmOverloads constructor(
                 seekTotal = 0
                 volumeTotal = 0f
                 brightnessTotal = 0f
+                pinchSpan = 0f
+                pinchTotal = 1f
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount >= 2 && onPinch != null) {
+                    mode = MODE_PINCH
+                    pinchSpan = span(event)
+                    pinchTotal = 1f
+                }
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (mode == MODE_PINCH) {
+                    if (event.pointerCount >= 2) {
+                        val current = span(event)
+                        if (pinchSpan > 1f && current > 1f) {
+                            pinchTotal *= current / pinchSpan
+                            onPinch?.invoke(pinchTotal)
+                        }
+                        pinchSpan = current
+                    }
+                    return true
+                }
+                if (mode == MODE_IGNORE) return true
                 if (mode == MODE_NONE) {
                     val dx = event.x - downX
                     val dy = event.y - downY
@@ -117,6 +152,12 @@ class GestureOverlay @JvmOverloads constructor(
                 }
             }
 
+            MotionEvent.ACTION_POINTER_UP -> {
+                // One finger left on the glass after a pinch is not a new drag: it would
+                // jump volume from wherever the pinch left the thumb.
+                if (mode == MODE_PINCH) mode = MODE_IGNORE
+            }
+
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 when (mode) {
                     MODE_SEEK -> listener?.onSeek(seekTotal, true)
@@ -129,11 +170,18 @@ class GestureOverlay @JvmOverloads constructor(
         return true
     }
 
+    private fun span(event: MotionEvent): Float {
+        if (event.pointerCount < 2) return 0f
+        return hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1))
+    }
+
     companion object {
         private const val MODE_NONE = 0
         private const val MODE_SEEK = 1
         private const val MODE_VOLUME = 2
         private const val MODE_BRIGHTNESS = 3
+        private const val MODE_PINCH = 4
+        private const val MODE_IGNORE = 5
         private const val SEEK_WINDOW_MS = 90000f
     }
 }
