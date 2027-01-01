@@ -110,6 +110,34 @@ object Repository {
     /** What the list on screen is, for screens that need to know how it pages. */
     val source: Source get() = feedSource
 
+    /**
+     * Which page of *this* list is on screen.
+     *
+     * The home feed and a section keep their own counters — installing a section starts at
+     * one, while the home list keeps counting — so the footer asks per list instead of
+     * reading one shared number and lying about whichever list it is not.
+     */
+    fun pageOf(sectionUrl: String?): Int =
+        if (sectionUrl != null && feedSource == Source.SECTION) {
+            sectionPages[sectionUrl] ?: 1
+        } else {
+            pageNumber
+        }
+
+    /**
+     * Bumped whenever the nav row would draw differently.
+     *
+     * The home screen rebuilds the chip row from this instead of re-inflating a dozen
+     * TextViews per load: a refresh that changed nothing in the row still reset its scroll
+     * position, which is the row jumping back to its first chip for no reason.
+     */
+    @Volatile
+    private var navGeneration = 0
+    val navVersion: Int get() = navGeneration
+    private fun navChanged() {
+        navGeneration += 1
+    }
+
     /** The search address that answered, and where it continues. */
     private var searchBase: String? = null
     private var searchNext: String? = null
@@ -120,6 +148,11 @@ object Repository {
     private val sectionPages = HashMap<String, Int>()
     private var feedLoading = false
     private var pagingSince = 0L
+
+    /** The deferred, low-priority warm-up for the list on screen. See [schedulePrefetch]. */
+    private var prefetchToken = 0
+    private var prefetchSoon: Runnable = Runnable { }
+    private const val PREFETCH_DELAY_MS = 250L
 
     /**
      * Takes the "a page is loading" lock, and breaks it when it has been held too long.
@@ -162,11 +195,26 @@ object Repository {
      */
     private val deadPageUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    /** Section pages already read, so tapping between categories is instant. */
-    private val sections = object : LinkedHashMap<String, Section>(12, 0.75f, true) {
+    /**
+     * Section pages already read, so tapping between categories is instant.
+     *
+     * Twenty-four, not twelve: with twelve, the chips a thumb can reach from either end of
+     * the nav row evicted each other, and the "cache" missed on exactly the back-and-forth
+     * a user does while comparing two categories.
+     */
+    private val sections = object : LinkedHashMap<String, Section>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Section>?): Boolean =
-            size > 12
+            size > 24
     }
+
+    /**
+     * The cards this app already holds for a section, without reading the disk.
+     *
+     * The screen paints from this before asking for anything, so a tab that has been
+     * visited once switches in the same frame as the tap.
+     */
+    fun cachedSection(url: String): List<AlbumCard>? =
+        sections[url]?.cards?.takeIf { it.isNotEmpty() }
 
     /** Sections that answered nothing; their chip is hidden instead of failing again. */
     private val deadSections = HashMap<String, Long>()
@@ -197,6 +245,7 @@ object Repository {
         }
         if (!changed) return
         tagsSeen = known.values.take(60)
+        navChanged()
         val snapshot = tagsSeen
         resolver.execute { FeedStore.saveTags(snapshot) }
     }
@@ -697,17 +746,18 @@ object Repository {
         }
         val trace = StringBuilder("more from ${feedUrl.substringAfter("hotpic.cc")}\n")
         trace.append(pagerNote.replace("\n", "\n  ")).append('\n')
-        val warmed = pendingPages.removeFirstOrNull()
-        if (warmed != null && !feedLoading) {
-            if (!beginPaging()) {
-                callback(false, null)
-                return
-            }
-            applyFeedPage(warmed, callback)
-            return
-        }
+        // The lock is taken before the warmed page is taken off the queue.
+        //
+        // The order was the other way round: the page was popped, then the call was refused
+        // because another request held the lock, and the warmed page — a full network round
+        // trip already paid for — was gone. The next "load more" then started from nothing.
         if (!beginPaging()) {
             callback(false, null)
+            return
+        }
+        val warmed = pendingPages.removeFirstOrNull()
+        if (warmed != null) {
+            applyFeedPage(warmed, callback)
             return
         }
         val candidates = LinkedHashSet<String>()
@@ -959,7 +1009,13 @@ object Repository {
     /** Merges one already-fetched list page into the feed and caches it. */
     private fun applyFeedPage(page: FeedFetcher.Page, callback: (Boolean, String?) -> Unit) {
         feedLoading = false
-        pageNumber += 1
+        // The number in the address, when there is one.
+        //
+        // This used to be a blind `pageNumber += 1`, so a warmed page three applied while
+        // the counter still said one left the pager asking for "page two" — four times in
+        // a row — while the grid already held three pages. The counter is the app's memory
+        // of where it is in the list, and the address is the only authority for it.
+        pageNumber = Pager.advance(pageNumber, page.url)
         nextPageUrl = page.next
         feedMore = page.more
         pagerNote = page.pager
@@ -1129,20 +1185,31 @@ object Repository {
     ) {
         // Warmed pages belong to the list they were fetched for.
         pendingPages.clear()
+        // A list that has just been installed is on its first page.
+        pageNumber = 1
         feedSource = source
         feedIsView = source == Source.VIEW || !persist
         feed.clear()
         merge(cards)
-        prefetchCovers()
-        prefetchAlbums()
+        // Prefetching starts after the first paint, not before it.
+        //
+        // Forty covers and eight album pages queued at install time is a burst the phone
+        // pays for while the user is looking at the list that just appeared — and until
+        // 1.41 the covers shared their thread pool with the grid, so the burst was visible
+        // as tiles that stayed grey. A quarter of a second is enough for the visible
+        // bindings to have asked for what they need; the smaller numbers are enough to
+        // make the first scroll cheap.
+        schedulePrefetch()
         if (searchTemplate == null) resolver.execute { rememberSearchTemplate() }
         if (title.isNotBlank()) feedTitle = title
         if (!persist) {
             nav = links
+            navChanged()
             return
         }
         feedUrl = if (url.isNotBlank()) url else Trust.HOME_URL
         nav = links
+        navChanged()
         if (tags.isNotEmpty()) tagsSeen = tags
         if (cards.isNotEmpty()) {
             val savedTitle = feedTitle
@@ -1163,6 +1230,28 @@ object Repository {
     fun showCards(cards: List<AlbumCard>, title: String) {
         if (cards.isEmpty()) return
         install(cards, title, "", nav, persist = false, source = Source.VIEW)
+    }
+
+    /**
+     * Queues the work nobody is waiting for, after the frame that shows the list.
+     *
+     * Every install replaces the list, so every install cancels the previous schedule: a
+     * burst for a list the user has already left is exactly the traffic that made switching
+     * feel slow.
+     */
+    private fun schedulePrefetch() {
+        if (!Settings.preload) return
+        prefetchToken += 1
+        val token = prefetchToken
+        handler.removeCallbacks(prefetchSoon)
+        prefetchSoon = Runnable {
+            // A newer list has been installed: this burst belongs to a list nobody is
+            // looking at any more.
+            if (token != prefetchToken) return@Runnable
+            prefetchCovers(limit = 12)
+            prefetchAlbums(limit = 4)
+        }
+        handler.postDelayed(prefetchSoon, PREFETCH_DELAY_MS)
     }
 
     /** Fetches the first few albums in the background: opening them then costs nothing. */
@@ -1665,26 +1754,38 @@ object Repository {
             if (System.currentTimeMillis() - cached.at > SECTION_TTL_MS) refreshSection(url)
             return
         }
-        val stored = try {
-            FeedStore.readPage(url)
-        } catch (error: Throwable) {
-            null
+        // The stored copy is read on the disk thread, not the caller's.
+        //
+        // This was `FeedStore.readPage(url)` inline: a file read, a JSON parse and a list
+        // build for every section not yet in memory, on the main thread, between the tap
+        // and the first frame. It is the other half of "switching tabs is laggy" — the
+        // layout was fine, the thread was busy.
+        val startedAt = System.currentTimeMillis()
+        disk.execute {
+            val stored = try {
+                FeedStore.readPage(url)
+            } catch (error: Throwable) {
+                null
+            }
+            handler.post {
+                if (stored != null && stored.cards.isNotEmpty()) {
+                    sections[url] = Section(stored.title, stored.cards, stored.nav, stored.at)
+                    install(stored.cards, stored.title, url, stored.nav, stored.tags,
+                        source = Source.SECTION)
+                    Perf.record("section-disk", System.currentTimeMillis() - startedAt)
+                    callback(true, null, url)
+                    // Older than half an hour: show it now, replace it quietly.
+                    if (System.currentTimeMillis() - stored.at > FeedStore.FRESH_MS) refreshSection(url)
+                    return@post
+                }
+                val engine = engine ?: run {
+                    callback(false, "Engine not ready", null)
+                    return@post
+                }
+                CrashGuard.note("section-open")
+                trySection(engine, url, sectionAlternates(url), 0, callback)
+            }
         }
-        if (stored != null && stored.cards.isNotEmpty()) {
-            sections[url] = Section(stored.title, stored.cards, stored.nav, stored.at)
-            install(stored.cards, stored.title, url, stored.nav, stored.tags, source = Source.SECTION)
-            Perf.record("section-disk", 0L)
-            callback(true, null, url)
-            // Older than half an hour: show it now, replace it quietly.
-            if (System.currentTimeMillis() - stored.at > FeedStore.FRESH_MS) refreshSection(url)
-            return
-        }
-        val engine = engine ?: run {
-            callback(false, "Engine not ready", null)
-            return
-        }
-        CrashGuard.note("section-open")
-        trySection(engine, url, sectionAlternates(url), 0, callback)
     }
 
     /**
@@ -1891,7 +1992,10 @@ object Repository {
         if (index >= candidates.size) {
             val failures = (sectionFailures[original] ?: 0) + 1
             sectionFailures[original] = failures
-            if (failures >= 2) deadSections[original] = System.currentTimeMillis() + DEAD_FOR_MS
+            if (failures >= 2) {
+                deadSections[original] = System.currentTimeMillis() + DEAD_FOR_MS
+                navChanged()
+            }
             callback(false, "Nothing at that section.", null)
             return
         }
@@ -1907,7 +2011,7 @@ object Repository {
                 if (fast != null && fast.cards.size >= 2) {
                     val title = fast.title.ifBlank { url.substringAfterLast('/') }
                     install(fast.cards, title, url, fast.nav, fast.tags, source = Source.SECTION)
-                    remember(original, url, fast.cards, fast.nav, fast.next)
+                    remember(original, url, fast.cards, fast.nav, fast.next, fast.more, fast.pager)
                     Perf.record("section-http", System.currentTimeMillis() - startedAt)
                     callback(true, null, url)
                 } else {
@@ -1933,10 +2037,12 @@ object Repository {
         working: String,
         cards: List<AlbumCard>,
         nav: Map<String, String>,
-        next: String? = null
+        next: String? = null,
+        more: String? = null,
+        pager: String = ""
     ) {
         val title = feedTitle
-        val section = Section(title, cards.toList(), nav, System.currentTimeMillis(), next)
+        val section = Section(title, cards.toList(), nav, System.currentTimeMillis(), next, more, pager)
         sections[working] = section
         if (original != working) sections[original] = section
         sectionFailures.remove(original)

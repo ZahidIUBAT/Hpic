@@ -51,6 +51,17 @@ object Pager {
     private val PAGE_ATTRIBUTES = listOf("data-page", "data-paged", "data-page-number", "data-pagenum")
     private val MORE_ATTRIBUTES = listOf("data-url", "data-href", "data-next", "data-endpoint", "data-action-url")
 
+    /**
+     * Where the list is after a page arrived.
+     *
+     * The address wins when it carries a number, because it is the only statement about
+     * where the page sits in the list; otherwise the next number is the previous one plus
+     * one. The app used to add one unconditionally, which drifted the moment a prefetched
+     * page was applied out of order and made the pager ask for a page it already had.
+     */
+    fun advance(previous: Int, answeredUrl: String?): Int =
+        pageNumber(answeredUrl) ?: (previous + 1)
+
     /** The page number an address carries: `?page=2`, `/page/2`, `?paged=2`, `?p=2`. */
     fun pageNumber(url: String?): Int? {
         if (url.isNullOrBlank()) return null

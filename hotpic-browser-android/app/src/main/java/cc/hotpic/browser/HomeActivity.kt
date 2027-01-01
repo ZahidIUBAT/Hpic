@@ -34,6 +34,30 @@ class HomeActivity : FragmentActivity() {
     private lateinit var blockChip: TextView
     private lateinit var navRow: LinearLayout
     private lateinit var navScroll: View
+    private lateinit var pagingStatus: TextView
+
+    /** The nav generation last drawn, so a redraw only happens when it would differ. */
+    private var navVersion = -1
+    /** Whether the row was last drawn with the bookmarks-only chips on it. */
+    private var bookmarksDrawn: Boolean? = null
+
+    /** True while a section switch is waiting for its answer; the dim runs only then. */
+    private var sectionLoading = false
+
+    /**
+     * The dim that used to be unconditional.
+     *
+     * Fading the grid to 45% the instant a chip is tapped cost 120 ms of fade in and 160 ms
+     * out on *every* switch — including the ones answered from memory in the same frame.
+     * That is the "switching tabs is laggy" the user reported: nothing was slow except the
+     * animation. It now runs only if the answer has not arrived in [DIM_DELAY_MS].
+     */
+    private val dimSection = Runnable {
+        if (sectionLoading && adapter.itemCount > 0 && ::feedView.isInitialized) {
+            feedView.animate().cancel()
+            feedView.animate().alpha(0.6f).setDuration(110L).start()
+        }
+    }
 
     private var loadingMore = false
     private var loadingFeed = false
@@ -46,6 +70,9 @@ class HomeActivity : FragmentActivity() {
     /** True once the current grid has no further pages; reset whenever it changes. */
     private var listEnded = false
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** How long a switch may take before the grid is dimmed to say so. */
+    private val DIM_DELAY_MS = 90L
 
     /**
      * Clears a "loading" flag that never came back.
@@ -121,6 +148,7 @@ class HomeActivity : FragmentActivity() {
         navRow = findViewById(R.id.navRow)
         navScroll = findViewById(R.id.navScroll)
         feedTitleView = findViewById(R.id.feedTitle)
+        pagingStatus = findViewById(R.id.pagingStatus)
 
         adapter = AlbumCardAdapter(referer = { Repository.feedUrl }) { index -> openAlbum(index) }
         feedView.layoutManager = GridLayoutManager(this, 2)
@@ -282,6 +310,10 @@ class HomeActivity : FragmentActivity() {
         // activity: the flag it clears is read by a grid that no longer exists, and the
         // toast can land on whatever is in front.
         disarmPagingWatchdog()
+        // A delayed dim that fires after the window is gone fades a grid that belongs to
+        // nothing, and (worse) leaves the flag set for the next instance.
+        handler.removeCallbacks(dimSection)
+        sectionLoading = false
         super.onDestroy()
         try {
             updateDialog?.dismiss()
@@ -298,6 +330,7 @@ class HomeActivity : FragmentActivity() {
     private fun loadFeed(refresh: Boolean) {
         if (loadingFeed) return
         loadingFeed = true
+        if (refresh) pagingNote("")
         armPagingWatchdog()
         if (refresh) {
             if (adapter.itemCount == 0) showStatus(getString(R.string.loading_feed), retry = false)
@@ -319,6 +352,7 @@ class HomeActivity : FragmentActivity() {
                 hideStatus()
                 buildNav()
                 updateBlockChip()
+                pagingNoteForPage()
             } else if (Repository.feed.isEmpty()) {
                 showStatus(message ?: "Couldn't load albums.", retry = true)
             } else if (message != null) {
@@ -331,20 +365,28 @@ class HomeActivity : FragmentActivity() {
         if (loadingMore || loadingFeed || listEnded) return
         loadingMore = true
         armPagingWatchdog()
+        if (!showingBookmarks) {
+            pagingNote(getString(R.string.paging_loading_more, Repository.pageOf(activeSection)))
+        }
         val done: (Boolean, String?) -> Unit = { ok, message ->
             disarmPagingWatchdog()
             loadingMore = false
             if (ok) {
                 adapter.submit(Repository.feed)
+                pagingNoteForPage()
                 maybeLoadMore()
             } else if (message != null && message.startsWith("No more")) {
-                // Once a list has nothing more, stop asking on every scroll.
+                // Once a list has nothing more, stop asking on every scroll. The footer
+                // says so once and stays: the toast repeated on every attempt and was the
+                // thing users read as "pagination is broken".
                 listEnded = true
-                toast(message)
+                CrashGuard.note("list-ended")
+                if (!showingBookmarks) pagingNote(getString(R.string.paging_end, Repository.feed.size))
             } else if (message != null) {
                 // A page that failed for a reason other than the end of the list keeps
                 // the list open: the next scroll tries again.
                 toast(message)
+                pagingNoteForPage()
             }
         }
         // The grid on screen decides what "more" means: a section pages itself, the
@@ -381,6 +423,15 @@ class HomeActivity : FragmentActivity() {
             val lower = key.lowercase()
             lower != "home" && lower != "hotpic"
         }
+        // Rebuilt only when the row would look different. A refresh that changed nothing
+        // still removed and re-added every chip, which reset the row's scroll position and
+        // cost a layout pass per load — small, but it happens on every tab tap.
+        if (navVersion == Repository.navVersion && bookmarksDrawn == showingBookmarks) {
+            updateFeedTitle()
+            return
+        }
+        navVersion = Repository.navVersion
+        bookmarksDrawn = showingBookmarks
         navRow.removeAllViews()
         navScroll.visibility = View.VISIBLE
         val browseChip = TextView(this)
@@ -809,17 +860,35 @@ class HomeActivity : FragmentActivity() {
 
     private fun openNav(label: String, url: String) {
         showingBookmarks = false
-        // The old grid stays where it is, dimmed, while the new one is read. Blanking it
-        // first was the flash everyone sees when switching tabs.
-        if (adapter.itemCount > 0) {
-            feedView.animate().cancel()
-            feedView.animate().alpha(0.45f).setDuration(120L).start()
+        // Measured so the next report says whether the tap was slow, instead of leaving it
+        // to a feeling: the number is printed under "== speed ==" in Diagnostics.
+        val tappedAt = System.currentTimeMillis()
+        // A section this app has already read is painted before anything is asked for:
+        // the tap changes the grid in the same frame. `loadSection` still runs, because
+        // the copy may be old, but it now has nothing left to make the user wait for.
+        val known = Repository.cachedSection(url)
+        if (known != null) {
+            adapter.submit(known)
+            listEnded = false
+            activeSection = url
+            hideStatus()
+            feedView.scrollToPosition(0)
+            Perf.record("tab-switch", System.currentTimeMillis() - tappedAt)
+        } else if (adapter.itemCount > 0) {
+            // The old grid stays where it is while the new one is read — but only once the
+            // wait is long enough to be worth showing. See [dimSection].
+            sectionLoading = true
+            handler.removeCallbacks(dimSection)
+            handler.postDelayed(dimSection, DIM_DELAY_MS)
         } else {
             showStatus("Loading $label…", retry = false)
         }
+        pagingNote(if (known != null) "" else "Loading $label…")
         Repository.loadSection(url) { ok, message, used ->
+            sectionLoading = false
+            handler.removeCallbacks(dimSection)
             feedView.animate().cancel()
-            feedView.animate().alpha(1f).setDuration(160L).start()
+            feedView.alpha = 1f
             adapter.submit(Repository.feed)
             listEnded = false
             if (ok) {
@@ -827,7 +896,12 @@ class HomeActivity : FragmentActivity() {
                 hideStatus()
                 updateBlockChip()
                 buildNav()
-                feedView.scrollToPosition(0)
+                if (known == null) feedView.scrollToPosition(0)
+                if (known == null) {
+                    Perf.record("tab-switch", System.currentTimeMillis() - tappedAt)
+                }
+                Perf.record("tab-switch-net", System.currentTimeMillis() - tappedAt)
+                pagingNoteForPage()
                 maybeLoadMore()
             } else {
                 buildNav()
@@ -835,8 +909,46 @@ class HomeActivity : FragmentActivity() {
                     message ?: "Nothing there.",
                     retry = true
                 )
+                pagingNote("")
             }
         }
+    }
+
+    /**
+     * The one-line footer under the grid: which page of the list is on screen, and whether
+     * the app is still reading.
+     *
+     * Pagination has been reported as broken four times, and every report had the same
+     * problem underneath it: the grid grew, or did not, with nothing on screen saying which
+     * page it believed it was on. A visible line is not a fix for a site that ignores
+     * `?page=2`, but it makes the difference between "nothing happened" and "page three was
+     * empty" readable from the phone.
+     */
+    private fun pagingNote(text: String) {
+        if (!::pagingStatus.isInitialized) return
+        pagingStatus.text = text
+        pagingStatus.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    /** The footer for a list that has just loaded a page. */
+    private fun pagingNoteForPage() {
+        if (showingBookmarks) {
+            pagingNote("")
+            return
+        }
+        if (Repository.source != Repository.Source.HOME &&
+            Repository.source != Repository.Source.SECTION
+        ) {
+            pagingNote("")
+            return
+        }
+        pagingNote(
+            getString(
+                R.string.paging_page,
+                Repository.pageOf(activeSection),
+                Repository.feed.size
+            )
+        )
     }
 
     private fun openAlbum(index: Int) {

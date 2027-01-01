@@ -54,6 +54,11 @@
     <string name="browser_title">Site</string>
     <string name="open_app">Open in app</string>
     <string name="count_items">%1$d files</string>
+
+    <!-- The paging footer under the album grid: which page is on screen. -->
+    <string name="paging_page">Page %1$d · %2$d albums</string>
+    <string name="paging_loading_more">Page %1$d · reading the next page…</string>
+    <string name="paging_end">End of list · %1$d albums</string>
     <string name="resolving_files">%1$d / %2$d files</string>
     <string name="album_failed">Could not read this album yet. Tap here to see what the app received, or swipe away and back to retry.</string>
     <string name="album_probe">Album probe</string>

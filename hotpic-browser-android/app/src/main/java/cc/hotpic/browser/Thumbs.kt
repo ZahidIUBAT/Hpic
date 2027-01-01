@@ -85,6 +85,17 @@ object Thumbs {
     private val decoder = Executors.newFixedThreadPool(
         Runtime.getRuntime().availableProcessors().coerceIn(3, 8)
     )
+
+    /**
+     * Prefetching gets one thread of its own.
+     *
+     * It used to share [decoder] with the visible grid, and the repository prefetches forty
+     * covers on every list it installs. On a four-core phone that queued every visible
+     * cover behind forty network round trips — which is what "switching tabs is laggy"
+     * measured: the tab had switched, and the tiles were still grey seconds later. One
+     * thread for the work nobody is looking at leaves the pool for the work on screen.
+     */
+    private val prefetcher = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
     /**
@@ -122,6 +133,9 @@ object Thumbs {
     private val prefetching = Collections.synchronizedSet(HashSet<String>())
     private const val MAX_ATTEMPTS = 2
 
+    /** Prefetch jobs queued or running, so a burst cannot grow without bound. */
+    private val prefetchQueued = java.util.concurrent.atomic.AtomicInteger()
+
     fun load(
         view: ImageView,
         primary: String?,
@@ -154,7 +168,10 @@ object Thumbs {
         if (onBitmap == null && view.tag == key) return
 
         cache.get(key)?.let { cached ->
-            show(view, cached)
+            // Came from memory: no ramp, because there is nothing to hide. The fade exists
+            // to cover a decode; running it on a cache hit made every tab switch look like
+            // it was loading something it already had.
+            show(view, cached, fade = false)
             onBitmap?.invoke(cached)
             return
         }
@@ -217,8 +234,13 @@ object Thumbs {
      * placeholder straight to a full image. A short alpha ramp hides that jump; it is
      * cancelled the moment the view is rebound, so fast scrolling never shows stale art.
      */
-    private fun show(view: ImageView, bitmap: Bitmap) {
+    private fun show(view: ImageView, bitmap: Bitmap, fade: Boolean = true) {
         view.animate().cancel()
+        if (!fade) {
+            view.alpha = 1f
+            view.setImageBitmap(bitmap)
+            return
+        }
         view.alpha = 0.55f
         view.setImageBitmap(bitmap)
         view.animate().alpha(1f).setDuration(130L).start()
@@ -240,7 +262,14 @@ object Thumbs {
         // The album screen calls this again on every merge; without this set the same
         // picture was queued once per merge, so the pool spent its time re-fetching.
         if (!prefetching.add(key)) return
-        decoder.execute {
+        // A burst larger than this is not a prefetch, it is a queue of work nobody asked
+        // for: drop it rather than let it grow behind the user's own scrolling.
+        if (prefetchQueued.get() > 48) {
+            prefetching.remove(key)
+            return
+        }
+        prefetchQueued.incrementAndGet()
+        prefetcher.execute {
             try {
                 for (candidate in variants(url)) {
                     val bitmap = fetch(candidate, referer, 0) ?: continue
@@ -248,6 +277,7 @@ object Thumbs {
                     return@execute
                 }
             } finally {
+                prefetchQueued.decrementAndGet()
                 prefetching.remove(key)
             }
         }
