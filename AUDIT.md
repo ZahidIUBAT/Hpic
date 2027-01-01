@@ -1,3 +1,67 @@
+# 1.41.0 — switching tabs, and the page counter that drifted
+
+The report was two sentences: switching contents feels laggy, and pagination. Neither came
+with a Diagnostics paste, so this release starts from the code and from the timings the app
+already records. Five causes were found on the switching path and four on the paging path.
+All nine are in this release; what cannot be claimed is that they were *the* cause on the
+phone — see "What this cannot prove" at the end.
+
+## Switching: what was actually slow
+
+| # | Where | What was wrong | Fix |
+|---|---|---|---|
+| 1 | `HomeActivity.openNav` | the grid was dimmed to 45% **immediately** on every chip tap, then faded back over 160 ms — 280 ms of animation on *every* switch, including the ones the memory cache answered in the same frame | the grid is dimmed only if the answer takes longer than 90 ms (`dimSection`), and a cached section is painted before the tap animation would even start |
+| 2 | `Repository.loadSection` | `FeedStore.readPage(url)` — a file read, a JSON parse and a list build — ran **on the main thread** for every section not yet in memory, between the tap and the first frame | moved to the disk executor, with the answer posted back |
+| 3 | `Thumbs.prefetch` | prefetching shared the decoder pool with the visible grid, and `Repository.install` prefetched **40 covers** on every list it installed, so ~10 visible covers queued behind 40 network round trips on a 4-core phone | prefetch has its own single thread and a 48-job cap (`prefetcher`, `prefetchQueued`); the visible grid keeps the whole pool |
+| 4 | `Repository.install` | the 40-cover + 8-album burst was queued **during** install, before the new grid had drawn a single tile | `schedulePrefetch()` runs it 250 ms later, for 12 covers and 4 albums, and is cancelled by the next install (`prefetchToken`) |
+| 5 | `Thumbs.show` | a cache hit ran the same 130 ms alpha ramp as a decode, so art the app already held still looked like it was loading | cache hits are drawn without the ramp |
+| 6 | `HomeActivity.buildNav` | every load removed and re-added every chip — a dozen `TextView`s and a layout pass per tab tap, and the row's scroll position was reset | rebuilt only when the nav generation, the tag list or the bookmarks view changed (`Repository.navVersion`) |
+| 7 | `Repository.sections` | the section cache held 12 entries, so the chips at either end of the nav row evicted each other — exactly the back-and-forth a thumb does | 24 entries, plus `cachedSection()` so the screen can paint it synchronously |
+
+While there, the switch is now **measured**: `Perf.record("tab-switch")` (tap → first paint)
+and `tab-switch-net` (tap → answer installed) are printed under `== speed ==` in Diagnostics.
+The next report can say whether a tap cost 30 ms or 900 ms instead of describing it.
+
+## Paging: the counter, the dropped page, and the silence
+
+| # | Where | What was wrong | Fix |
+|---|---|---|---|
+| 8 | `Repository.applyFeedPage` | `pageNumber += 1` after any page arrived, whatever page it was. A prefetched page three applied while the counter said one left the pager asking for "page two" — and being handed two again, marking it dead, and stalling the list | `Pager.advance(previous, answeredUrl)`: the address decides the number when it carries one, otherwise one more. Unit-tested |
+| 9 | `Repository.loadMoreHome` | the warmed page was popped off the queue **before** the "a page is loading" lock was taken; when the lock refused the call the page was gone — a network round trip already paid for — and the next "load more" started from nothing | the lock is taken first, then the queued page is used |
+| 10 | `Repository.remember` / `loadMoreSection` | a section's own `more` (load-more endpoint) and its pager note were dropped when the section was cached, so later "load more" attempts guessed page numbers and never used the control the page had named | both are carried into the cached `Section` |
+| 11 | `HomeActivity` | a list that had ended was silent: the only feedback was a toast on **every** attempt to page, which is what "pagination is broken" reads like from a phone | one persistent footer line under the grid: `Page N · M albums`, `Page N · reading the next page…`, or `End of list · M albums`. The repeating toast is gone |
+| 12 | `Repository.install` / `pageOf` | one shared page counter served the home feed and every section, so the number in the footer would have been the wrong list's once sections were paged | installing a list resets its own counter; `pageOf(section)` reads the section's, not the home list's |
+
+The footer is deliberately not a claim that the site *has* another page. It states what the
+app believes and what it just did — the difference between "nothing happened" and "page
+three came back empty", which the report has never been able to tell apart from the phone.
+
+## Proven here
+
+* `python3 tools/check-layouts.py` — 19 layouts, passed (the new footer has both layout
+  attributes, no `?attr/` the theme cannot resolve).
+* `python3 tools/check-resources.py` — 58 sources, 121 ids, passed.
+* `python3 tools/audit-code.py --strict` — 0 must-fix (93 to weigh, unchanged).
+* `python3 tools/audit-main-thread.py --all` — 14 known findings, 0 new ones: the section
+  disk read that used to be inline is now off the main thread, so this number can only fall.
+* `node run.js`, `node search.js`, `node perf.js` — all checks passed; search answers in
+  8.6 ms against a 40 ms budget.
+* `PagerTest.thePageCounterFollowsTheAddressNotItsOwnArithmetic` — the new rule, six cases.
+* `python3 tools/build-source.py --check` — `SOURCE.md` equals the tree after regeneration.
+* CI compile + `testDebugUnitTest` — the only Kotlin compile gate there is.
+
+## What this cannot prove
+
+1. **That the phone's lag was these five things.** They are five real costs on the tap path;
+   a sixth could exist in code I did not touch (`AlbumPagerActivity` was reviewed and left
+   alone: it already paints from cache before it asks for anything).
+2. **That pagination now finds a page two.** `?page=2` may genuinely not exist on the lists
+   the user reads. What is fixed is that the app no longer loses a page it had already
+   fetched, no longer drifts its own counter, and now *says* on screen which page it is on.
+3. **The footer's wording on a section.** `Page 2 · 24 albums` means the second page this app
+   read for that section. If the site's own numbering differs (an offset pager, `?start=20`
+   read as page 20), the footer repeats the app's belief, not the site's.
+
 # 1.40.0 — a full pass over the app, with the six defects it found
 
 This release is an audit rather than a feature: every Kotlin file (58 files, ~20,500 lines),

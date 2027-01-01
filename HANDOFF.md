@@ -1,6 +1,6 @@
 # HotPic Browser — the state of the work, written for an outside reviewer
 
-**Version described: 1.40.0 (versionCode 70), tag `v1.40.0`.**
+**Version described: 1.41.0 (versionCode 71), tag `v1.41.0`.**
 **Date written: 2026-12-12.**
 
 This file is not a changelog. It is the honest inventory: what the app is asked to do, what
@@ -112,7 +112,7 @@ size is in the release's own asset list.
 | `python3 tools/audit-code.py --strict` | delayed callbacks, skipped `super`, empty catches, unclosed streams, `println`, WebView/player cleanup, pref editors, foreground services, notification permission, literal layout text | the classes of bug that shipped in 1.38–1.39 (0 must-fix, 93 to weigh) |
 | `python3 tools/build-source.py --check` | `SOURCE.md` equals the tree | a source drop that lies |
 | CI `Assemble debug + release` | **compiles** Kotlin, packages, signs, verifies APK | syntax, type errors, missing resources, manifest errors |
-| `testDebugUnitTest` (20 cases) | `SafeFile` (index durability), `SavedKind` (what a downloaded file is), `Pager` (which address a list page names as its next, and whether an answer is progress) | a write that can corrupt an index; a file that is on the phone but cannot be played or found; a pager that stops recognising the markup it was written for |
+| `testDebugUnitTest` (21 cases) | `SafeFile` (index durability), `SavedKind` (what a downloaded file is), `Pager` (which address a list page names as its next, whether an answer is progress, and which page the list is on after one arrives) | a write that can corrupt an index; a file that is on the phone but cannot be played or found; a pager that stops recognising the markup it was written for; a page counter that drifts |
 
 ### What is *not* proven — read this before trusting anything above
 
@@ -216,7 +216,10 @@ Every claim in section 3 can be checked with `grep` against `SOURCE.md`, which i
 | Player | the pinch zooms the surface about its centre, with no pan: a zoomed clip cannot be dragged | `ReaderActivity.kt` (`setVideoZoom`) |
 | 1.39.2 | 1.39.1 crashed on opening any video: the heart's background was `?attr/selectableItemBackgroundBorderless`, an attribute the app does not declare | both references are `?android:attr/…`; `check-layouts.py` now fails on any `?attr/` the app does not declare |
 | **1.40.0** | six defects from a full audit: stale heart after a menu like, a main-thread scan per swipe, a watchdog outliving its window, a keyboard runnable outliving its window, `lateinit` in three `onDestroy`s, and duplicates counted as new albums | each fixed; `tools/audit-code.py` added to CI in `--strict`, plus a distinct-album test |
+| 1.41.0 | switching tabs lagged, and paging drifted: a 280 ms dim on every tab tap, a section's disk copy parsed on the main thread, 40 prefetch covers queued ahead of the visible grid, a nav row rebuilt per load, a page counter that added one instead of reading the address, a warmed page dropped when the paging lock was busy, and no visible sign of which page was on screen | dim only after 90 ms, cached sections painted synchronously, disk read moved off the main thread, prefetch on its own thread and deferred by 250 ms, `Pager.advance`, the lock taken before the queue, and a paging footer under the grid |
 | Paging | a tag section with no pager borrows the site's newest list; those albums are not necessarily tagged for that section | `Repository.kt` (`continueWithSiteList`) |
+| 1.41.0 | the paging footer states the page the *app* believes it is on; if the site's own numbering differs (an offset pager read as a page number) the footer repeats the app's belief | `HomeActivity.pagingNote`, `Repository.pageOf` |
+| 1.41.0 | the five costs removed from the tab-switch path are reasoned from the code, not measured on the phone: whether they were the lag needs one Diagnostics paste with `== speed ==` | `AUDIT.md` 1.41.0, "What this cannot prove" |
 
 ---
 
@@ -262,7 +265,11 @@ and might be wrong.
     list that could not be paged. Is a grid that keeps growing with real but differently
     ordered albums better than a grid that honestly stops? The alternative is a visible "no
     more pages" at the bottom of the first page.
-14. **Paging discovery without the live site.** `PagerTest` proves the rules over markup. If a
+14. **The tab-switch budget.** 1.41.0 records `tab-switch` (tap to first paint) and
+    `tab-switch-net` (tap to answer installed) under `== speed ==`. What should the budget be
+    — 100 ms for a cached tab, 600 ms for one that needs the network — and is a dimmed grid
+    better than a small spinner in the corner while a slow tab loads?
+15. **Paging discovery without the live site.** `PagerTest` proves the rules over markup. If a
     reviewer can reach hotpic.cc, the useful thing to check is `== paging ==` on a real
     device: it prints each rule and the answer it got.
 

@@ -175,5 +175,18 @@
                 </LinearLayout>
             </FrameLayout>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+
+        <!-- Which page of the list is on screen. Pagination used to grow the grid, or
+             stop, with nothing on screen saying which page it believed it was on. -->
+        <TextView
+            android:id="@+id/pagingStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:paddingTop="4dp"
+            android:paddingBottom="7dp"
+            android:textColor="@color/hp_text_dim"
+            android:textSize="11sp"
+            android:visibility="gone" />
     </LinearLayout>
 </FrameLayout>

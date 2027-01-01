@@ -116,6 +116,21 @@ class PagerTest {
     }
 
     @Test
+    fun thePageCounterFollowsTheAddressNotItsOwnArithmetic() {
+        // 1.41.0: the counter was `pageNumber += 1` after any page arrived, so applying a
+        // prefetched page three while the counter still said one left the pager asking for
+        // "page two" against a grid that already held three pages.
+        assertEquals(2, Pager.advance(1, "https://hotpic.cc/albums?page=2"))
+        assertEquals(3, Pager.advance(1, "https://hotpic.cc/albums/page/3/"))
+        assertEquals(7, Pager.advance(4, "https://hotpic.cc/t/hotpic?paged=7"))
+        // A page whose address carries no number is simply the next one read.
+        assertEquals(5, Pager.advance(4, "https://hotpic.cc/t/hotpic"))
+        assertEquals(2, Pager.advance(1, null))
+        // A first page never becomes page zero: its own "1" is not the next page.
+        assertEquals(1, Pager.advance(0, "https://hotpic.cc/albums?page=1"))
+    }
+
+    @Test
     fun aTrailingSlashIsTheSamePage() {
         assertTrue(Pager.samePage("https://hotpic.cc/albums/", "https://hotpic.cc/albums"))
         assertTrue(!Pager.samePage("https://hotpic.cc/albums?page=2", "https://hotpic.cc/albums"))
